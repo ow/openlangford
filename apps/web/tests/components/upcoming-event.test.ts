@@ -77,6 +77,18 @@ it("leads with a newer meeting's summary when its decisions are not in yet", () 
   expect(html).toContain("Get agenda alerts by email");
 });
 
+it("uses a point's short headline, with its sentence beneath, only while the point is unchanged", () => {
+  const headlines = { version: "1", points: [
+    { text: "A draft bylaw would change when Council meets. It also covers recordings.", headline: "Meeting times could change" },
+    { text: "An older wording of the grant point.", headline: "Stale headline" },
+  ] };
+  const html = renderHero({ today: "2026-11-24", decisions: [decision], upcoming: [{ ...agendaMeeting, headlines }] });
+  expect(html).toContain("Meeting times could change");
+  expect(html).toContain("A draft bylaw would change when Council meets. It also covers recordings.");
+  expect(html).toContain("Staff propose seeking $77,230 for emergency support.");
+  expect(html).not.toContain("Stale headline");
+});
+
 it("does not give a one-line agenda the big type", () => {
   const html = renderHero({ today: "2026-11-17", decisions: [decision], upcoming: [
     { id: 7, title: "Special Council", meeting_date: "2026-11-17", has_agenda: true, summary: "- Scheduled a closed session." },

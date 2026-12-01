@@ -4,7 +4,7 @@
  * just happened; otherwise the latest news leads and the coming meetings sit in a side panel.
  */
 import { summaryPoints } from "../components/meeting/MeetingSummary";
-import { meetingHighlights } from "./meeting-summary";
+import { meetingHighlights, pointHeadlines } from "./meeting-summary";
 import { normalizeMotionResult, OUTCOME_LABELS } from "./motion-utils";
 import { meetingPath } from "./paths";
 import { formatDate } from "./utils";
@@ -34,6 +34,7 @@ export interface HeroEvent {
   has_agenda?: boolean | null;
   /** A planned meeting's summary is what its agenda proposes, as Markdown bullets. */
   summary?: string | null;
+  headlines?: unknown;
 }
 
 export interface HeroMeeting {
@@ -43,11 +44,20 @@ export interface HeroMeeting {
   meeting_date: string;
   summary?: string | null;
   highlights?: unknown;
+  headlines?: unknown;
 }
 
-export interface HeroStory {
-  key: string;
+/** A summary point: its short headline when the pipeline has written one, else its first sentence. */
+export interface HeroPoint {
   text: string;
+  /** True when `text` is a headline, short enough for the largest type. */
+  short: boolean;
+  /** The sentence behind a headline. */
+  deck?: string;
+}
+
+export interface HeroStory extends HeroPoint {
+  key: string;
   href: string;
   /** "Passed 5–0" */
   detail?: string;
@@ -63,12 +73,11 @@ export interface HeroUpcoming extends HeroEvent {
   isToday: boolean;
   inDays: number;
   /** Up to three things the agenda proposes; empty until an agenda is posted. */
-  points: string[];
+  points: HeroPoint[];
 }
 
 export interface HeroState {
   lately: {
-    /** Decisions carry short headlines; a meeting's summary points are full sentences. */
     kind: "decisions" | "meeting" | "none";
     label: string;
     stories: HeroStory[];
@@ -126,10 +135,14 @@ function voteLabel(d: HeroDecision): string {
   return label;
 }
 
-function meetingPoints(meeting: HeroMeeting | HeroEvent | null | undefined): string[] {
+function meetingPoints(meeting: HeroMeeting | HeroEvent | null | undefined): HeroPoint[] {
   if (!meeting) return [];
   const points = meetingHighlights(meeting) ?? (meeting.summary ? summaryPoints(meeting.summary) : []);
-  return points.slice(0, 3).map(firstSentence);
+  const headlines = pointHeadlines(meeting);
+  return points.slice(0, 3).map((point) => {
+    const headline = headlines.get(point.trim());
+    return headline ? { text: headline, short: true, deck: point } : { text: firstSentence(point), short: false };
+  });
 }
 
 export function heroState({ today, decisions, latestMeeting, upcoming }: {
@@ -150,7 +163,7 @@ export function heroState({ today, decisions, latestMeeting, upcoming }: {
     lately = {
       kind: "meeting",
       label: `From the ${formatDate(latestMeeting.meeting_date, { month: "long", day: "numeric" })} meeting`,
-      stories: latestPoints.map((text, i) => ({ key: `point-${i}`, text, href })),
+      stories: latestPoints.map((point, i) => ({ ...point, key: `point-${i}`, href })),
       more: { label: "Read what happened", href },
     };
   } else if (decisions.length > 0) {
@@ -161,6 +174,7 @@ export function heroState({ today, decisions, latestMeeting, upcoming }: {
       stories: decisions.slice(0, 3).map((d) => ({
         key: `decision-${d.id}`,
         text: d.headline || d.summary,
+        short: !!d.headline,
         href: meetingPath({ id: d.meetingId, slug: d.meetingSlug }),
         detail: voteLabel(d),
         dissent: d.isDivided,

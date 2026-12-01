@@ -66,7 +66,6 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
     );
   }
   const [lead, ...rest] = lately.stories;
-  const headlines = lately.kind === "decisions";
   return (
     <section>
       <h2 className="text-sm font-semibold text-brand-200">{lately.label}</h2>
@@ -75,11 +74,12 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
         <span
           className={cn(
             "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
-            headlines ? "text-4xl leading-[1.05] md:text-6xl" : "text-2xl leading-tight md:text-4xl md:leading-[1.12]",
+            lead.short ? "text-4xl leading-[1.05] md:text-6xl" : "text-2xl leading-tight md:text-4xl md:leading-[1.12]",
           )}
         >
           {lead.text}
         </span>
+        {lead.deck && <span className="mt-4 block max-w-xl text-base leading-snug text-brand-100">{lead.deck}</span>}
         <StoryMeta story={lead} />
       </Link>
       {rest.length > 0 && (
@@ -91,7 +91,7 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
                 <span
                   className={cn(
                     "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
-                    headlines ? "text-xl leading-tight md:text-2xl" : "text-lg leading-snug md:text-xl",
+                    story.short ? "text-xl leading-tight md:text-2xl" : "text-lg leading-snug md:text-xl",
                   )}
                 >
                   {story.text}
@@ -142,8 +142,8 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
                   <p className={cn(eyebrow, "text-zinc-600")}>On the agenda</p>
                   <ul className="mt-1 divide-y divide-zinc-200 border-t border-zinc-200">
                     {m.points.map((point) => (
-                      <li key={point} className="py-2.5 text-[15px] font-medium leading-snug text-zinc-800">
-                        {point}
+                      <li key={point.text} className="py-2.5 text-[15px] font-semibold leading-snug text-zinc-800">
+                        {point.text}
                       </li>
                     ))}
                   </ul>
@@ -187,9 +187,14 @@ function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; h
       <h2 className="mt-4 text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">{heading}</h2>
       <ol className="mt-8">
         {meeting.points.map((point, i) => (
-          <li key={point} className="flex gap-4 border-t border-surface/25 py-4 md:gap-5 md:py-5">
+          <li key={point.text} className="flex gap-4 border-t border-surface/25 py-4 md:gap-5 md:py-5">
             <span className="pt-1 text-sm font-bold tabular-nums text-brand-300">0{i + 1}</span>
-            <p className="text-xl font-bold leading-snug tracking-tight md:text-2xl">{point}</p>
+            <div>
+              <p className={cn("font-extrabold tracking-tight", point.short ? "text-2xl leading-tight md:text-3xl" : "text-xl leading-snug md:text-2xl")}>
+                {point.text}
+              </p>
+              {point.deck && <p className="mt-1.5 text-[15px] leading-snug text-brand-100">{point.deck}</p>}
+            </div>
           </li>
         ))}
       </ol>

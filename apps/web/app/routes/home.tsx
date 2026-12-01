@@ -116,7 +116,7 @@ export default function Home({ loaderData }: any) {
         decisions={recentDecisions}
         latestMeeting={recentMeeting}
         upcoming={[
-          upcomingMeeting && { ...upcomingMeeting, start_time: upcomingMeeting.meta?.calendar?.start_time ?? null },
+          upcomingMeeting && { ...upcomingMeeting, start_time: upcomingMeeting.meta?.calendar?.start_time ?? null, headlines: upcomingMeeting.meta?.headlines ?? null },
           ...laterMeetings,
         ].filter(Boolean)}
         alertsHref={!user && signupsEnabled && alertsAvailable ? "/signup" : null}

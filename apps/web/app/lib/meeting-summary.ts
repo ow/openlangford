@@ -9,7 +9,7 @@
  * `bullets[i]` (exact substrings, in reading order) and the agenda item of the same meeting each
  * one is about. Pages turn them into `#item-{id}` links; older highlights simply have none.
  */
-type WithSummary = { summary?: string | null; highlights?: any; meta?: { highlights?: any } | null };
+type WithSummary = { summary?: string | null; highlights?: any; headlines?: any; meta?: { highlights?: any; headlines?: any } | null };
 
 export type HighlightLink = { text: string; agenda_item_id: number };
 export type HighlightPoint = { text: string; links: HighlightLink[] };
@@ -68,4 +68,20 @@ export function displaySummary(m: WithSummary | null | undefined): string | null
   const bullets = meetingHighlights(m);
   if (bullets) return bullets.map((b) => `- ${b}`).join("\n");
   return m?.summary || null;
+}
+
+/**
+ * Short headlines for a meeting's points (meetings.meta.headlines, the pipeline's meeting-headlines stage), keyed by
+ * the exact point each was written for: a point rewritten since has no headline and shows as its sentence.
+ */
+export function pointHeadlines(m: WithSummary | null | undefined): Map<string, string> {
+  const stored = m?.headlines ?? m?.meta?.headlines;
+  const out = new Map<string, string>();
+  if (!Array.isArray(stored?.points)) return out;
+  for (const point of stored.points) {
+    if (typeof point?.text === "string" && typeof point?.headline === "string" && point.headline.trim()) {
+      out.set(point.text.trim(), point.headline.trim());
+    }
+  }
+  return out;
 }

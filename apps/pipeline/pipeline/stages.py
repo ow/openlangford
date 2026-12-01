@@ -40,6 +40,7 @@ from pipeline.ingestion.closed_sessions import CLOSED_SESSIONS_VERSION
 from pipeline.ingestion.matter_images import IMAGES_VERSION
 from pipeline.ingestion.matter_summaries import SUMMARY_VERSION
 from pipeline.ingestion.meeting_highlights import HIGHLIGHTS_VERSION
+from pipeline.ingestion.meeting_headlines import HEADLINES_VERSION
 from pipeline.ingestion.motion_headlines import HEADLINE_VERSION
 from pipeline.ingestion.item_summaries import ITEM_SUMMARY_VERSION, skip_item
 from pipeline.ingestion.participation_minutes import MINUTES_VERSION as MINUTES_PARTICIPATION_VERSION
@@ -854,6 +855,44 @@ def run_meeting_highlights(ctx: StageContext):
     return {"meetings": len(ids), "written": done, "failed": failed}
 
 
+def stale_meeting_headlines(ctx: StageContext) -> list[int]:
+    """Meetings whose summary points have no headlines, headlines for other points, or headlines from an older prompt."""
+    from pipeline.ingestion.meeting_headlines import needs_headlines
+
+    def q():
+        query = (ctx.supabase.table("meetings")
+                 .select("id, status, has_agenda, summary, meta")
+                 .not_.is_("summary", "null")
+                 .order("id"))
+        if ctx.since:
+            query = query.gte("meeting_date", ctx.since)
+        return query
+
+    return sorted(r["id"] for r in paginate(q) if needs_headlines(r))
+
+
+def run_meeting_headlines(ctx: StageContext):
+    from pipeline.ingestion.meeting_headlines import headline_meeting
+
+    # Stale and missing are the same set: a headline belongs to the exact point it was written for.
+    ids = _choose(ctx, "meeting-headlines", from_meetings=lambda: list(ctx.meeting_ids or []),
+                  backfill=lambda: stale_meeting_headlines(ctx))
+    if ctx.dry_run:
+        _preview("meetings to write summary headlines for", ids)
+        return None
+    done = failed = 0
+    for meeting_id in ids:
+        with usage_context(job="meeting-headlines", meeting_id=meeting_id):
+            try:  # one meeting failing shouldn't skip the rest
+                done += bool(headline_meeting(ctx.supabase, meeting_id))
+            except Exception as e:
+                failed += 1
+                print(f"  [!] Headlines for meeting {meeting_id} failed: {e}")
+    if ids:
+        print(f"  [Headlines] {done} meeting(s) written, {failed} failed, {len(ids) - done - failed} with nothing to headline")
+    return {"meetings": len(ids), "written": done, "failed": failed}
+
+
 def run_other_documents(ctx: StageContext):
     import os
     from pipeline.paths import BASE_DIR
@@ -1513,6 +1552,13 @@ STAGES: list[Stage] = [
                     "never touches meetings.summary). --target is a meeting id; --since DATE.",
         run=run_meeting_highlights, when="post_ingest", scope="meeting", version=HIGHLIGHTS_VERSION,
         depends_on=("motion-headlines",), stale=stale_meeting_highlights,
+    ),
+    Stage(
+        name="meeting-headlines",
+        description="Short newspaper-style headline per summary point of a meeting (meetings.meta.headlines; home page lead): "
+                    "a held meeting's highlights, a planned meeting's agenda summary. --target is a meeting id; --since DATE.",
+        run=run_meeting_headlines, when="post_ingest", scope="meeting", version=HEADLINES_VERSION,
+        depends_on=("meeting-highlights",), stale=stale_meeting_headlines,
     ),
     Stage(
         name="closed-sessions",
