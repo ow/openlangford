@@ -306,7 +306,7 @@ class EscribeScraper(BaseScraper):
         except (ValueError, RuntimeError, OSError):
             return False
 
-    def _fetch_meetings_for_type(self, meeting_type: str) -> list[dict]:
+    def _fetch_meetings_for_type(self, meeting_type: str, *, max_pages: int | None = None) -> list[dict]:
         endpoint = f"{self.base_url}/MeetingsCalendarView.aspx/PastMeetings"
         meetings: list[dict] = []
         page = 1
@@ -339,7 +339,7 @@ class EscribeScraper(BaseScraper):
             meetings.extend(batch)
 
             total = int(payload.get("TotalCount") or len(meetings))
-            if len(meetings) >= total or not batch:
+            if len(meetings) >= total or not batch or (max_pages is not None and page >= max_pages):
                 break
             page += 1
             time.sleep(config.DELAY_BETWEEN_REQUESTS)

@@ -1,0 +1,159 @@
+from datetime import date
+from hashlib import sha256
+import json
+
+from pipeline.ingestion.late_attendance import (
+    embedded_roster, html_roster, official_html_url, verified, write_missing,
+)
+from pipeline.ingestion.roster_attendance import attendance_from_text
+
+
+BASE = "https://pub-langford.escribemeetings.com"
+MID = "b3e00e65-8200-4120-b0bd-ebbdbe192c08"
+DAY = date(2026, 11, 24)
+PEOPLE = [{"person_id": 50, "name": "Brandy Gordon"},
+          {"person_id": 143, "name": "Stew Young"},
+          {"person_id": 60, "name": "Wendy Hobbs"}]
+HTML = b"""
+<header class="AgendaHeader"><h1 class="AgendaHeaderTitle">Council Minutes</h1>
+<div class="AgendaHeaderDetails">Tuesday, November 24, 2026 at 5:30 p.m.</div>
+<div class="AgendaHeaderAttendanceTable">
+  <div><div class="Label">PRESENT:</div><div class="Value"><ul>
+  <li>Mayor S. Young</li><li>Councillor B. Gordon - Arrived at 5:35 pm</li>
+  </ul></div></div>
+  <div><div class="Label">ATTENDING:</div><div class="Value"><ul>
+  <li>Councillor W. Hobbs</li></ul></div></div>
+</div></header>
+"""
+
+
+def test_uses_only_original_minutes_url_for_same_meeting():
+    path = f"/Meeting.aspx?Id={MID}&Agenda=PostMinutes&lang=English"
+    def url(link):
+        return official_html_url(BASE, {"Id": MID, "MeetingLinks": [{"Type": "PostMinutes", "Format": "HTML", "Url": link}]})
+    assert url(path) == BASE + path
+    assert url(path.replace(MID, "wrong")) is None
+    assert url(path.replace("PostMinutes", "Agenda")) is None
+    assert url("https://example.test" + path) is None
+
+
+def test_official_minutes_roster_is_date_bound_and_not_a_ballot():
+    text = html_roster(HTML, DAY)
+    assert html_roster(HTML, date(2026, 11, 17)) is None
+    assert html_roster(HTML.replace(b"Council Minutes", b"Council Agenda"), DAY) is None
+    result = attendance_from_text(PEOPLE, 408, str(DAY), text, BASE + "/minutes", sha256(HTML).hexdigest(),
+                                  method="original_minutes_attendance")
+    assert [r["person_id"] for r in result["records"]] == [50, 143]
+    assert result["unresolved"][0]["person_id"] == 60
+    proof = json.loads(result["records"][0]["notes"])
+    assert proof["state"] == "present"
+    assert "Arrived at 5:35 pm" in proof["source_quote"]
+    assert verified(result["records"][0], 408, str(DAY))
+    assert not verified(result["records"][0], 989, str(DAY))
+
+
+def test_native_packet_page_cannot_be_attached_to_a_same_day_different_kind():
+    packet = {"page_count": 57, "full_text": """
+Other document
+Page 27 of 57
+1
+Special Council Minutes
+November 17, 2026, 5:30 p.m.
+Council Chambers
+PRESENT:
+Mayor S. Young
+Councillor B. Gordon - Arrived at 5:35 pm
+ATTENDING:
+Staff
+Page 28 of 57
+Another document
+"""}
+    ref = {"page_start": 28, "title": "Special Council Minutes"}
+    day = date(2026, 11, 17)
+    text = embedded_roster(packet, ref, {"title": "Special Council", "type": "Special Council"}, day)
+    assert text and "Arrived at 5:35 pm" in text
+    assert embedded_roster(packet, ref, {"title": "Regular Council", "type": "Regular Council"}, day) is None
+    assert embedded_roster(packet, ref, {"title": "Special Council", "type": "Special Council"}, DAY) is None
+    assert embedded_roster({**packet, "full_text": packet["full_text"] + "\nPage 28 of 57"},
+                           ref, {"title": "Special Council", "type": "Special Council"}, day) is None
+
+
+def test_reconcile_preserves_notes_and_uses_no_overwrite_for_insert():
+    operations = []
+    class Query:
+        def __getattr__(self, method):
+            def call(*args, **kwargs):
+                operations.append((method, args, kwargs))
+                return self
+            return call
+    q = Query()
+    records = [{"person_id": p, "notes": "new evidence", "attendance_mode": "Unknown"} for p in [1, 2, 3]]
+    write_missing(q, 408, records, {1: {"notes": "manual"}, 2: {"notes": None}})
+    assert not any(method == "eq" and args == ("person_id", 1) for method, args, _ in operations)
+    assert ("eq", ("person_id", 2), {}) in operations and ("is_", ("notes", "null"), {}) in operations
+    inserts = [op for op in operations if op[0] == "upsert"]
+    assert inserts == [("upsert", ([{"meeting_id": 408, **records[2]}],),
+                        {"on_conflict": "meeting_id,person_id", "ignore_duplicates": True})]
+
+
+def test_watcher_reconciles_late_html_and_embedded_roster_only_once():
+    from types import SimpleNamespace
+    from pipeline.ingestion.late_attendance import reconcile_recent
+
+    meeting17 = {"id": 990, "meeting_date": "2026-11-17", "title": "Special Council",
+                 "type": "Special Council", "status": "Planned", "calendar": {"source_id": "older"}}
+    meeting24 = {"id": 408, "meeting_date": str(DAY), "title": "Regular Council",
+                 "type": "Regular Council", "status": "Occurred", "calendar": {"source_id": MID}}
+    roster = {"person_id": 143, "start_date": "2026-11-02", "end_date": None, "people": {"name": "Stew Young"}}
+    packet = {"id": 2642, "meeting_id": 408, "source_url": BASE + "/FileStream.ashx?DocumentId=19546",
+              "file_hash": "a" * 64, "page_count": 57}
+    full_text = "Page 27 of 57\n1\nSpecial Council Minutes\nNovember 17, 2026\nPRESENT:\nMayor S. Young\nATTENDING:\nStaff\nPage 28 of 57"
+    rows = []
+    wrote = []
+    class Db:
+        def table(self, name):
+            class Query:
+                fields = None
+                def __getattr__(self, method):
+                    return lambda *args, **kwargs: self
+                def select(self, fields):
+                    self.fields = fields
+                    return self
+                def upsert(self, payload, **kwargs):
+                    assert name == "attendance" and kwargs["ignore_duplicates"]
+                    wrote.extend(payload)
+                    rows.extend(payload)
+                    return self
+                def execute(self):
+                    data = {
+                        "organizations": [{"id": 1}], "meetings": [meeting17, meeting24],
+                        "memberships": [roster], "attendance": rows,
+                        "documents": {"full_text": full_text} if self.fields == "full_text" else [packet.copy()],
+                        "extracted_documents": [{"document_id": 2642, "title": "Special Council Minutes", "page_start": 28}],
+                    }[name]
+                    return SimpleNamespace(data=data)
+            return Query()
+
+    class Scraper:
+        base_url = BASE
+        def __init__(self):
+            self.calls = []
+            def get(url, **kwargs):
+                assert MID in url
+                return SimpleNamespace(content=HTML, status_code=200, raise_for_status=lambda: None)
+            self.session = SimpleNamespace(get=get)
+        def _fetch_meetings_for_type(self, kind, max_pages):
+            self.calls.append(kind)
+            assert max_pages == 1
+            return [{"Id": MID, "MeetingLinks": [
+                {"Type": "PostMinutes", "Format": "HTML", "Url": f"/Meeting.aspx?Id={MID}&Agenda=PostMinutes"},
+            ]}] if kind == "Council Meeting" else []
+        def _parse_meeting_date(self, entry):
+            return DAY
+
+    source = Scraper()
+    reconcile_recent(Db(), source, 1, date(2026, 12, 1))
+    assert {(a["meeting_id"], json.loads(a["notes"])["source_page"]) for a in wrote} == {(408, 1), (990, 28)}
+    call_count = len(source.calls)
+    reconcile_recent(Db(), source, 1, date(2026, 12, 1))
+    assert len(wrote) == 2 and len(source.calls) == call_count

@@ -35,7 +35,8 @@ const INDEX_PAGES: Record<string, string> = {
   "/": "routes/home",
   "/meetings": "routes/meetings",
   "/matters": "routes/matters",
-  "/people": "routes/people",
+  // Council attendance already has a shared, versioned DTO. Do not cache another
+  // copy of its rendered counts in the outer page cache.
   "/participants": "routes/participants",
   "/bylaws": "routes/bylaws",
   "/properties": "routes/properties",

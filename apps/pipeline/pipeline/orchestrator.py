@@ -548,8 +548,8 @@ class Archiver:
     def run_upcoming_agendas(self, days_back=None, days_ahead=None, dry_run=False, skip_embed=False):
         """Agenda watch: ingest posted agendas of meetings from today on, before they happen.
 
-        Agenda only: no minutes, audio, diarization or video. Idempotent: a meeting whose stored agenda link
-        and items are current is skipped without any download or model call. See pipeline/upcoming_agendas.py.
+        No audio, diarization or video. Langford also checks for late council roll calls.
+        Unchanged agendas incur no download or model call. See pipeline/upcoming_agendas.py.
         Returns the decisions; with ``dry_run`` nothing is downloaded or written.
         """
         from pipeline import upcoming_agendas as ua
@@ -615,6 +615,16 @@ class Archiver:
                     print(f"  [agenda] meeting {result['meeting_id']}: {len(result.get('items') or [])} agenda item(s)")
             except Exception as e:
                 print(f"  [!] Agenda for {meeting.date} {meeting.title} failed: {e}")
+
+        if self.municipality.slug == "langford":
+            from pipeline.ingestion.late_attendance import reconcile_recent
+            from pipeline.scrapers.escribe import EscribeScraper
+
+            if isinstance(self.scraper, EscribeScraper):
+                try:
+                    reconcile_recent(supabase, self.scraper, self.municipality.id, today)
+                except Exception as exc:
+                    print(f"  [!] Late attendance check failed: {exc}")
 
         if ingested and not skip_embed:
             # Only the tables an agenda ingest writes; no email retry (alerts are not this job's business).
