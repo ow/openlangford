@@ -1,0 +1,290 @@
+import { Link } from "react-router";
+import { cn, formatDate } from "../../lib/utils";
+import {
+  heroState,
+  type HeroDecision,
+  type HeroEvent,
+  type HeroMeeting,
+  type HeroState,
+  type HeroStory,
+  type HeroUpcoming,
+} from "../../lib/home-hero";
+
+export type { HeroDecision, HeroEvent } from "../../lib/home-hero";
+
+interface HomeHeroProps {
+  shortName: string;
+  /** Today in Langford, YYYY-MM-DD, from the loader so server and browser agree. */
+  today: string;
+  decisions: HeroDecision[];
+  latestMeeting?: HeroMeeting | null;
+  upcoming: HeroEvent[];
+  /** Where a visitor signs up for email alerts; null hides the prompt. */
+  alertsHref?: string | null;
+}
+
+const eyebrow = "text-xs font-semibold uppercase tracking-wider";
+
+function DateBlock({ date, strong }: { date: string; strong?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "flex w-14 shrink-0 flex-col items-center rounded-xl py-2",
+        strong ? "bg-brand-600 text-white" : "bg-brand-50 text-brand-800",
+      )}
+    >
+      <span className="text-[11px] font-bold uppercase tracking-wide">{formatDate(date, { month: "short" })}</span>
+      <span className="text-2xl font-extrabold leading-none tabular-nums">{formatDate(date, { day: "numeric" })}</span>
+    </span>
+  );
+}
+
+function StoryMeta({ story }: { story: HeroStory }) {
+  if (!story.detail && !story.meta) return null;
+  return (
+    <span className="mt-3 block">
+      {story.detail && (
+        <span className="block text-sm text-brand-100">
+          {story.detail}
+          {story.dissent && (
+            <span className="ml-2 rounded-full bg-amber-300 px-2 py-0.5 text-xs font-semibold text-amber-950">Dissent</span>
+          )}
+        </span>
+      )}
+      {story.meta && <span className="mt-1 block text-xs text-brand-200">{story.meta}</span>}
+    </span>
+  );
+}
+
+/** The latest news in the big type: one lead story, two beneath it. */
+function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortName: string }) {
+  if (lately.stories.length === 0) {
+    return (
+      <p className="max-w-2xl text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">
+        {shortName} council meetings and decisions in plain language
+      </p>
+    );
+  }
+  const [lead, ...rest] = lately.stories;
+  const headlines = lately.kind === "decisions";
+  return (
+    <section>
+      <h2 className="text-sm font-semibold text-brand-200">{lately.label}</h2>
+      <Link to={lead.href} className="group mt-4 block">
+        <span className="block text-sm font-bold tabular-nums text-brand-300">01</span>
+        <span
+          className={cn(
+            "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
+            headlines ? "text-4xl leading-[1.05] md:text-6xl" : "text-2xl leading-tight md:text-4xl md:leading-[1.12]",
+          )}
+        >
+          {lead.text}
+        </span>
+        <StoryMeta story={lead} />
+      </Link>
+      {rest.length > 0 && (
+        <ol start={2} className="mt-8 grid gap-6 sm:grid-cols-2 md:mt-10 md:gap-8">
+          {rest.map((story, i) => (
+            <li key={story.key} className="border-t border-surface/25 pt-4">
+              <Link to={story.href} className="group block">
+                <span className="block text-sm font-bold tabular-nums text-brand-300">0{i + 2}</span>
+                <span
+                  className={cn(
+                    "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
+                    headlines ? "text-xl leading-tight md:text-2xl" : "text-lg leading-snug md:text-xl",
+                  )}
+                >
+                  {story.text}
+                </span>
+                <StoryMeta story={story} />
+              </Link>
+            </li>
+          ))}
+        </ol>
+      )}
+      {lately.more && (
+        <Link to={lately.more.href} className="mt-6 inline-flex min-h-11 items-center text-sm font-semibold text-brand-100 hover:text-white">
+          {lately.more.label}
+        </Link>
+      )}
+    </section>
+  );
+}
+
+/** The coming meetings, with what the next posted agenda proposes. */
+function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: string | null }) {
+  const { upcoming, featured } = state;
+  return (
+    <aside className="rounded-2xl bg-surface p-5 text-zinc-900 shadow-xl ring-1 ring-black/5 md:p-6">
+      <h2 className={cn(eyebrow, "text-brand-700")}>Up next</h2>
+      {upcoming.length === 0 ? (
+        <p className="mt-3 text-sm text-zinc-600">No upcoming meetings are on the City's calendar yet.</p>
+      ) : (
+        <ol className="mt-3 space-y-3">
+          {upcoming.map((m, i) => (
+            <li key={m.id}>
+              <Link to={m.href} className="group flex items-center gap-4">
+                <DateBlock date={m.meeting_date} strong={i === 0} />
+                <span className="min-w-0">
+                  <span className={cn("block text-xs font-bold", m.isToday ? "text-amber-800" : "text-zinc-600")}>{m.when}</span>
+                  <span className="mt-0.5 block text-lg font-extrabold leading-snug tracking-tight group-hover:text-brand-700">
+                    {m.title}
+                  </span>
+                  {m.points.length === 0 && (
+                    <span className="block text-xs text-zinc-600">
+                      {m.has_agenda ? "Agenda posted" : "Agenda not yet published"}
+                    </span>
+                  )}
+                </span>
+              </Link>
+              {m === featured && (
+                <div className="mt-3">
+                  <p className={cn(eyebrow, "text-zinc-600")}>On the agenda</p>
+                  <ul className="mt-1 divide-y divide-zinc-200 border-t border-zinc-200">
+                    {m.points.map((point) => (
+                      <li key={point} className="py-2.5 text-[15px] font-medium leading-snug text-zinc-800">
+                        {point}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link
+                    to={m.href}
+                    className="mt-1 flex min-h-11 items-center justify-center rounded-xl bg-brand-700 px-4 text-sm font-bold text-white hover:bg-brand-800"
+                  >
+                    Read the agenda
+                  </Link>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {!featured && alertsHref && upcoming.length > 0 && (
+        <Link
+          to={alertsHref}
+          className="mt-4 flex min-h-11 items-center justify-center rounded-xl bg-brand-700 px-4 text-sm font-bold text-white hover:bg-brand-800"
+        >
+          Get agenda alerts by email
+        </Link>
+      )}
+      <Link to="/meetings" className="mt-2 inline-flex min-h-11 items-center text-sm font-bold text-brand-700 hover:text-brand-800">
+        Full calendar
+      </Link>
+    </aside>
+  );
+}
+
+/** A posted agenda in the big type. */
+function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; heading: string; alertsHref?: string | null }) {
+  return (
+    <section>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-bold text-amber-950">{meeting.when}</span>
+        <span className="text-sm font-semibold text-brand-100">
+          {meeting.title} · {formatDate(meeting.meeting_date, { month: "long", day: "numeric" })}
+        </span>
+      </div>
+      <h2 className="mt-4 text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">{heading}</h2>
+      <ol className="mt-8">
+        {meeting.points.map((point, i) => (
+          <li key={point} className="flex gap-4 border-t border-surface/25 py-4 md:gap-5 md:py-5">
+            <span className="pt-1 text-sm font-bold tabular-nums text-brand-300">0{i + 1}</span>
+            <p className="text-xl font-bold leading-snug tracking-tight md:text-2xl">{point}</p>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-2 flex flex-wrap gap-3">
+        <Link
+          to={meeting.href}
+          className="inline-flex min-h-12 items-center rounded-xl bg-surface px-5 text-sm font-bold text-brand-900 hover:bg-brand-50"
+        >
+          Read the agenda
+        </Link>
+        {alertsHref && (
+          <Link
+            to={alertsHref}
+            className="inline-flex min-h-12 items-center rounded-xl border border-surface/50 px-5 text-sm font-semibold text-white hover:bg-surface/10"
+          >
+            Get agenda alerts by email
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** The latest news and the other coming meetings, beside a leading agenda. */
+function LatelyPanel({ state }: { state: HeroState }) {
+  const { lately, upcoming, featured } = state;
+  const others = upcoming.filter((m) => m !== featured);
+  return (
+    <aside className="rounded-2xl bg-brand-900 p-5 md:p-6">
+      {lately.stories.length > 0 && (
+        <section>
+          <h2 className={cn(eyebrow, "text-brand-200")}>{lately.label}</h2>
+          <ul className="mt-3 space-y-4">
+            {lately.stories.map((story) => (
+              <li key={story.key}>
+                <Link to={story.href} className="group block">
+                  <span className="block font-bold leading-snug group-hover:underline">{story.text}</span>
+                  {(story.detail || story.meta) && (
+                    <span className="mt-1 block text-xs text-brand-200">
+                      {[story.detail, story.meta].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section className={cn(lately.stories.length > 0 && "mt-5 border-t border-surface/20 pt-4")}>
+        {others.length > 0 && (
+          <>
+            <h2 className={cn(eyebrow, "text-brand-200")}>Also coming up</h2>
+            <ul className="mt-1">
+              {others.map((m) => (
+                <li key={m.id}>
+                  <Link to={m.href} className="group flex min-h-11 items-center gap-3 text-sm">
+                    <span className="w-14 shrink-0 font-bold text-brand-200">
+                      {formatDate(m.meeting_date, { month: "short", day: "numeric" })}
+                    </span>
+                    <span className="font-semibold group-hover:underline">{m.title}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <Link to="/meetings" className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-100 hover:text-white">
+          Full calendar
+        </Link>
+      </section>
+    </aside>
+  );
+}
+
+export function HomeHero({ shortName, today, decisions, latestMeeting, upcoming, alertsHref }: HomeHeroProps) {
+  const state = heroState({ today, decisions, latestMeeting, upcoming });
+  const agendaLeads = state.agendaLeads && state.featured && state.agendaHeading;
+  return (
+    <div className="light-scope relative overflow-hidden bg-gradient-to-b from-brand-600 to-brand-800 text-white">
+      <div className="container mx-auto max-w-6xl px-4 pt-10 pb-12 md:pt-14 md:pb-16">
+        <h1 className="text-sm font-semibold text-brand-200">What's happening in {shortName}</h1>
+        <div className="mt-5 grid gap-10 lg:grid-cols-[minmax(0,1fr)_23rem] lg:items-start lg:gap-14">
+          {agendaLeads ? (
+            <>
+              <AgendaLead meeting={state.featured!} heading={state.agendaHeading!} alertsHref={alertsHref} />
+              <LatelyPanel state={state} />
+            </>
+          ) : (
+            <>
+              <LatelyLead lately={state.lately} shortName={shortName} />
+              <UpNextPanel state={state} alertsHref={alertsHref} />
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

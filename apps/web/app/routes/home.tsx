@@ -17,7 +17,7 @@ import { IncomingCouncilSection } from "../components/home/incoming-council-sect
 import { getIncomingCouncil } from "../services/incoming-council";
 import { AskSection } from "../components/home/ask-section";
 import { RecentMeetingSection } from "../components/home/recent-meeting-section";
-import { HeroDecisions } from "../components/home/hero-decisions";
+import { HomeHero } from "../components/home/home-hero";
 import { ActiveMattersSection } from "../components/home/active-matters-section";
 import { DecisionsFeedSection } from "../components/home/decisions-feed-section";
 import { PublicNoticesSection } from "../components/home/public-notices-section";
@@ -67,6 +67,7 @@ export async function loader({ request, context }: { request: Request; context?:
 
     return routeData({
       onboardingComplete,
+      today: civicToday(),
       upcomingMeeting: data.upcomingMeeting,
       laterMeetings: data.laterMeetings,
       recentMeeting: data.recentMeeting,
@@ -102,17 +103,23 @@ export default function Home({ loaderData }: any) {
     | { user: any }
     | undefined;
   const user = rootData?.user;
-  const { emailAlertsAvailable: alertsAvailable } = useSiteFlags();
+  const { emailAlertsAvailable: alertsAvailable, signupsEnabled } = useSiteFlags();
   const shortName =
     (municipality as Municipality)?.short_name || DEFAULT_MUNICIPALITY.short_name;
 
   return (
     <div className="min-h-screen bg-zinc-50">
       {user && loaderData.onboardingComplete && <OnboardingCompleteNotice alertsAvailable={alertsAvailable} />}
-      <HeroDecisions
+      <HomeHero
         shortName={shortName}
+        today={loaderData.today}
         decisions={recentDecisions}
-        upcoming={[upcomingMeeting, ...laterMeetings].filter(Boolean)}
+        latestMeeting={recentMeeting}
+        upcoming={[
+          upcomingMeeting && { ...upcomingMeeting, start_time: upcomingMeeting.meta?.calendar?.start_time ?? null },
+          ...laterMeetings,
+        ].filter(Boolean)}
+        alertsHref={!user && signupsEnabled && alertsAvailable ? "/signup" : null}
       />
       <IncomingCouncilSection council={incomingCouncil} />
 

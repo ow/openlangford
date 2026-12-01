@@ -187,7 +187,7 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
       supabase
         .from("meetings")
         .select(
-          "id, slug, calendar_source_id, status, title, meeting_date, type, has_agenda, meta, organizations(name)",
+          "id, slug, calendar_source_id, status, title, meeting_date, type, has_agenda, summary, meta, organizations(name)",
         )
         .eq("municipality_id", municipalityId)
         .gte("meeting_date", today)
@@ -450,7 +450,9 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
     upcomingMeeting: upcomingMeeting
       ? { ...upcomingMeeting, agendaPreview, attendanceInfo }
       : null,
-    laterMeetings: laterMeetings.map(({ id, slug, title, meeting_date }) => ({ id, slug, title, meeting_date })),
+    laterMeetings: laterMeetings.map(({ id, slug, title, meeting_date, has_agenda, summary, meta }) => ({
+      id, slug, title, meeting_date, has_agenda, summary, start_time: meta?.calendar?.start_time ?? null,
+    })),
     recentMeeting,
     recentMeetingStats,
     recentMeetingDecisions,

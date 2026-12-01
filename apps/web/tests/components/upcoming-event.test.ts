@@ -5,37 +5,84 @@ import { CalendarProvenance } from "../../app/components/calendar-provenance";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IncomingCouncilSection } from "../../app/components/home/incoming-council-section";
 import { MeetingCard } from "../../app/components/meeting-card";
-import { HeroDecisions } from "../../app/components/home/hero-decisions";
+import { HomeHero } from "../../app/components/home/home-hero";
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-20T16:00:00Z")); });
 afterEach(() => vi.useRealTimers());
 
 it("lists inauguration as the next event without implying a regular council meeting", () => {
   const html = renderToStaticMarkup(h(MemoryRouter, null,
-    h(HeroDecisions, { shortName: "Langford", decisions: [], upcoming: [
+    h(HomeHero, { shortName: "Langford", today: "2026-10-20", decisions: [], upcoming: [
       { id: 1, title: "Inauguration", meeting_date: "2026-11-02" },
       { id: 2, title: "Regular Council", meeting_date: "2026-11-23" },
     ] }),
   ));
-  expect(html).toContain("Coming up");
+  expect(html).toContain("Up next");
   expect(html).toContain("Inauguration");
-  expect(html).toMatch(/Next · Monday/);
+  expect(html).toContain("Monday");
+  expect(html).toContain("Agenda not yet published");
   expect(html).not.toContain("Next meeting");
 });
 
+const decision = {
+  id: 1, summary: "Adopted development charges to help pay for future parks and parkland.",
+  result: "CARRIED", meetingId: 9, meetingDate: "2026-10-05", meetingTitle: "Regular Council",
+  yesCount: 5, noCount: 0, voteCoverage: "reconstructed_complete", isDivided: false,
+};
+const renderHero = (props: Record<string, unknown>) =>
+  renderToStaticMarkup(h(MemoryRouter, null, h(HomeHero, { shortName: "Langford", today: "2026-10-20", decisions: [], upcoming: [], ...props } as any)));
+
 it("leads with the decision headline and falls back to the summary", () => {
-  const decision = {
-    id: 1, summary: "Adopted development charges to help pay for future parks and parkland.",
-    result: "CARRIED", meetingId: 9, meetingDate: "2026-10-05", meetingTitle: "Regular Council",
-    yesCount: 5, noCount: 0, voteCoverage: "reconstructed_complete", isDivided: false,
-  };
-  const render = (d: typeof decision & { headline?: string | null }) =>
-    renderToStaticMarkup(h(MemoryRouter, null, h(HeroDecisions, { shortName: "Langford", decisions: [d], upcoming: [] })));
-  const withHeadline = render({ ...decision, headline: "Developers to pay toward future parks" });
+  const withHeadline = renderHero({ decisions: [{ ...decision, headline: "Developers to pay toward future parks" }] });
   expect(withHeadline).toContain("Developers to pay toward future parks");
   expect(withHeadline).not.toContain("Adopted development charges");
   expect(withHeadline).toContain("Passed 5–0");
-  expect(render({ ...decision, headline: null })).toContain("Adopted development charges");
+  expect(renderHero({ decisions: [{ ...decision, headline: null }] })).toContain("Adopted development charges");
+});
+
+const agendaMeeting = {
+  id: 3, title: "Regular Council", meeting_date: "2026-11-24", start_time: "17:30", has_agenda: true,
+  summary: "- A draft bylaw would change when Council meets. It also covers recordings.\n- Staff propose seeking $77,230 for emergency support.",
+};
+
+it("leads with a posted agenda and moves decisions to the side", () => {
+  const html = renderHero({ today: "2026-11-24", decisions: [decision], upcoming: [agendaMeeting, { id: 4, title: "Special Council", meeting_date: "2026-12-01" }] });
+  expect(html).toContain("On the agenda tonight");
+  expect(html).toContain("Tonight · 5:30 pm");
+  expect(html).toContain("A draft bylaw would change when Council meets.");
+  expect(html).not.toContain("It also covers recordings.");
+  expect(html).toContain("Read the agenda");
+  expect(html).toContain("What council decided lately");
+  expect(html).toContain("Also coming up");
+  expect(html).not.toContain("Up next");
+});
+
+it("keeps a meeting that just happened in the lead while the next agenda is days away", () => {
+  const html = renderHero({ today: "2026-11-19", decisions: [{ ...decision, meetingDate: "2026-11-18" }], upcoming: [agendaMeeting] });
+  expect(html).toContain("Up next");
+  expect(html).toContain("On the agenda");
+  expect(html).toContain("Staff propose seeking $77,230 for emergency support.");
+  expect(html).not.toContain("On the agenda for");
+});
+
+it("leads with a newer meeting's summary when its decisions are not in yet", () => {
+  const html = renderHero({ today: "2026-12-01", decisions: [decision], latestMeeting: {
+    id: 5, slug: "2026-11-24-regular-council", title: "Regular Council", meeting_date: "2026-11-24",
+    summary: "- Council backed a regional grant application. It was approval to apply.",
+  }, upcoming: [{ id: 6, title: "Special Council", meeting_date: "2026-12-01", start_time: "17:30", has_agenda: false }], alertsHref: "/signup" });
+  expect(html).toContain("From the November 24 meeting");
+  expect(html).toContain("Council backed a regional grant application.");
+  expect(html).not.toContain("Adopted development charges");
+  expect(html).toContain("Tonight · 5:30 pm");
+  expect(html).toContain("Get agenda alerts by email");
+});
+
+it("does not give a one-line agenda the big type", () => {
+  const html = renderHero({ today: "2026-11-17", decisions: [decision], upcoming: [
+    { id: 7, title: "Special Council", meeting_date: "2026-11-17", has_agenda: true, summary: "- Scheduled a closed session." },
+  ] });
+  expect(html).toContain("Up next");
+  expect(html).toContain("Scheduled a closed session.");
 });
 
 
