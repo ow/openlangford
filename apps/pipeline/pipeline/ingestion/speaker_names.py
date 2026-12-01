@@ -280,6 +280,18 @@ def former_on(people: list[dict], day: str | None) -> set[int]:
     return out
 
 
+def voice_barred_on(people: list[dict], day: str | None) -> set[int]:
+    """A councillor outside their recorded terms needs evidence besides the voice model."""
+    out = former_on(people, day)
+    if day:
+        for p in people:
+            terms = p.get("terms") or []
+            if p.get("is_councillor") and terms and all(start for start, _ in terms):
+                if not any(str(start) <= str(day) and (not end or str(day) <= str(end)) for start, end in terms):
+                    out.add(p["id"])
+    return out
+
+
 # ── exemplars / fingerprints ─────────────────────────────────────────────
 
 
@@ -412,7 +424,7 @@ def _revert(sb, meeting_id: int, previous: dict, dry_run: bool) -> int:
                 "person_id": None, "speaker_name": label,
                 "attribution_source": entry.get("previous_source") or "UNIDENTIFIED_DIARIZATION",
             }).in_("id", ids[i:i + 200]).eq("meeting_id", meeting_id).eq(
-                "attribution_source", si.ATTRIBUTION_SOURCE).eq("person_id", entry["person_id"]).execute()
+                "attribution_source", si.ATTRIBUTION_SOURCE).eq("person_id", entry["person_id"]).or_("is_verified.eq.false,is_verified.is.null").execute()
     return n
 
 
@@ -444,26 +456,58 @@ def minutes_speakers(sb, meeting_id: int) -> list[dict]:
                                          .in_("document_id", docs).order("id")))
 
 
-def name_public_speakers(sb, meeting_id: int, data: dict, evidence_rows: list[dict], rows: list[dict], skip_labels: set,
-                         ctx: dict, people: list[dict], ours_public: set, *, dry_run: bool) -> tuple[list[dict], int]:
-    """Residents and guests who introduce themselves (see public_speakers). Returns (records, rows written)."""
+def resolve_public_speakers(sb, meeting_id: int, data: dict, turns: list, ctx: dict,
+                            people: list[dict], voice_barred: set[int]) -> list[dict]:
     from pipeline.ingestion import public_speakers as ps
 
-    turns = si.build_turns(evidence_rows)
-    intros = [i for i in ps.introductions(turns, data["items"]) if i["label"] not in skip_labels]
+    intros = ps.introductions(turns, data["items"])
     if not intros:
-        return [], 0
-    officials = si.candidates_from_people(data["attendees"] + [p for p in people if p.get("is_councillor")])
+        return []
+    # A later councillor can appear in an older meeting as a member of the public.
+    officials = si.candidates_from_people([p for p in data["attendees"] + [
+        p for p in people if p.get("is_councillor")
+    ] if p["id"] not in voice_barred])
     minutes = minutes_speakers(sb, meeting_id) + ps.title_names(data["items"])
     published = sorted({r["display_name"] for r in ctx["names"] if r["status"] == "published" and r["display_name"]})
-    resolved = ps.resolve(intros, people=ctx["registry"], statement_names=ctx["statements"], minutes=minutes,
-                          published=published, decisions=ctx["decisions"], officials=officials)
+    return ps.resolve(intros, people=ctx["registry"], statement_names=ctx["statements"], minutes=minutes,
+                      published=published, decisions=ctx["decisions"], officials=officials)
+
+
+def reserve_public_segments(turns: list, resolved: list[dict]) -> tuple[set[int], set[str]]:
+    """Do not let an official's voice match override a credible turn at the public mic."""
+    from pipeline.ingestion import public_speakers as ps
+
+    ids, labels = set(), set()
+    for r in resolved:
+        role = (r["item"].get("title") or "").casefold()
+        if "public participation" not in role and "public hearing" not in role:
+            continue
+        text = r["introduction"] or ""
+        record = r["record"]
+        corroborated = record["status"] == "published" and record["basis"] != "introduction"
+        explicit = any(pattern.search(text) for pattern in (ps.MY_NAME, ps.I_AM, ps.NAME_STREET, ps.RESIDENCY_INTRO))
+        if not (corroborated or explicit):
+            continue
+        labels.add(r["label"])
+        for j in ps.span(turns, r["turn"], r["label"], r["item"]):
+            ids.update(turns[j].segment_ids)
+    return ids, labels
+
+
+def name_public_speakers(sb, meeting_id: int, turns: list, resolved: list[dict], rows: list[dict],
+                         skip_labels: set, ours_public: set, reserved: set[int], *, dry_run: bool) -> tuple[list[dict], int]:
+    """Write public introductions, including protected turns of a mixed diarization label."""
+    from pipeline.ingestion import public_speakers as ps
+
     by_id = {r["id"]: r for r in rows}
     records, written, claimed = [], 0, set()
     for r in resolved:
         rec, item = r["record"], r["item"]
         segs = [sid for j in ps.span(turns, r["turn"], r["label"], item) for sid in turns[j].segment_ids]
-        targets = [sid for sid in segs if sid not in claimed and by_id.get(sid)
+        if r["label"] in skip_labels and not reserved.intersection(segs):
+            continue
+        targets = [sid for sid in segs if (r["label"] not in skip_labels or sid in reserved)
+                   and sid not in claimed and by_id.get(sid)
                    and not by_id[sid].get("is_verified") and not by_id[sid].get("person_id")
                    and (sid in ours_public or by_id[sid].get("attribution_source") in si.UNNAMED_SOURCES)]
         if not dry_run:
@@ -502,7 +546,7 @@ def _revert_public(sb, meeting_id: int, previous: dict, dry_run: bool) -> int:
         for i in range(0, len(ids), 200):
             sb.table("transcript_segments").update({
                 "speaker_name": entry["label"], "attribution_source": entry.get("previous_source") or "UNIDENTIFIED_DIARIZATION",
-            }).in_("id", ids[i:i + 200]).eq("meeting_id", meeting_id).eq("attribution_source", PUBLIC_SOURCE).execute()
+            }).in_("id", ids[i:i + 200]).eq("meeting_id", meeting_id).eq("attribution_source", PUBLIC_SOURCE).or_("is_verified.eq.false,is_verified.is.null").execute()
     return n
 
 
@@ -536,9 +580,15 @@ def name_meeting(sb, meeting_id: int, bank: VoiceBank, people: list[dict], *, dr
     day = meeting.get("meeting_date")
     gone = gone_on(people, day)
     voice_rows = [x for x in bank.rows if x["meeting_id"] != meeting_id and x.get("person_id") not in gone]
+    barred = voice_barred_on(people, day)
+    public_turns = si.build_turns(evidence_rows) if public_ctx is not None else []
+    public_resolved = (resolve_public_speakers(sb, meeting_id, data, public_turns, public_ctx, people, barred)
+                       if public_ctx is not None else [])
+    reserved, mixed_public_labels = reserve_public_segments(public_turns, public_resolved)
     result = si.identify_meeting(
-        evidence_rows, [a for a in data["attendees"] if a["id"] not in gone],
-        known_people=[p for p in people if p["id"] not in gone], minutes=data["minutes"], voice_barred=former_on(people, day),
+        [r for r in evidence_rows if r["id"] not in reserved], [a for a in data["attendees"] if a["id"] not in gone],
+        known_people=[p for p in people if p["id"] not in gone], minutes=data["minutes"], voice_barred=barred,
+        mixed_public_labels=mixed_public_labels,
         chair_person_id=meeting.get("chair_person_id"), centroids=data["centroids"],
         fingerprints=voice_rows, meeting_id=meeting_id, motions=data["motions"],
         person_means=VoiceBank(voice_rows).reference_means() if voice_rows else None,
@@ -562,7 +612,7 @@ def name_meeting(sb, meeting_id: int, bank: VoiceBank, people: list[dict], *, dr
     by_label = defaultdict(list)
     for r, er in zip(rows, evidence_rows):
         mine = r["id"] in ours
-        if r.get("is_verified") or (r["person_id"] and not mine):
+        if r["id"] in reserved or r.get("is_verified") or (r["person_id"] and not mine):
             continue
         if not mine and r["id"] not in ours_public and r.get("attribution_source") not in si.UNNAMED_SOURCES:
             continue
@@ -619,9 +669,15 @@ def name_meeting(sb, meeting_id: int, bank: VoiceBank, people: list[dict], *, dr
 
     public, public_written = ([], 0)
     if public_ctx is not None:
-        claimed_rows = [r for r in rows if r["id"] not in claimed]
+        # _revert cleared our prior official assignments in the database. Mirror that in the snapshot.
+        claimed_rows = [
+            {**r, "person_id": None, "attribution_source": "UNIDENTIFIED_DIARIZATION"}
+            if r["id"] in ours and r["attribution_source"] == si.ATTRIBUTION_SOURCE else r
+            for r in rows if r["id"] not in claimed
+        ]
         public, public_written = name_public_speakers(
-            sb, meeting_id, data, evidence_rows, claimed_rows, set(named_labels), public_ctx, people, ours_public, dry_run=dry_run)
+            sb, meeting_id, public_turns, public_resolved, claimed_rows, set(named_labels), ours_public,
+            reserved, dry_run=dry_run)
         written += public_written
 
     # Grow fingerprints from officials named here.
@@ -633,7 +689,8 @@ def name_meeting(sb, meeting_id: int, bank: VoiceBank, people: list[dict], *, dr
         sb.table("voice_exemplars").delete().eq("meeting_id", meeting_id).neq("source", "manual").execute()
     for label, entry in labels.items():
         pid, vec = entry.get("person_id"), keyed.get(si.label_number(label))
-        if not pid or vec is None or pid not in roster or entry["seconds"] < si.FINGERPRINT_MIN_SECONDS:
+        if (not pid or vec is None or pid not in roster or label in mixed_public_labels
+                or entry["seconds"] < si.FINGERPRINT_MIN_SECONDS):
             continue
         kinds = set(entry.get("kinds") or {})
         if kinds & TEXT_KINDS:
@@ -660,7 +717,7 @@ def name_meeting(sb, meeting_id: int, bank: VoiceBank, people: list[dict], *, dr
     total = sum(max(0.0, (r["end_time"] or 0) - (r["start_time"] or 0)) for r in rows)
     # The meeting's lines as they stand after this run: named by an older method (kept), or named here.
     named_ids = {r["id"] for r in rows if (r["person_id"] or r.get("attribution_source") == PUBLIC_SOURCE)
-                 and r["id"] not in ours and r["id"] not in ours_public}
+                 and (r.get("is_verified") or (r["id"] not in ours and r["id"] not in ours_public))}
     named_ids |= {i for e in named_labels.values() for i in e["segment_ids"]}
     named_ids |= {i for e in public + turn_records for i in e["segment_ids"]}
     named_secs = sum(max(0.0, (r["end_time"] or 0) - (r["start_time"] or 0)) for r in rows if r["id"] in named_ids)

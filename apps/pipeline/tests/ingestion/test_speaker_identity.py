@@ -307,3 +307,19 @@ def test_oath_echo_names_the_member_not_the_officer_reading_it():
     ev = si.text_evidence(turns, idx, None)
     assert "sworn" in [e["kind"] for e in ev["Speaker_13"]]
     assert "sworn" not in [e["kind"] for e in ev.get("Speaker_2", [])]
+
+
+def test_voice_only_cannot_name_councillors_outside_their_terms():
+    from pipeline.ingestion.speaker_names import voice_barred_on
+
+    people = [
+        {"id": 60, "is_councillor": True, "terms": [("2026-11-02", None)]},
+        {"id": 35, "is_councillor": True, "terms": [("2018-11-05", "2022-11-06"), ("2022-11-07", "2026-05-02")]},
+        {"id": 70, "is_councillor": False, "terms": []},
+    ]
+    assert voice_barred_on(people, "2024-05-06") == {60}
+    assert voice_barred_on(people, "2026-08-01") == {35, 60}
+    assert voice_barred_on(people, "2026-11-02") == {35}
+    voice = {"person_id": 60, "similarity": 0.96, "margin": 0.14}
+    assert si.decide([], voice, roster={60}, voice_barred={60}) is None
+    assert si.decide([], voice, roster={60}, voice_barred=set())["person_id"] == 60

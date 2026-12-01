@@ -38,6 +38,11 @@ I_AM = re.compile(rf"\b(?i:i'm|i\s+am|this\s+is)\s+(?P<name>{NAME})\s*,?\s+(?i:f
 # "S. Costello, Roboli Place." / "S Cyfert Walford Road" / "Wendy Haas, 3442 Luxton Road": a name, then where they live.
 STREET_WORD = r"(?:road|rd|avenue|ave|street|st|drive|dr|way|parkway|place|pl|crescent|boulevard|blvd|lane|terrace|court|close|trail|highway)"
 NAME_STREET = re.compile(rf"^\W*{OPENER}(?P<name>(?:[A-Z]\.?\s+)?{NAME}|[A-Z]\s+[A-Z][a-z'’\-]+)\s*,?\s+(?:\d[\w-]*\s+)?(?:[A-Z][a-z]+\s+){{1,3}}(?i:{STREET_WORD})\b")
+# A speaker can greet the chair or shuffle papers before introducing themselves.
+RESIDENCY_INTRO = re.compile(
+    rf"(?:^|[.!?]\s+){OPENER}(?P<name>{NAME})\s*,\s+"
+    r"(?i:(?:proud\s+to\s+say\s+)?i\s+live\s+(?:at|on|in))\b"
+)
 # The moderator reads the caller's screen name: "App user S. Perry, please unmute yourself ..."
 NAMED_REQUEST = re.compile(rf"(?i:app\s+user|caller|next\s+speaker\s+is|we\s+have)\s+(?P<name>{NAME})\s*,?\s+(?i:please|you\s+can|go\s+ahead)")
 REQUEST_LOOKBACK = 3  # turns: "Hi, can you hear me?" / "Yes, go ahead" often come between the request and the name
@@ -90,7 +95,7 @@ def introductions(turns, items: list[dict]) -> list[dict]:
                 break
         if request:
             spoken, source = _name(ANSWER.search(head)), head
-        for pattern in (MY_NAME, I_AM, NAME_STREET):
+        for pattern in (MY_NAME, I_AM, NAME_STREET, RESIDENCY_INTRO):
             if not spoken:
                 spoken, source = _name(pattern.search(head)), head
         if not spoken and request and len(turn.text.split()) >= 12:
@@ -128,11 +133,11 @@ def span(turns, start: int, label: str, item: dict) -> list[int]:
     held = [start]
     for j in range(start + 1, len(turns)):
         t = turns[j]
-        if t.start >= end_time:
-            break
+        if t.start >= end_time or t.start - turns[held[-1]].end > 45:
+            break  # a later reuse of the diarization label is not the same floor turn
         if t.label != label:
             continue
-        if MY_NAME.search(" ".join(t.text.split()[:30])) or ASKS_NAME.search(turns[j - 1].text[-200:]):
+        if any(p.search(" ".join(t.text.split()[:30])) for p in (MY_NAME, RESIDENCY_INTRO)) or ASKS_NAME.search(turns[j - 1].text[-200:]):
             break  # this label is someone new now
         held.append(j)
     return held

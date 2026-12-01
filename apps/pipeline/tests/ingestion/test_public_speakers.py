@@ -86,3 +86,40 @@ def test_budget_meeting_introductions():
         seg(6, "Speaker_4", 100, "S. Costello, Roboli Place. Um, I sent an email this morning about the budget."),
     ])
     assert [(i["label"], i["spoken"]) for i in ps.introductions(turns, [ITEM])] == [("Speaker_5", "S. Perry"), ("Speaker_4", "S. Costello")]
+
+
+def test_public_intro_beats_a_roster_voice_match_without_swapping_the_label():
+    from pipeline.ingestion.speaker_names import reserve_public_segments, voice_barred_on
+
+    wendy = {"id": 60, "name": "Wendy Hobbs", "is_councillor": True, "terms": [("2026-11-02", None)]}
+    szpak = {"id": 35, "name": "Lillian Szpak", "is_councillor": True, "terms": [("2022-11-07", "2026-05-02")]}
+    people = [wendy, szpak]
+    item = {**ITEM, "title": "PUBLIC PARTICIPATION", "discussion_start_time": 500, "discussion_end_time": 4600}
+    segments = [
+        seg(1, "Speaker_18", 1065, "Let me get my papers."),
+        seg(2, "Speaker_18", 1077, "Wendy Hobbes, proud to say I live on Luxton Road."),
+        seg(3, "Speaker_18", 1083, "I want to talk about this sidewalk budget.", end=1130),
+        seg(4, "Speaker_1", 1130, "But we are not discussing the matrix."),
+        seg(5, "Speaker_18", 1137, "It's the money you're spending.", end=1220),
+        seg(6, "Speaker_1", 1221, "Thank you."),
+        seg(7, "Speaker_18", 1450, "I have a separate question about the next item."),
+    ]
+    turns = si.build_turns(segments)
+    blocked = voice_barred_on(people, "2024-05-06")
+    officials = si.candidates_from_people([p for p in people if p["id"] not in blocked])
+    intros = ps.introductions(turns, [item])
+    assert [(i["label"], i["spoken"]) for i in intros] == [("Speaker_18", "Wendy Hobbes")]
+    resolved = ps.resolve(intros, people=[wendy], statement_names=[], minutes=[], published=[], decisions={}, officials=officials)
+    assert resolved[0]["record"]["display"] == "Wendy Hobbs"
+    reserved, labels = reserve_public_segments(turns, resolved)
+    assert reserved == {1, 2, 3, 5}
+    assert labels == {"Speaker_18"}
+
+    vector = [1.0] + [0.0] * 191
+    fingerprints = [{"person_id": 35, "source_meeting_id": n, "embedding": vector} for n in (1, 2, 3)]
+    ordinary = si.identify_meeting(segments, [szpak], centroids={"Speaker_18": vector}, fingerprints=fingerprints)
+    assert ordinary["labels"]["Speaker_18"]["person_id"] == 35
+    protected = si.identify_meeting([s for s in segments if s["id"] not in reserved], [szpak],
+                                    centroids={"Speaker_18": vector}, fingerprints=fingerprints, mixed_public_labels=labels)
+    assert protected["labels"]["Speaker_18"]["voice"] is None
+    assert "person_id" not in protected["labels"]["Speaker_18"]
