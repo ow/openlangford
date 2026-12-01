@@ -580,9 +580,11 @@ class Archiver:
         decisions = []
         for meeting in meetings:
             entry = plan[meeting.source_id]
-            url = ua.agenda_link(meeting, base_url)
+            state = held.get(meeting.source_id) or ua.Held()
+            stored_url = (state.meeting or {}).get("agenda_url")
+            url = stored_url if ua.same_agenda(meeting, stored_url, base_url) else ua.agenda_link(meeting, base_url)
             decisions.append(ua.decide(
-                meeting, today=today, held=held.get(meeting.source_id) or ua.Held(), plan_entry=entry,
+                meeting, today=today, held=state, plan_entry=entry,
                 local_hashes=ua.local_agenda(entry["archive_root"], url), base_url=base_url,
             ))
 
@@ -604,8 +606,8 @@ class Archiver:
                     for path in ua.set_aside_superseded_agenda(root, decision.agenda_url):
                         print(f"  [agenda] superseded copy set aside: {os.path.basename(path)}")
                 self.download_source_documents(ua.agenda_only(meeting), root)
-                if not ua.local_agenda(root, decision.agenda_url):
-                    raise RuntimeError(f"agenda not downloaded from {decision.agenda_url}")
+                if not ua.has_posted_agenda_copy(root, meeting, base_url):
+                    raise RuntimeError(f"no verified agenda copy for {decision.agenda_url}")
                 # Records the folder on the eSCRIBE source row the calendar sync linked to its meeting, so the
                 # ingester's find_scheduled_meeting updates that meeting rather than inserting another.
                 self._record_source_meetings([meeting], status="documents_downloaded")
