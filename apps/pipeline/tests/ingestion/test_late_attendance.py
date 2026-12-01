@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 from pipeline.ingestion.late_attendance import (
-    embedded_roster, html_roster, official_html_url, verified, write_missing,
+    embedded_roster, html_roster, official_html_url, official_minutes_section, verified, write_missing,
 )
 from pipeline.ingestion.roster_attendance import attendance_from_text
 
@@ -15,7 +15,7 @@ PEOPLE = [{"person_id": 50, "name": "Brandy Gordon"},
           {"person_id": 143, "name": "Stew Young"},
           {"person_id": 60, "name": "Wendy Hobbs"}]
 HTML = b"""
-<header class="AgendaHeader"><h1 class="AgendaHeaderTitle">Council Minutes</h1>
+<section class="Agenda"><header class="AgendaHeader"><h1 class="AgendaHeaderTitle">Council Minutes</h1>
 <div class="AgendaHeaderDetails">Tuesday, November 24, 2026 at 5:30 p.m.</div>
 <div class="AgendaHeaderAttendanceTable">
   <div><div class="Label">PRESENT:</div><div class="Value"><ul>
@@ -24,6 +24,8 @@ HTML = b"""
   <div><div class="Label">ATTENDING:</div><div class="Value"><ul>
   <li>Councillor W. Hobbs</li></ul></div></div>
 </div></header>
+<div class="AgendaItemContainer">Council considered the application and carried the motion. Contact clerk@example.com.</div>
+</section><aside>Do not import me.</aside>
 """
 
 
@@ -96,20 +98,21 @@ def test_reconcile_preserves_notes_and_uses_no_overwrite_for_insert():
                         {"on_conflict": "meeting_id,person_id", "ignore_duplicates": True})]
 
 
-def test_watcher_reconciles_late_html_and_embedded_roster_only_once():
+def test_watcher_saves_late_html_and_embedded_roster_only_once():
     from types import SimpleNamespace
     from pipeline.ingestion.late_attendance import reconcile_recent
 
     meeting17 = {"id": 990, "meeting_date": "2026-11-17", "title": "Special Council",
-                 "type": "Special Council", "status": "Planned", "calendar": {"source_id": "older"}}
+                 "type": "Special Council", "status": "Planned", "has_minutes": True, "calendar": {"source_id": "older"}}
     meeting24 = {"id": 408, "meeting_date": str(DAY), "title": "Regular Council",
-                 "type": "Regular Council", "status": "Occurred", "calendar": {"source_id": MID}}
+                 "type": "Regular Council", "status": "Occurred", "has_minutes": False, "calendar": {"source_id": MID}}
     roster = {"person_id": 143, "start_date": "2026-11-02", "end_date": None, "people": {"name": "Stew Young"}}
     packet = {"id": 2642, "meeting_id": 408, "source_url": BASE + "/FileStream.ashx?DocumentId=19546",
               "file_hash": "a" * 64, "page_count": 57}
     full_text = "Page 27 of 57\n1\nSpecial Council Minutes\nNovember 17, 2026\nPRESENT:\nMayor S. Young\nATTENDING:\nStaff\nPage 28 of 57"
     rows = []
     wrote = []
+    minutes = []
     class Db:
         def table(self, name):
             class Query:
@@ -120,15 +123,28 @@ def test_watcher_reconciles_late_html_and_embedded_roster_only_once():
                     self.fields = fields
                     return self
                 def upsert(self, payload, **kwargs):
-                    assert name == "attendance" and kwargs["ignore_duplicates"]
-                    wrote.extend(payload)
-                    rows.extend(payload)
+                    assert kwargs["ignore_duplicates"]
+                    if name == "documents":
+                        assert not minutes
+                        minutes.append(payload)
+                    else:
+                        assert name == "attendance"
+                        wrote.extend(payload)
+                        rows.extend(payload)
+                    return self
+                def update(self, payload):
+                    assert name == "meetings"
+                    assert payload == {"has_minutes": True, "minutes_url": minutes[0]["source_url"]}
+                    meeting24.update(payload)
                     return self
                 def execute(self):
                     data = {
                         "organizations": [{"id": 1}], "meetings": [meeting17, meeting24],
                         "memberships": [roster], "attendance": rows,
-                        "documents": {"full_text": full_text} if self.fields == "full_text" else [packet.copy()],
+                        "documents": {"full_text": full_text} if self.fields == "full_text"
+                            else minutes if self.fields == "id,file_path"
+                            else [{"meeting_id": 990}, *minutes] if self.fields == "meeting_id"
+                            else [packet.copy()],
                         "extracted_documents": [{"document_id": 2642, "title": "Special Council Minutes", "page_start": 28}],
                     }[name]
                     return SimpleNamespace(data=data)
@@ -154,6 +170,26 @@ def test_watcher_reconciles_late_html_and_embedded_roster_only_once():
     source = Scraper()
     reconcile_recent(Db(), source, 1, date(2026, 12, 1))
     assert {(a["meeting_id"], json.loads(a["notes"])["source_page"]) for a in wrote} == {(408, 1), (990, 28)}
+    assert len(minutes) == 1
+    doc = minutes[0]
+    assert doc["meeting_id"] == 408 and doc["file_path"] == "Minutes/Minutes.html"
+    assert doc["file_hash"] == sha256(HTML).hexdigest() and doc["page_count"] is None
+    assert "Council considered the application" in doc["full_text"]
+    assert "clerk@example.com" not in doc["full_text"]
+    assert "Do not import me" not in doc["full_text"]
     call_count = len(source.calls)
     reconcile_recent(Db(), source, 1, date(2026, 12, 1))
     assert len(wrote) == 2 and len(source.calls) == call_count
+
+    # A complete attendance roster must not prevent an independent document repair.
+    minutes.clear()
+    assert meeting24["has_minutes"] is True  # A presence flag alone is not a document.
+    reconcile_recent(Db(), source, 1, date(2026, 12, 1))
+    assert len(minutes) == 1 and len(wrote) == 2
+
+
+def test_minutes_body_rejects_a_challenge_wrong_date_or_empty_shell():
+    assert official_minutes_section(b"<title>Verifying your browser</title>", DAY) is None
+    assert official_minutes_section(HTML, date(2026, 11, 17)) is None
+    assert official_minutes_section(HTML.replace(b"AgendaItemContainer", b"unrelated"), DAY) is None
+    assert official_minutes_section(HTML, DAY) is not None

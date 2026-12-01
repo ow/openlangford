@@ -1,4 +1,4 @@
-"""Reconcile late Langford roll calls without re-ingesting motions or transcripts."""
+"""Recover late Langford minutes and roll calls without re-ingesting motions or transcripts."""
 from datetime import timedelta
 from hashlib import sha256
 import json
@@ -31,16 +31,29 @@ def official_html_url(base, raw):
     return None
 
 
-def html_roster(content, day):
-    """Title/header date and the typed attendance table must all be from this meeting."""
+def official_minutes_section(content, day):
+    """Accept only the published minutes body with an exact meeting date."""
     soup = BeautifulSoup(content, "html.parser")
-    header = soup.select_one("header.AgendaHeader")
+    section = soup.select_one("section.Agenda")
+    header = section.select_one("header.AgendaHeader") if section else None
     title = header.select_one(".AgendaHeaderTitle") if header else None
     details = header.select_one(".AgendaHeaderDetails") if header else None
-    table = header.select_one(".AgendaHeaderAttendanceTable") if header else None
-    if (not title or not details or not table or "minutes" not in title.get_text().lower()
-            or set(extract_dates(details.get_text(" ", strip=True))) != {day}):
+    if (not title or not details or "minutes" not in title.get_text().lower()
+            or set(extract_dates(details.get_text(" ", strip=True))) != {day}
+            or not section.select_one(".AgendaItemContainer")):
         return None
+    return section
+
+
+def html_roster(content, day):
+    """Use a typed attendance table from the exact official meeting."""
+    section = official_minutes_section(content, day)
+    if section is None:
+        return None
+    table = section.select_one("header.AgendaHeader .AgendaHeaderAttendanceTable")
+    if not table:
+        return None
+    details = section.select_one("header.AgendaHeader .AgendaHeaderDetails")
     parts = [details.get_text(" ", strip=True)]
     for row in table.find_all("div", recursive=False):
         label, value = row.select_one(".Label"), row.select_one(".Value")
@@ -51,6 +64,32 @@ def html_roster(content, day):
             parts.append(key + ":")
             parts.extend(item.get_text(" ", strip=True) for item in value.select("li"))
     return "\n".join(parts)
+
+
+def save_official_minutes(supabase, meeting, municipality_id, url, content, day):
+    """Publish the City-hosted HTML as-is by reference, retaining searchable text."""
+    from .letter_privacy import scrub_emails
+
+    section = official_minutes_section(content, day)
+    if section is None:
+        return False
+    text = scrub_emails(section.get_text("\n", strip=True).replace("\x00", ""))
+    if len(text) < 100:
+        return False
+    mid = meeting["id"]
+    matching = (supabase.table("documents").select("id,file_path").eq("meeting_id", mid)
+                .eq("category", "Minutes").execute().data)
+    if any(row["file_path"] != "Minutes/Minutes.html" for row in matching):
+        return False
+    supabase.table("documents").upsert({
+        "meeting_id": mid, "municipality_id": municipality_id, "title": "Official Council Minutes (HTML)",
+        "category": "Minutes", "source_url": url, "file_path": "Minutes/Minutes.html",
+        "file_hash": sha256(content).hexdigest(), "full_text": text, "page_count": None,
+    }, on_conflict="meeting_id,file_path", ignore_duplicates=True).execute()
+    (supabase.table("meetings").update({"has_minutes": True, "minutes_url": url})
+     .eq("id", mid).eq("meeting_date", day.isoformat())
+     .eq("has_minutes", meeting["has_minutes"]).execute())
+    return True
 
 
 def embedded_roster(packet, excerpt, meeting, day):
@@ -129,13 +168,16 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
     if len(orgs) != 1:
         return
     org = orgs[0]["id"]
-    meetings = (supabase.table("meetings").select("id,title,type,meeting_date,status,calendar:meta->calendar")
+    meetings = (supabase.table("meetings").select("id,title,type,meeting_date,status,has_minutes,calendar:meta->calendar")
                 .eq("organization_id", org).gte("meeting_date", (today - timedelta(days=LOOKBACK_DAYS)).isoformat())
                 .lt("meeting_date", today.isoformat()).order("meeting_date", desc=True).limit(48).execute().data)
     meetings = [m for m in meetings if str(m["status"]).lower() not in ("canceled", "cancelled")]
     if not meetings:
         return
     ids = [m["id"] for m in meetings]
+    minutes_docs = (supabase.table("documents").select("meeting_id").in_("meeting_id", ids)
+                    .eq("category", "Minutes").execute().data)
+    minutes_ids = {row["meeting_id"] for row in minutes_docs}
     memberships = (supabase.table("memberships").select("person_id,start_date,end_date,people(name)")
                    .eq("organization_id", org).execute().data)
     saved = (supabase.table("attendance").select("meeting_id,person_id,notes").in_("meeting_id", ids).execute().data)
@@ -150,8 +192,9 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
                   if x.get("people") and (not x["start_date"] or x["start_date"] <= day)
                   and (not x["end_date"] or day <= x["end_date"])
                   and not verified(rows.get(x["person_id"], {}), mid, day)]
-        if people:
-            missing.append((m, list({p["person_id"]: p for p in people}.values())))
+        needs_minutes = mid not in minutes_ids or m.get("has_minutes") is False
+        if people or needs_minutes:
+            missing.append((m, list({p["person_id"]: p for p in people}.values()), needs_minutes))
     if not missing:
         return
     raw = {}
@@ -172,7 +215,7 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
     excerpts = ((supabase.table("extracted_documents").select("document_id,title,page_start")
                  .in_("document_id", list(by_id)).eq("document_type", "minutes").limit(150).execute().data)
                 if by_id else [])
-    for m, members in missing:
+    for m, members, needs_minutes in missing:
         mid, day = m["id"], m["meeting_date"]
         try:
             info = raw.get((m.get("calendar") or {}).get("source_id"))
@@ -182,7 +225,11 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
                 try:
                     response = scraper.session.get(url, timeout=15, allow_redirects=False)
                     response.raise_for_status()
-                    text = html_roster(response.content, date.fromisoformat(day)) if response.status_code == 200 else None
+                    file_day = date.fromisoformat(day)
+                    if response.status_code == 200 and needs_minutes:
+                        if save_official_minutes(supabase, m, municipality_id, url, response.content, file_day):
+                            print(f"  [minutes] meeting {mid}: saved official HTML")
+                    text = html_roster(response.content, file_day) if response.status_code == 200 and members else None
                     if text:
                         result = attendance_from_text(members, mid, day, text, url, sha256(response.content).hexdigest(),
                                                       method="original_minutes_attendance", review="Official eSCRIBE minutes HTML, named attendance header (unpaginated)")
