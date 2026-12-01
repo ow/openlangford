@@ -132,6 +132,16 @@ def local_agenda(folder: str | None, url: str | None) -> dict:
     return found
 
 
+def has_posted_agenda_copy(folder: str, meeting: ScrapedMeeting, base_url: str = "") -> bool:
+    """Accept a local copy of either advertised format for this meeting.
+
+    The preferred PDF URL identifies the download attempt, not necessarily the
+    file the scraper obtained. Never accept a cover sheet or unlisted URL.
+    """
+    urls = dict.fromkeys([agenda_link(meeting, base_url), *_html_agenda_links(meeting, base_url)])
+    return any(local_agenda(folder, url) for url in urls if url)
+
+
 def _sidecar_url(path: str) -> str | None:
     try:
         with open(f"{path}.url", encoding="utf-8") as handle:

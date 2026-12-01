@@ -332,6 +332,29 @@ def test_run_ingests_a_new_agenda_into_the_calendar_meeting(run):
     assert r.embeds == [{"tables": ua.EMBED_TABLES}]
 
 
+@pytest.mark.parametrize("advertised", [True, False])
+def test_watch_ingests_an_official_html_fallback_only_if_advertised(run, advertised):
+    links = [AGENDA_PDF, AGENDA_HTML] if advertised else [AGENDA_PDF]
+    r = run([calendar_row(links=links)], calendar_db())
+
+    def download(_meeting, target_dir):
+        # Model the scraper's validated HTML fallback when the PDF cannot be read.
+        folder = os.path.join(target_dir, "Agenda")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "Agenda.html")
+        with open(path, "w") as handle:
+            handle.write("<h1>Official agenda</h1>")
+        with open(path + ".url", "w") as handle:
+            handle.write(HTML_URL)
+        return [path]
+
+    r.archiver.scraper.download_documents = download
+    decisions = r.archiver.run_upcoming_agendas()
+    assert decisions[0].agenda_url == PDF_URL
+    assert bool(r.ingests) is advertised
+    assert bool(r.upserts) is advertised
+
+
 def test_second_run_with_the_same_agenda_does_nothing(run):
     db = calendar_db(agenda_items=[{"meeting_id": 989}])
     db.tables["meetings"][0].update(has_agenda=True, agenda_url=PDF_URL)
