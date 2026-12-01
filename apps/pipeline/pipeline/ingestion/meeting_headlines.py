@@ -49,6 +49,8 @@ No bylaw or permit numbers, policy codes, quotation marks, "Council" as the subj
 A point can be vaguer than the news in it. `meeting_notes`, when given, is the fuller summary of the same meeting: use it to find
 what the point means for residents and lead with that. A point that says meeting start times change, with notes that say the
 starts are earlier, is "Earlier council meeting starts one step from final approval", not "Fixed meeting start time one step from ending".
+Prefer the direction the notes give (earlier, later, higher, lower, more, fewer) over a vague word such as "changes", "updated",
+"flexible" or "new rules".
 Headline only what the point is about: never bring in a different item from the notes.
 The point and the notes are your only sources: never add a detail, number, place or outcome that is in neither."""
 
