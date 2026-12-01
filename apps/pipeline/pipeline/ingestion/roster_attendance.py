@@ -44,6 +44,14 @@ def roster_attendance(members: list[dict], meeting_id: int, meeting_date: str, p
         text = first_page_text(str(pdf_path)) if text is None else text
     except Exception:
         return unresolved_all("minutes PDF unreadable")
+    return attendance_from_text(members, meeting_id, meeting_date, text, source_url, sha)
+
+
+def attendance_from_text(members, meeting_id, meeting_date, text, source_url, sha, *, page=1, method="original_roster", review=None):
+    """Apply the same date and explicit-name gates to native source variants."""
+    unresolved_all = lambda reason: {"records": [], "unresolved": [{**m, "reason": reason} for m in members], "status": reason}
+    if not source_url or not source_url.startswith("https://") or not re.fullmatch(r"[a-f0-9]{64}", sha or ""):
+        return unresolved_all("no source provenance")
     date = datetime.fromisoformat(meeting_date)
     flat = re.sub(r",\s*", ", ", re.sub(r"\s+", " ", text))
     if f"{date.strftime('%B')} {date.day}, {date.year}" not in flat:
@@ -57,13 +65,17 @@ def roster_attendance(members: list[dict], meeting_id: int, meeting_date: str, p
         hits = [(state, entry) for state in ("present", "absent") for entry in roster[state] if last and surname(entry[0]) == last]
         if len(hits) != 1:
             unresolved.append({**member, "reason": f"{len(hits)} roster matches"}); continue
-        state, (_, remote, _line) = hits[0]
-        section = "PRESENT" if state == "present" else next(k for k in ("ABSENT", "REGRETS") if k in roster["sections"])
+        state, entry = hits[0]
+        name, remote, _line = entry
+        section = "PRESENT" if state == "present" else next(
+            k for k in ("ABSENT", "REGRETS")
+            if any(hit[0] == name for hit in parse_roster(k + ":\n" + roster["sections"].get(k, ""))["absent"])
+        )
         evidence = {
-            "schema": "council-attendance/v1", "method": "original_roster", "state": state, "meeting_id": meeting_id,
+            "schema": "council-attendance/v1", "method": method, "state": state, "meeting_id": meeting_id,
             "person_id": member["person_id"], "local_date": meeting_date, "source_url": source_url, "source_sha256": sha,
-            "source_page": 1, "source_quote": ("PRESENT:" if state == "present" else "ABSENT:") + "\n" + roster["sections"][section],
-            "review": "Original signed minutes, page 1 read with column layout preserved (pdftotext -layout); explicit named roster section"
+            "source_page": page, "source_quote": section + ":\n" + roster["sections"][section],
+            "review": (review or "Original signed minutes, page 1 read with column layout preserved (pdftotext -layout); explicit named roster section")
                       + (", listed as remote" if remote else "") + ". Presence does not assert full-meeting duration or physical modality.",
             "reviewed_meeting_state": state,
         }

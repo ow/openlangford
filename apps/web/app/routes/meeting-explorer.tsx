@@ -393,7 +393,7 @@ export default function MeetingExplorer({ loaderData }: Route.ComponentProps) {
   const showOrg = orgName && !meeting.title.toLowerCase().includes(orgName.toLowerCase());
   const sourceLinks = [
     meeting.agenda_url && { href: meeting.agenda_url, label: "Agenda PDF" },
-    meeting.minutes_url && { href: meeting.minutes_url, label: "Minutes PDF" },
+    meeting.minutes_url && { href: meeting.minutes_url, label: "Minutes" },
     meeting.video_url && { href: meeting.video_url, label: media.provider?.label ?? "Official video" },
   ].filter(Boolean) as { href: string; label: string }[];
 

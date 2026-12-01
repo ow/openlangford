@@ -17,14 +17,16 @@ Logs go to `data/langford/logs/`.
 Puts a meeting's agenda in the database as soon as the City posts it, so the meeting page (and alerts) can show
 what's coming. Each run reads the eSCRIBE calendar (14 days back, 60 ahead) and, for each meeting from today on
 with a posted agenda, downloads only the agenda and ingests it the normal way (agenda items, topics, map
-locations, embeddings). It never downloads minutes, audio or video, and never sends or queues email.
+locations, embeddings). It never downloads audio or video, and never sends or queues email.
 
 - **Cheap when nothing changed.** A meeting whose stored agenda link and items are current is skipped before any
   download or model call. A new agenda link (eSCRIBE posts a revised agenda under a new document ID) re-ingests
   that meeting and updates the same agenda items.
 - **No duplicate meetings.** The calendar sync's "Planned" meeting gets the agenda; the watch never adds a second
   meeting for the same eSCRIBE meeting.
-- **Past meetings** in the window are listed but left to the full run, which brings minutes and video.
+- **Late minutes.** For recent Langford Council meetings, the watch checks for missing minutes and
+  attendance. It saves the City’s official HTML minutes when the exact source and date are confirmed.
+  It preserves existing minutes files and does not regenerate summaries, motions, or transcripts.
 - **Lock.** It runs through `main.py`, which holds `logs/pipeline.lock`: while a manual run is going the watch exits
   at once (logged as "Another pipeline run is in progress"), and a manual run started during a watch run exits the
   same way, so start it again a minute later. The archive workers don't take this lock.

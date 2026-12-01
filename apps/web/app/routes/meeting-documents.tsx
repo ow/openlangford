@@ -47,7 +47,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       .single(),
     supabase
       .from("documents")
-      .select("id, title, category, source_url, page_count")
+      .select("id, title, category, source_url, page_count, file_path")
       .eq("meeting_id", resolved.id)
       .order("title"),
     getExtractedDocumentsForMeeting(supabase, meetingId),
@@ -86,7 +86,7 @@ export default function MeetingDocuments({ loaderData }: Route.ComponentProps) {
           back={{ to: meetingPath(meeting), label: meeting.title }}
           meta={[
             meeting.meeting_date && formatDate(meeting.meeting_date, { month: "short", day: "numeric", year: "numeric" }),
-            `${documents.length} source PDF${documents.length !== 1 ? "s" : ""}`,
+            `${documents.length} source document${documents.length !== 1 ? "s" : ""}`,
             extractedDocs.length > 0 && `${extractedDocs.length} extracted`,
           ]}
           title="Documents"
@@ -122,7 +122,7 @@ export default function MeetingDocuments({ loaderData }: Route.ComponentProps) {
                           className="flex items-center gap-1 hover:text-zinc-600 transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          PDF
+                          {doc.file_path?.toLowerCase().endsWith(".html") ? "HTML" : "PDF"}
                         </a>
                       )}
                     </div>

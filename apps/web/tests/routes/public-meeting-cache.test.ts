@@ -280,7 +280,7 @@ it("keeps HTML and root-inclusive payloads anonymous-only, and other cookies fai
 });
 
 it("caches index pages (and the home page's /_root.data) for five minutes, without query strings", async () => {
-  for (const page of ["/", "/meetings", "/matters", "/people", "/participants", "/bylaws", "/properties"]) {
+  for (const page of ["/", "/meetings", "/matters", "/participants", "/bylaws", "/properties"]) {
     const render = vi.fn(async () => html(`index:${page}`));
     await serve(new Request(`https://openlangford.ca${page}`, { headers: { Accept: "text/html" } }), render); await settle();
     expect((await serve(new Request(`https://openlangford.ca${page}`, { headers: { Accept: "text/html" } }), render)).headers.get("X-Public-Meeting-Cache")).toBe("HIT");
@@ -291,6 +291,15 @@ it("caches index pages (and the home page's /_root.data) for five minutes, witho
   }
   // /_root.data only serves the home route.
   expect((await serve(dataAt("/_root.data?_routes=routes%2Fmeetings"), async () => stream("x"))).headers.get("X-Public-Meeting-Cache")).toBeNull();
+});
+
+it("keeps the council page and its navigation data out of the outer page cache", async () => {
+  const render = vi.fn(async () => html("attendance"));
+  for (const req of [new Request("https://openlangford.ca/people"), dataAt("/people.data?_routes=routes%2Fpeople")]) {
+    expect((await serve(req, render)).headers.get("X-Public-Meeting-Cache")).toBeNull();
+    expect((await serve(req, render)).headers.get("X-Public-Meeting-Cache")).toBeNull();
+  }
+  expect(render).toHaveBeenCalledTimes(4);
 });
 
 it("serves stale pages while re-rendering in the background when the content stamp moves, never across deployments", async () => {
