@@ -43,4 +43,7 @@ def test_generate_keys_cleaned_headlines_by_point_text(monkeypatch):
         {"text": "A draft bylaw would change when Council meets.", "headline": "Meeting times could change"},
     ]}
     assert '"planned": true' in seen["prompt"]
+    assert "meeting_notes" not in seen["prompt"]
+    generate(HELD)
+    assert '"meeting_notes": "- Record-style note."' in seen["prompt"]
     assert generate({"status": "Cancelled"}) is None

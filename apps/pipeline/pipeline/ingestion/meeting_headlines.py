@@ -46,7 +46,11 @@ When a point covers several things, headline the most significant one.
 Write it the way a person would say it, with no stacked nouns: "Election procedures to be reviewed", not
 "Election procedures review and report requested"; "Walfred Road townhouses move toward a vote", not "Walfred Road rezoning vote consideration approved".
 No bylaw or permit numbers, policy codes, quotation marks, "Council" as the subject, or the city name.
-The point is your only source: never add a detail, number, place or outcome that is not in it."""
+A point can be vaguer than the news in it. `meeting_notes`, when given, is the fuller summary of the same meeting: use it to find
+what the point means for residents and lead with that. A point that says meeting start times change, with notes that say the
+starts are earlier, is "Earlier council meeting starts one step from final approval", not "Fixed meeting start time one step from ending".
+Headline only what the point is about: never bring in a different item from the notes.
+The point and the notes are your only sources: never add a detail, number, place or outcome that is in neither."""
 
 SYSTEM = SYSTEM + "\n\n" + glossary.prompt_block("resident", only=glossary.ids(["bylaws", "land"], plus=["carried", "defeated", "tabled", "referred", "closed-meeting"]))
 
@@ -88,11 +92,14 @@ def needs_headlines(meeting: dict) -> bool:
     return str(stored.get("version") or "") != HEADLINES_VERSION or stored_texts(meeting) != points
 
 
-def _prompt(points: list[str], planned: bool) -> str:
+def _prompt(points: list[str], planned: bool, notes: str = "") -> str:
     items = [{"index": i, "point": text} for i, text in enumerate(points)]
+    inputs: dict[str, Any] = {"planned": planned, "points": items}
+    if notes:
+        inputs["meeting_notes"] = notes
     return (
         "Write a headline for each point below: one entry in `points` per point, same index.\n\n"
-        + json.dumps({"planned": planned, "points": items}, ensure_ascii=False)
+        + json.dumps(inputs, ensure_ascii=False)
     )
 
 
@@ -106,7 +113,9 @@ def generate(meeting: dict) -> dict | None:
     if not points:
         return None
     planned = (meeting.get("status") or "") == "Planned"
-    result = ai.json(_prompt(points, planned), stage="writing", schema=PointHeadlines, system=SYSTEM)
+    # A held meeting's points are its highlights; its summary is the fuller account they were written from.
+    notes = "" if planned else (meeting.get("summary") or "").strip()
+    result = ai.json(_prompt(points, planned, notes), stage="writing", schema=PointHeadlines, system=SYSTEM)
     by_index = {p.index: _clean(p.headline) for p in result.points}
     out = [{"text": text, "headline": by_index[i]} for i, text in enumerate(points) if by_index.get(i)]
     return {"version": HEADLINES_VERSION, "points": out} if out else None
