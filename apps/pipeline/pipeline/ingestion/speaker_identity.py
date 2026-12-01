@@ -680,6 +680,8 @@ def decide(events: list[dict], voice: dict | None, roster: set[int], ignore: fro
     if top / total < (STRONG_VOICE_MIN_SHARE if strong_voice else MIN_SHARE):
         return None
     k = kinds[pid]
+    if pid in voice_barred and set(k) == {"voice"}:
+        return None
     on_roster = pid in roster
     if on_roster:
         if top < MIN_SCORE:
@@ -692,7 +694,7 @@ def decide(events: list[dict], voice: dict | None, roster: set[int], ignore: fro
             return None
     else:
         # Staff and others the minutes omit: two kinds of evidence, or a voice heard unmistakably at earlier
-        # meetings. Never voice alone for someone whose roles had all ended (``voice_barred``): a former
+        # meetings. Never voice alone for someone outside their recorded terms (``voice_barred``): a former
         # councillor's voice is too easily confused with whoever now sits in that seat (2026-11-02: Lillian
         # Szpak was named at four meetings after her death on voice alone).
         text_enough = top >= MIN_SCORE + 1 and len(k) >= 2
@@ -735,6 +737,7 @@ def identify_meeting(
     roles: dict[str, int] | None = None,
     items: list[dict] | None = None,
     voice_barred: frozenset | set = frozenset(),
+    mixed_public_labels: frozenset | set = frozenset(),
 ) -> dict:
     """Return {"labels": {label: decision+evidence}, "chair": person_id|None}. Pure; no I/O."""
     cands = candidates_from_people(attendees)
@@ -761,12 +764,13 @@ def identify_meeting(
     for label in sorted({t.label for t in turns if is_diarized_label(t.label)}, key=lambda x: label_number(x) or 0):
         voice = None
         vec = keyed.get(label_number(label))
-        if vec is not None and fingerprints:
+        if vec is not None and fingerprints and label not in mixed_public_labels:
             voice = voice_match(vec, fingerprints, exclude_meeting=meeting_id)
         decision = decide(ev.get(label, []), voice, roster, ignore, voice_barred)
         entry = {"seconds": round(seconds[label], 1), "evidence": ev.get(label, [])[:12], "voice": voice,
                  "all_evidence": ev.get(label, [])}
-        if decision and vec is not None and person_means and seconds[label] >= FINGERPRINT_MIN_SECONDS:
+        if (decision and vec is not None and person_means and label not in mixed_public_labels
+                and seconds[label] >= FINGERPRINT_MIN_SECONDS):
             mean, u = person_means.get(decision["person_id"]), _unit(vec)
             if mean is not None and u is not None:
                 own = _dot(u, mean)
