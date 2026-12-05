@@ -40,6 +40,8 @@ Prefer concrete nouns: the street, the facility, the dollar amount, who is affec
 Write like a newspaper: "Garbage pickup capped at $280", "Developers to pay toward new parks", "Clinic cleared for Happy Valley Road".
 Keep the stage the point gives, in its words: a point that says "one step from final approval" gets a headline that says so
 ("Walfred Road rezoning one step from final approval"); never turn a step into a final decision.
+Use that phrase whole or not at all: never bend it ("one step from ending", "one step from approval"). When it makes the headline
+long or awkward, say "set to" or "close to" instead: "Fixed 7 p.m. council start set to end", "Walfred Road townhouses close to approval".
 For a planned meeting, say it is proposed, sought or up for a vote, never that it happened:
 "$77,230 sought for emergency supplies", "Fixed 7 pm meeting start could end", "Regional board seats to be filled".
 When a point covers several things, headline the most significant one.

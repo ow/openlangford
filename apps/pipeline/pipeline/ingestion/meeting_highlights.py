@@ -37,7 +37,7 @@ from pipeline.ingestion.manual_edits import keep_manual_highlights
 from pipeline.ai import glossary
 from pipeline.ingestion.record_sources import CHECK_RULE, RECORD_RULE, meeting_transcript
 
-HIGHLIGHTS_VERSION = "5"  # 5: say which way a change goes; 4: glossary block (shared/glossary.json, resident register); 3: record vs notes, fact check
+HIGHLIGHTS_VERSION = "5"  # 5: say what a change does and which way it goes, "moved to [verb]"; 4: glossary block (shared/glossary.json, resident register); 3: record vs notes, fact check
 DESCRIPTION_MAX = 155
 # Meetings that never happened (or haven't yet) get no highlights.
 SKIP_STATUSES = ("Planned", "Cancelled")
@@ -75,7 +75,10 @@ Style rules (from the site's writing guide):
   Procedural business (agenda, minutes, going in camera, adjournment, receiving reports) comes last or not at all. Combine closely related decisions (a budget and its tax rates) into one bullet.
 - Style rule 3, "Everyday words. Write "garbage" not "solid waste", "passed" not "adopted", "rules" not "regulations". If a term can't be avoided, explain it in a few words the first time."
 - Style rule 4, "Explain process instead of naming it. "Moved the 2026 budget one step from final approval", not "gave first, second and third reading". "Made final", not "adopted at fourth reading"."
-  - third reading (with or without first and second) -> "moved ... one step from final approval"; first or second reading only -> "gave early approval to".
+  - third reading (with or without first and second) -> "moved to [what the bylaw would do], one step from final approval" (a verb, as in
+    "Moved to drop minimum parking requirements ..."); for a named thing, "moved the 2026 budget one step from final approval".
+    Never turn the action into a noun: not "moved the replacement of", "moved removal of" or "moved the end of".
+    First or second reading only -> "gave early approval to".
   - adopted / final reading -> "passed" or "made final" (not "approved", which hides that it is final). Never write "adopted", "reading" or "readings".
     Don't add caveats like "a later vote is still needed": "one step from final approval" already says it.
   - directed staff to bring a bylaw or rezoning forward for readings -> "asked city staff to bring ... back for a council vote". It is a step forward, not an approval.
@@ -99,12 +102,12 @@ Style rules (from the site's writing guide):
   Keep full street names ("Sooke Road", not "Sooke"); to save words, drop details, not street types.
   Every bullet names the specific place, facility or thing when the inputs give it: not "Made the dedication of land as park final"
   but "Made final the new park on Goldstream Avenue" (whatever the inputs say it is and where).
-  Say which way a change goes, and from what to what when the inputs give it: earlier or later, higher or lower, more or fewer.
-  "Moved earlier council meeting start times one step from final approval, ending the fixed 7 p.m. start." and "Raised the dog licence fee from $20 to $35.",
-  not "Moved changes to council meeting start times one step from final approval" or "Updated licence fees".
-  A bullet that only says something "changed", was "updated", "replaced", "removed" or "ended" hides the news: residents want to know what they get instead.
-  Before writing a bullet about a time, date, price, fee, limit or amount, look for the direction in the inputs, including what staff, Council
-  or residents said the change does in the discussion, and lead with it. Only if the inputs give no direction anywhere, name what is changing as exactly as they allow.
+  Say what a change does for residents, not that a rule was changed. Give the direction (earlier or later, higher or lower, more or fewer)
+  and the from-and-to when the record has them: "Raised the dog licence fee from $20 to $35.", not "Updated licence fees".
+  The record's discussion counts: when staff or Council say what a change is for or leads to (meetings starting earlier, shorter waits),
+  say that in a few plain words, e.g. "Moved to end the fixed 7 p.m. start so council meetings can begin earlier, one step from final approval."
+  A bullet that only says something "changed", was "updated", "replaced" or "removed" hides the news. Only if the record gives no direction
+  or purpose anywhere, name what is changing as exactly as it allows.
 - Style rule 10, "Never invent. If the records don't say how something ended, leave it out." No numbers, places, names or outcomes that are not in the inputs,
   and no characterizations they don't support (don't say "renewed" an agreement the inputs only say was approved or entered into). The description follows this too.
 - Style rule 11, "Never infer gender: no he/she unless the source states pronouns. Dissent only when it matters to the story, in plain words ("passed 6–1")." Do not name individual council members.
