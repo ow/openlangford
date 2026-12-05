@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { toMediaTime, toTimelineTime } from "../lib/recording-alignment";
 import { trackEvent } from "../lib/analytics";
 
 interface UseVideoPlayerOptions {
@@ -6,6 +7,7 @@ interface UseVideoPlayerOptions {
   directAudioUrl?: string | null;
   initialVolume?: number;
   meetingId?: number;
+  timelineOffset?: number;
   onTimeUpdate?: (time: number) => void;
   onError?: (error: { type: string; details: string }) => void;
 }
@@ -40,6 +42,7 @@ export function useVideoPlayer({
   directAudioUrl,
   initialVolume = 0,
   meetingId,
+  timelineOffset = 0,
   onTimeUpdate,
   onError,
 }: UseVideoPlayerOptions): UseVideoPlayerReturn {
@@ -99,7 +102,7 @@ export function useVideoPlayer({
           hls.attachMedia(video);
 
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            setDuration(video.duration || 0);
+            setDuration(toTimelineTime(video.duration || 0, timelineOffset));
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
@@ -128,7 +131,7 @@ export function useVideoPlayer({
         hlsRef.current = null;
       }
     };
-  }, [directVideoUrl, videoEnabled]);
+  }, [directVideoUrl, videoEnabled, timelineOffset]);
 
   // Video-Audio sync effect
   useEffect(() => {
@@ -198,8 +201,8 @@ export function useVideoPlayer({
     let animationFrameId: number;
 
     const updateProgress = () => {
-      const time = videoEl.currentTime;
-      const totalDuration = videoEl.duration || 0;
+      const time = toTimelineTime(videoEl.currentTime, timelineOffset);
+      const totalDuration = toTimelineTime(videoEl.duration || 0, timelineOffset);
 
       if (totalDuration > 0) {
         if (progressBarRef.current) {
@@ -235,14 +238,21 @@ export function useVideoPlayer({
       setIsPlaying(false);
       cancelAnimationFrame(animationFrameId);
       // Ensure state is up to date on pause
-      setCurrentTime(videoEl.currentTime);
-      onTimeUpdate?.(videoEl.currentTime);
+      const time = toTimelineTime(videoEl.currentTime, timelineOffset);
+      setCurrentTime(time);
+      onTimeUpdate?.(time);
     };
 
-    const onLoadedMetadata = () => setDuration(videoEl.duration);
+    const onLoadedMetadata = () => {
+      setDuration(toTimelineTime(videoEl.duration, timelineOffset));
+      if (timelineOffset > 0 && videoEl.currentTime < timelineOffset) {
+        videoEl.currentTime = timelineOffset;
+      }
+    };
     const onSeek = () => {
-      setCurrentTime(videoEl.currentTime);
-      onTimeUpdate?.(videoEl.currentTime);
+      const time = toTimelineTime(videoEl.currentTime, timelineOffset);
+      setCurrentTime(time);
+      onTimeUpdate?.(time);
       updateProgress();
     };
 
@@ -274,29 +284,29 @@ export function useVideoPlayer({
       videoEl.removeEventListener("canplay", onCanPlay);
       videoEl.removeEventListener("timeupdate", updateProgress);
     };
-  }, [directVideoUrl, videoEnabled, onTimeUpdate]);
+  }, [directVideoUrl, videoEnabled, onTimeUpdate, timelineOffset]);
 
   const togglePlay = useCallback(() => {
     if (videoRef.current) {
       if (videoRef.current.paused) {
         trackEvent("video played", {
           meeting_id: meetingId,
-          current_time: videoRef.current.currentTime,
+          current_time: toTimelineTime(videoRef.current.currentTime, timelineOffset),
         });
         videoRef.current.play();
       } else {
         trackEvent("video paused", {
           meeting_id: meetingId,
-          current_time: videoRef.current.currentTime,
+          current_time: toTimelineTime(videoRef.current.currentTime, timelineOffset),
         });
         videoRef.current.pause();
       }
     }
-  }, [meetingId]);
+  }, [meetingId, timelineOffset]);
 
   const seekTo = useCallback(
     (time: number) => {
-      const fromTime = videoRef.current?.currentTime ?? 0;
+      const fromTime = toTimelineTime(videoRef.current?.currentTime ?? 0, timelineOffset);
       if (Math.abs(time - fromTime) >= 2) {
         trackEvent("video seeked", {
           meeting_id: meetingId,
@@ -311,7 +321,7 @@ export function useVideoPlayer({
         setIsLoading(true);
         setTimeout(() => {
           if (videoRef.current) {
-            videoRef.current.currentTime = time;
+            videoRef.current.currentTime = toMediaTime(time, timelineOffset);
             videoRef.current.play().catch(() => {});
           }
         }, 100);
@@ -319,12 +329,12 @@ export function useVideoPlayer({
         setIsPlaying(true);
         setIsLoading(true);
         if (videoRef.current) {
-          videoRef.current.currentTime = time;
+          videoRef.current.currentTime = toMediaTime(time, timelineOffset);
           videoRef.current.play().catch(() => {});
         }
       }
     },
-    [videoEnabled, meetingId],
+    [videoEnabled, meetingId, timelineOffset],
   );
 
   const setVolume = useCallback(

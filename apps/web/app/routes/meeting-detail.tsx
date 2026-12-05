@@ -84,6 +84,7 @@ import {
   SPEAKER_BORDER_COLORS,
 } from "../lib/colors";
 import { useMeetingTranscript } from "../hooks/useMeetingTranscript";
+import { recordingOffset } from "../lib/recording-alignment";
 import { useVideoPlayer } from "../hooks/useVideoPlayer";
 import { useMeetingMedia } from "../hooks/useMeetingMedia";
 import { formatSpeakerName } from "../lib/speaker-labels";
@@ -237,7 +238,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 }
 
 
-const PUBLIC_MEETING_META_KEYS = ["participant_roles", "calendar", "poster", "share_card", "highlights", "closed_session"] as const;
+const PUBLIC_MEETING_META_KEYS = ["participant_roles", "calendar", "poster", "share_card", "highlights", "closed_session", "recording_alignment"] as const;
 
 function publicMeetingMeta(meta: Record<string, any> | null | undefined) {
   const out: Record<string, any> = {};
@@ -384,6 +385,7 @@ function MeetingDetailContent({ loaderData }: any) {
     directVideoUrl,
     directAudioUrl,
     meetingId: rawMeeting.id,
+    timelineOffset: recordingOffset(rawMeeting.meta, rawMeeting.video_url),
     onError: (error) => {
       console.error("[Video] HLS error:", error);
       handleVideoError();
