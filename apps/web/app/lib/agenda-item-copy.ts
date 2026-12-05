@@ -27,6 +27,7 @@ function genericScheduledStage(text: string, title: string) {
 export function agendaItemCopy(
   item: Pick<AgendaItem, "title" | "description" | "plain_english_summary">,
   preferPlannedDetail: boolean,
+  showSupportingDetail = false,
 ) {
   const summary = item.plain_english_summary?.trim();
   const description = item.description?.trim();
@@ -45,5 +46,11 @@ export function agendaItemCopy(
       return { summary: null, description, stage: titleHasStage ? null : stage };
     }
   }
-  return { summary, description: null, stage: null };
+  return {
+    summary,
+    description: preferPlannedDetail && showSupportingDetail && description && words(description).join(" ") !== words(summary).join(" ")
+      ? description
+      : null,
+    stage: null,
+  };
 }

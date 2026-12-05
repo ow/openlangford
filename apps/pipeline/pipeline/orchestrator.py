@@ -608,6 +608,10 @@ class Archiver:
                 self.download_source_documents(ua.agenda_only(meeting), root)
                 if not ua.has_posted_agenda_copy(root, meeting, base_url):
                     raise RuntimeError(f"no verified agenda copy for {decision.agenda_url}")
+                try:
+                    ua.download_published_support(root)
+                except Exception as exc:
+                    print(f"  [!] Could not download agenda attachments: {exc}")
                 # Records the folder on the eSCRIBE source row the calendar sync linked to its meeting, so the
                 # ingester's find_scheduled_meeting updates that meeting rather than inserting another.
                 self._record_source_meetings([meeting], status="documents_downloaded")

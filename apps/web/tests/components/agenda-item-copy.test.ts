@@ -86,3 +86,16 @@ it("does not replace a summary when the meeting is not Planned", () => {
   expect(html).toContain(stage);
   expect(html).not.toContain(effects);
 });
+
+
+it("shows sourced context in separate paragraphs after the proposal", () => {
+  const html = render(true, {
+    plain_english_summary: "A draft would remove the fixed start time.",
+    description: effects + "\n\nCouncil is being asked to give the draft its first three readings, not adopt it.",
+    meta: { agenda_sources: [{ title: "Staff report", url: "https://pub-langford.escribemeetings.com/filestream.ashx?DocumentId=15" }] },
+  });
+  expect(html).toContain("A draft would remove the fixed start time.");
+  expect(html).toContain(effects + '</p><p');
+  expect(html).toContain("not adopt it.");
+  expect(html).toContain("Staff report");
+});

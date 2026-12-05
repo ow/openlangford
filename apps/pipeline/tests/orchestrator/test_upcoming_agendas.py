@@ -396,3 +396,33 @@ def test_nothing_to_ingest_means_no_embedding(run):
             calendar_db())
     assert sorted(d.action for d in r.archiver.run_upcoming_agendas()) == ["cancelled", "no_agenda"]
     assert r.ingests == [] and r.embeds == []
+
+
+def test_public_report_context_ignores_stale_manifest_entries(tmp_path):
+    import json
+    import pymupdf
+
+    agenda = tmp_path / "Agenda"
+    agenda.mkdir()
+    (agenda / "Agenda.html.url").write_text("https://pub-langford.escribemeetings.com/Meeting.aspx?Agenda=Agenda")
+    (agenda / "Agenda.html").write_text("""
+      <div class="AgendaItem AgendaItem1"><h3 id="AgendaItemAgendaItem1TitleHeader">
+      <div class="AgendaItemCounter">8.2</div><div class="AgendaItemTitle">Staff report</div></h3>
+      <a href="filestream.ashx?DocumentId=15">Proposal.pdf</a></div>
+    """)
+    attachments = tmp_path / "Attachments"
+    attachments.mkdir()
+    manifest = [{"doc_id": "15", "path": "current.pdf"}, {"doc_id": "99", "path": "old.pdf"}]
+    (attachments / "manifest.json").write_text(json.dumps(manifest))
+    for filename, text in (("current.pdf", "Build an accessible crossing."), ("old.pdf", "Stale proposal")):
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((80, 80), text)
+            pdf.save(attachments / filename)
+    sources, context = ua.published_support(tmp_path)
+    assert "8.2 (Staff report)" in context and "accessible crossing" in context
+    assert "Stale proposal" not in context
+    assert ua.support_links({"item_order": "8.2", "title": "Staff report"}, sources) == [
+        {"title": "Proposal.pdf", "url": "https://pub-langford.escribemeetings.com/filestream.ashx?DocumentId=15"}
+    ]
+    assert ua.support_links({"item_order": "8.3", "title": "Staff report"}, sources) == []
+    assert ua.support_links({"item_order": "8.2", "title": "Unrelated"}, sources) == []

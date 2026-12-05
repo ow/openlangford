@@ -39,6 +39,7 @@ class Attachment:
     filename: str
     item_title: str
     escribe_item: str
+    item_order: str = ""
 
 
 def parse_agenda_attachments(html: str) -> list[Attachment]:
@@ -58,12 +59,14 @@ def parse_agenda_attachments(html: str) -> list[Attachment]:
         item_class = next((c for c in item.get("class", []) if re.fullmatch(r"AgendaItem\d+", c)), "")
         header = soup.select_one(f"#AgendaItem{item_class}TitleHeader") if item_class else None
         title_el = (header or item).select_one(".AgendaItemTitle a, .AgendaItemTitle")
+        counter = (header or item).select_one(".AgendaItemCounter")
         out.append(
             Attachment(
                 doc_id=match.group(1),
                 filename=filename,
                 item_title=(title_el.get_text(" ", strip=True) if title_el else "").strip(),
                 escribe_item=item_class,
+                item_order=counter.get_text(strip=True).rstrip(".") if counter else "",
             )
         )
     return out
@@ -155,7 +158,7 @@ class AttachmentFetcher:
     def fetch_pdf(self, doc_id: str) -> bytes:
         result = self._page.evaluate(
             """async (id) => {
-                const r = await fetch(`/filestream.ashx?DocumentId=${id}`, { credentials: "include" });
+                const r = await fetch(`/filestream.ashx?DocumentId=${id}`, { credentials: "include", signal: AbortSignal.timeout(15000) });
                 const buf = new Uint8Array(await r.arrayBuffer());
                 let s = ""; const step = 0x8000;
                 for (let i = 0; i < buf.length; i += step) s += String.fromCharCode(...buf.subarray(i, i + step));

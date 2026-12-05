@@ -38,6 +38,7 @@ import { meetingPath } from "../lib/paths";
 import { resolveSlugParam } from "../lib/slug-params.server";
 import { loaderFailure } from "../lib/loader-errors";
 import { meetingDescription } from "../lib/meeting-description";
+import { plannedAgendaPoints } from "../lib/planned-agenda";
 import { displaySummary, highlightPoints } from "../lib/meeting-summary";
 
 export const meta: Route.MetaFunction = ({ data }) => {
@@ -351,9 +352,11 @@ function MeetingDetailContent({ loaderData }: any) {
       const itemId = Number(match[1]);
       setExpandedAgendaItemId(itemId);
       const smooth = !!event && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      requestAnimationFrame(() =>
-        document.getElementById(`item-${itemId}`)?.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" }),
-      );
+      requestAnimationFrame(() => {
+        const row = document.getElementById(`item-${itemId}`);
+        row?.querySelector("button")?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
+      });
     };
     openLinkedItem();
     window.addEventListener("hashchange", openLinkedItem);
@@ -537,6 +540,11 @@ function MeetingDetailContent({ loaderData }: any) {
   );
   const meetingYear = meeting.meeting_date?.slice(0, 4);
   const isPast = meeting.meeting_date < new Date().toLocaleDateString("en-CA");
+  const isPlanned = meeting.status === "Planned";
+  const highlights = highlightPoints(meeting);
+  const agendaPreview = isPlanned && !highlights?.some((point) =>
+    point.links.some((link) => agendaItemIds.has(link.agenda_item_id))
+  ) ? plannedAgendaPoints(agendaItems) : [];
   const orgName = meeting.organization?.name;
   const showOrg = orgName && !meeting.title.toLowerCase().includes(orgName.toLowerCase());
 
@@ -699,12 +707,22 @@ function MeetingDetailContent({ loaderData }: any) {
           {/* Main column */}
           <div className="min-w-0 space-y-10 lg:col-span-8">
             <section>
-              <SectionHeading title="Summary" />
-              {meeting.summary ? (
+              <SectionHeading title={isPlanned ? "On the agenda" : "Summary"} />
+              {agendaPreview.length > 0 || meeting.summary ? (
                 <div className="rounded-2xl border border-zinc-200 bg-surface p-5 text-[15px] shadow-sm sm:p-6">
                   <MeetingSummary
-                    summary={displaySummary(meeting) || meeting.summary}
-                    points={highlightPoints(meeting)}
+                    summary={displaySummary(meeting) || ""}
+                    points={agendaPreview.length ? agendaPreview : highlights}
+                    limit={agendaPreview.length ? 6 : undefined}
+                    onItemNavigate={(id) => {
+                      // Clicking the same hash again does not fire hashchange.
+                      if (window.location.hash === `#item-${id}`) {
+                        setExpandedAgendaItemId(id);
+                        const row = document.getElementById(`item-${id}`);
+                        row?.querySelector("button")?.focus({ preventScroll: true });
+                        row?.scrollIntoView({ block: "start" });
+                      }
+                    }}
                     itemHref={(id) => (agendaItemIds.has(id) ? `#item-${id}` : null)}
                   />
                 </div>
@@ -712,7 +730,7 @@ function MeetingDetailContent({ loaderData }: any) {
                 <div className="rounded-2xl border border-dashed border-zinc-300 bg-surface/60 p-5 text-sm text-zinc-500">
                   {isPast
                     ? "A summary will appear here once the minutes and video have been processed."
-                    : "This meeting hasn't happened yet."}
+                    : isPlanned ? "An agenda summary will appear once the City posts an agenda." : "This meeting hasn't happened yet."}
                 </div>
               )}
             </section>
@@ -743,11 +761,11 @@ function MeetingDetailContent({ loaderData }: any) {
               <section id="agenda" className="scroll-mt-20">
                 <SectionHeading
                   title="Agenda"
-                  description={`${agendaItems.length} items · select one for details, debate and documents`}
+                  description={`${agendaItems.length} items · select one for ${isPlanned ? "the proposal and supporting documents" : "details, debate and documents"}`}
                 />
                 <AgendaOverview
                   items={agendaItems}
-                  isPlanned={meeting.status === "Planned"}
+                  isPlanned={isPlanned}
                   documentSections={documentSections}
                   extractedDocuments={extractedDocuments}
                   expandedItemId={expandedAgendaItemId}

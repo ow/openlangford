@@ -23,6 +23,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
+import { agendaSourceLinks } from "../../lib/planned-agenda";
 import { agendaItemCopy } from "../../lib/agenda-item-copy";
 import { displayTitle } from "../../lib/display-text";
 import { cn } from "../../lib/utils";
@@ -355,7 +356,8 @@ function AgendaItemRow({
   // Procedural housekeeping ("Call to order", "Adjournment") recedes so
   // the substantive business stands out.
   const isProcedural = item.category === "Procedural" && !item.is_controversial;
-  const copy = agendaItemCopy(item, isPlanned && !isProcedural);
+  const sources = isPlanned ? agendaSourceLinks(item.meta?.agenda_sources) : [];
+  const copy = agendaItemCopy(item, isPlanned && !isProcedural, sources.length > 0);
   const preview = copy.summary || (isPlanned && !isProcedural ? copy.description : null);
 
   return (
@@ -363,7 +365,9 @@ function AgendaItemRow({
 
       {/* Row Button */}
       <button
+        type="button"
         onClick={onToggle}
+        aria-controls={`agenda-details-${item.id}`}
         aria-expanded={isExpanded}
         className={cn(
           "w-full flex items-start gap-3 text-left transition-colors relative z-0 pr-4",
@@ -400,7 +404,7 @@ function AgendaItemRow({
             )}
           </h3>
 
-          {!isProcedural && !isExpanded && preview && (
+          {(!isProcedural || sources.length > 0) && !isExpanded && preview && (
             <p className="mt-0.5 text-sm leading-relaxed text-zinc-500 line-clamp-1">
               {preview}
             </p>
@@ -452,6 +456,7 @@ function AgendaItemRow({
 
       {/* Expanded Content */}
       <div
+        id={`agenda-details-${item.id}`}
         inert={!isExpanded}
         className={cn(
           "grid transition-all duration-200 ease-in-out relative z-10",
@@ -467,6 +472,9 @@ function AgendaItemRow({
             )}
           >
             <div className="space-y-6">
+              {isPlanned && !copy.summary && !copy.description && (
+                <p className="text-sm text-zinc-600">No additional detail is available for this item.</p>
+              )}
               {/* The matter this item belongs to: its whole history across meetings. */}
               {matter && (
                 <p className="text-sm">
@@ -482,7 +490,7 @@ function AgendaItemRow({
                 <div className="space-y-1">
                   <h4 className="flex items-center gap-2 text-xs font-semibold text-zinc-500">
                     <Info className="w-3 h-3 text-brand-500" />
-                    Summary
+                    {isPlanned ? "In plain language" : "Summary"}
                   </h4>
                   <p className="text-sm text-zinc-800 leading-relaxed pl-5">
                     {copy.summary}
@@ -524,11 +532,13 @@ function AgendaItemRow({
               {copy.description && (
                 <div className="space-y-1">
                   <h4 className="text-xs font-semibold text-zinc-500">
-                    Description
+                    {isPlanned ? "More detail" : "Description"}
                   </h4>
-                  <p className="text-sm text-zinc-600 leading-relaxed whitespace-pre-line pl-0.5">
-                    {copy.description}
-                  </p>
+                  <div className="space-y-2 pl-0.5 text-sm leading-relaxed text-zinc-600">
+                    {copy.description.split(/\n\s*\n/).map((paragraph, i) => (
+                      <p key={i} className="whitespace-pre-line">{paragraph}</p>
+                    ))}
+                  </div>
                   {copy.stage && (
                     <p className="text-xs text-zinc-500 pl-0.5">
                       Scheduled: {copy.stage}.
@@ -657,6 +667,21 @@ function AgendaItemRow({
                       />
                     ))}
                   </div>
+                </div>
+              )}
+
+              {sources.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold text-zinc-500">Official agenda documents</h4>
+                  <ul className="space-y-1.5 pl-5">
+                    {sources.map((source) => (
+                      <li key={source.url}>
+                        <a href={source.url} target="_blank" rel="noreferrer" className="text-sm text-brand-700 underline underline-offset-2">
+                          {source.title}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 

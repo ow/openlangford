@@ -260,7 +260,8 @@ class EscribeScraper(BaseScraper):
         raw_meeting = meeting.meta.get("escribe_meeting") or {}
         for link in raw_meeting.get("MeetingLinks") or []:
             category = self._document_category(link)
-            if category not in {"Agenda", "Minutes"} or category in present:
+            needs_agenda_index = category == "Agenda" and meeting.meta.get("include_agenda_html")
+            if category not in {"Agenda", "Minutes"} or (category in present and not needs_agenda_index):
                 continue
             if (link.get("Format") or "").lower() != "html" or not link.get("Url"):
                 continue
@@ -288,7 +289,7 @@ class EscribeScraper(BaseScraper):
                 with open(f"{path}.sha256", "w", encoding="utf-8") as handle:
                     handle.write(hashlib.sha256(html.encode("utf-8")).hexdigest() + "\n")
                 present.add(category)
-                print(f"  [+] Official HTML fallback: {category}")
+                print(f"  [+] Official HTML: {category}")
             except (requests.RequestException, ValueError) as exc:
                 print(f"  [!] Failed official HTML fallback: {exc}")
         return downloaded
