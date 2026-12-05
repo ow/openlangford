@@ -72,7 +72,7 @@ export function isProceduralMotion(
 ): boolean {
   return (
     motion.disposition === "Procedural" ||
-    item?.category === "Procedural" ||
+    (item?.category === "Procedural" && motion.disposition !== "Substantive") ||
     !motion.result ||
     ADJOURN_RE.test(motion.text_content || "")
   );

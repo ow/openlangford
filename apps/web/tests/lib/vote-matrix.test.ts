@@ -56,6 +56,7 @@ describe("vote matrix", () => {
     expect(isProceduralMotion({ result: "CARRIED", text_content: "THAT the meeting adjourn" })).toBe(true);
     expect(isProceduralMotion({ result: "CARRIED", disposition: "Procedural" })).toBe(true);
     expect(isProceduralMotion({ result: "CARRIED" }, { category: "Procedural" })).toBe(true);
+    expect(isProceduralMotion({ result: "CARRIED", disposition: "Substantive" }, { category: "Procedural" })).toBe(false);
     expect(isProceduralMotion({ result: "DEFEATED", text_content: "THAT Council approve" }, { category: "Land Use" })).toBe(false);
   });
 });
