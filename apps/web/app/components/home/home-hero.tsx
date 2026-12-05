@@ -73,8 +73,9 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
         <span className="block text-sm font-bold tabular-nums text-brand-300">01</span>
         <span
           className={cn(
-            "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
-            lead.short ? "text-4xl leading-[1.05] md:text-6xl" : "text-2xl leading-tight md:text-4xl md:leading-[1.12]",
+            "mt-2 block decoration-2 underline-offset-4 group-hover:underline",
+            // Only a real headline gets the display size; a sentence stays at reading size.
+            lead.short ? "text-4xl font-extrabold leading-[1.05] tracking-tight md:text-6xl" : "max-w-2xl text-xl font-semibold leading-snug md:text-2xl",
           )}
         >
           {lead.text}
@@ -90,8 +91,8 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
                 <span className="block text-sm font-bold tabular-nums text-brand-300">0{i + 2}</span>
                 <span
                   className={cn(
-                    "mt-2 block font-extrabold tracking-tight decoration-2 underline-offset-4 group-hover:underline",
-                    story.short ? "text-xl leading-tight md:text-2xl" : "text-lg leading-snug md:text-xl",
+                    "mt-2 block decoration-2 underline-offset-4 group-hover:underline",
+                    story.short ? "text-xl font-extrabold leading-tight tracking-tight md:text-2xl" : "text-base font-medium leading-snug",
                   )}
                 >
                   {story.text}
@@ -190,7 +191,7 @@ function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; h
           <li key={point.text} className="flex gap-4 border-t border-surface/25 py-4 md:gap-5 md:py-5">
             <span className="pt-1 text-sm font-bold tabular-nums text-brand-300">0{i + 1}</span>
             <div>
-              <p className={cn("font-extrabold tracking-tight", point.short ? "text-2xl leading-tight md:text-3xl" : "text-xl leading-snug md:text-2xl")}>
+              <p className={point.short ? "text-2xl font-extrabold leading-tight tracking-tight md:text-3xl" : "text-base font-medium leading-snug md:text-lg"}>
                 {point.text}
               </p>
               {point.deck && <p className="mt-1.5 text-[15px] leading-snug text-brand-100">{point.deck}</p>}
