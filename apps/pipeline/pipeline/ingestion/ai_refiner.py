@@ -362,12 +362,19 @@ def build_agenda_only_prompt(
        supported. A scheduled procedural stage (e.g., first three readings)
        is secondary; preserve it when relevant, not instead of the proposal.
     4. Use description for additional, non-repetitive detail grounded in the
-       matching source. Attribute it to the named staff report or draft when
-       available. Give a section or page only if explicit; don't invent a link.
-       Distinguish staff recommendations from draft text if they differ.
-       If the packet only gives a subject or stage, say that is what's
-       scheduled and that the packet does not specify the proposed changes.
-       Don't guess or imply the packet contained a report you can't match.
+       matching source. For major items with substantive reports, write two
+       short paragraphs, roughly 60 to 130 words total when the evidence
+       supports it. Explain the current situation, what would change, and who
+       would notice. Then say what Council is being asked to do now, including
+       real alternatives or trade-offs the report identifies. Use concrete
+       numbers or dates where they help; do not pad routine items.
+       Attribute it to the named staff report or draft when available. Give a
+       section or page only if explicit; don't invent a link. Distinguish
+       staff recommendations, applicant requests and draft text from one
+       another. Do not imply Council has already decided. If the packet only
+       gives a subject or stage, say that is what's scheduled and that the
+       packet does not specify the proposed changes. Don't guess or imply
+       the packet contained a report you can't match.
     5. Keep the meeting summary as up to five short Markdown bullets ('- '),
        prioritizing substantive proposals that matter to residents. Skip
        routine housekeeping unless that is the only scheduled business.

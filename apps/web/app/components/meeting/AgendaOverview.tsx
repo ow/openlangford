@@ -357,7 +357,7 @@ function AgendaItemRow({
   // the substantive business stands out.
   const isProcedural = item.category === "Procedural" && !item.is_controversial;
   const sources = isPlanned ? agendaSourceLinks(item.meta?.agenda_sources) : [];
-  const copy = agendaItemCopy(item, isPlanned && !isProcedural);
+  const copy = agendaItemCopy(item, isPlanned && !isProcedural, sources.length > 0);
   const preview = copy.summary || (isPlanned && !isProcedural ? copy.description : null);
 
   return (
@@ -534,9 +534,11 @@ function AgendaItemRow({
                   <h4 className="text-xs font-semibold text-zinc-500">
                     {isPlanned ? "More detail" : "Description"}
                   </h4>
-                  <p className="text-sm text-zinc-600 leading-relaxed whitespace-pre-line pl-0.5">
-                    {copy.description}
-                  </p>
+                  <div className="space-y-2 pl-0.5 text-sm leading-relaxed text-zinc-600">
+                    {copy.description.split(/\n\s*\n/).map((paragraph, i) => (
+                      <p key={i} className="whitespace-pre-line">{paragraph}</p>
+                    ))}
+                  </div>
                   {copy.stage && (
                     <p className="text-xs text-zinc-500 pl-0.5">
                       Scheduled: {copy.stage}.

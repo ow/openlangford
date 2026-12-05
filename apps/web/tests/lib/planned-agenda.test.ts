@@ -23,9 +23,10 @@ describe("upcoming meeting summaries", () => {
       plain_english_summary: "Staff propose meetings at 6 p.m.",
       description: "The first one would be on January 12.",
     });
-    expect(agendaItemCopy(row, true)).toMatchObject({ summary: row.plain_english_summary, description: row.description });
-    expect(agendaItemCopy({ ...row, description: row.plain_english_summary }, true).description).toBeNull();
-    expect(agendaItemCopy(row, false).description).toBeNull();
+    expect(agendaItemCopy(row, true, true)).toMatchObject({ summary: row.plain_english_summary, description: row.description });
+    expect(agendaItemCopy({ ...row, description: row.plain_english_summary }, true, true).description).toBeNull();
+    expect(agendaItemCopy(row, true).description).toBeNull();
+    expect(agendaItemCopy(row, false, true).description).toBeNull();
   });
 
   it("exposes only official public attachment URLs in the public payload", () => {

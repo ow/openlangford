@@ -106,6 +106,8 @@ class TestRefineMeetingData:
         assert "Attribute it to the named staff report or draft" in instructions
         assert "packet does not specify the proposed changes" in instructions
         assert "A scheduled adoption is not an adoption" in instructions
+        assert "what Council is being asked to do now" in instructions
+        assert "real alternatives or trade-offs" in instructions
         assert mock_json.call_args.kwargs["system"] == AGENDA_ONLY_SYSTEM_INSTRUCTION
         assert result.status == "Planned"
 
