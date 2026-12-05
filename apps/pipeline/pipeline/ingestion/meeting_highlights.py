@@ -37,7 +37,7 @@ from pipeline.ingestion.manual_edits import keep_manual_highlights
 from pipeline.ai import glossary
 from pipeline.ingestion.record_sources import CHECK_RULE, RECORD_RULE, meeting_transcript
 
-HIGHLIGHTS_VERSION = "4"  # 4: glossary block (shared/glossary.json, resident register); 3: record vs notes, fact check
+HIGHLIGHTS_VERSION = "5"  # 5: say which way a change goes; 4: glossary block (shared/glossary.json, resident register); 3: record vs notes, fact check
 DESCRIPTION_MAX = 155
 # Meetings that never happened (or haven't yet) get no highlights.
 SKIP_STATUSES = ("Planned", "Cancelled")
@@ -99,6 +99,12 @@ Style rules (from the site's writing guide):
   Keep full street names ("Sooke Road", not "Sooke"); to save words, drop details, not street types.
   Every bullet names the specific place, facility or thing when the inputs give it: not "Made the dedication of land as park final"
   but "Made final the new park on Goldstream Avenue" (whatever the inputs say it is and where).
+  Say which way a change goes, and from what to what when the inputs give it: earlier or later, higher or lower, more or fewer.
+  "Moved earlier council meeting start times one step from final approval, ending the fixed 7 p.m. start." and "Raised the dog licence fee from $20 to $35.",
+  not "Moved changes to council meeting start times one step from final approval" or "Updated licence fees".
+  A bullet that only says something "changed", was "updated", "replaced", "removed" or "ended" hides the news: residents want to know what they get instead.
+  Before writing a bullet about a time, date, price, fee, limit or amount, look for the direction in the inputs, including what staff, Council
+  or residents said the change does in the discussion, and lead with it. Only if the inputs give no direction anywhere, name what is changing as exactly as they allow.
 - Style rule 10, "Never invent. If the records don't say how something ended, leave it out." No numbers, places, names or outcomes that are not in the inputs,
   and no characterizations they don't support (don't say "renewed" an agreement the inputs only say was approved or entered into). The description follows this too.
 - Style rule 11, "Never infer gender: no he/she unless the source states pronouns. Dissent only when it matters to the story, in plain words ("passed 6–1")." Do not name individual council members.
