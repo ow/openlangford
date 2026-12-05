@@ -222,7 +222,6 @@ function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; h
 /** The latest news and the other coming meetings, beside a leading agenda. */
 function LatelyPanel({ state }: { state: HeroState }) {
   const { lately, upcoming, featured } = state;
-  const others = upcoming.filter((m) => m !== featured);
   return (
     <aside className="rounded-2xl bg-brand-900 p-5 md:p-6">
       {lately.stories.length > 0 && (
@@ -245,22 +244,28 @@ function LatelyPanel({ state }: { state: HeroState }) {
         </section>
       )}
       <section className={cn(lately.stories.length > 0 && "mt-5 border-t border-surface/20 pt-4")}>
-        {others.length > 0 && (
-          <>
-            <h2 className={cn(eyebrow, "text-brand-200")}>Also coming up</h2>
-            <ul className="mt-1">
-              {others.map((m) => (
-                <li key={m.id}>
-                  <Link to={m.href} className="group flex min-h-11 items-center gap-3 text-sm">
-                    <span className="w-14 shrink-0 font-bold text-brand-200">
-                      {formatDate(m.meeting_date, { month: "short", day: "numeric" })}
-                    </span>
-                    <span className="font-semibold group-hover:underline">{m.title}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </>
+        {/* The leading meeting is listed too, so the dates read as one calendar. */}
+        <h2 className={cn(eyebrow, "text-brand-200")}>Coming up</h2>
+        <ul className="mt-1">
+          {upcoming.map((m) => (
+            <li key={m.id}>
+              <Link to={m.href} className="group flex min-h-11 items-center gap-3 text-sm">
+                <span className="w-14 shrink-0 font-bold text-brand-200">
+                  {formatDate(m.meeting_date, { month: "short", day: "numeric" })}
+                </span>
+                <span className="min-w-0">
+                  <span className="font-semibold group-hover:underline">{m.title}</span>
+                  <span className="block text-xs text-brand-200">
+                    {m.when}
+                    {m === featured ? " · agenda posted" : m.has_agenda ? "" : " · agenda not yet published"}
+                  </span>
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+        {upcoming.length === 1 && (
+          <p className="mt-1 text-xs text-brand-200">No other meetings are on the City's calendar yet.</p>
         )}
         <Link to="/meetings" className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-100 hover:text-white">
           Full calendar

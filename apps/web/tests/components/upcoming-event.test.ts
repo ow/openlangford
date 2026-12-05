@@ -53,8 +53,13 @@ it("leads with a posted agenda and moves decisions to the side", () => {
   expect(html).not.toContain("It also covers recordings.");
   expect(html).toContain("Read the agenda");
   expect(html).toContain("What council decided lately");
-  expect(html).toContain("Also coming up");
+  expect(html).toContain("Coming up");
+  expect(html).toContain("agenda posted");
+  expect(html).toContain("agenda not yet published");
+  expect(html).not.toContain("No other meetings");
   expect(html).not.toContain("Up next");
+  const alone = renderHero({ today: "2026-11-24", decisions: [decision], upcoming: [agendaMeeting] });
+  expect(alone).toContain("No other meetings are on the City’s calendar yet.".replace("’", "&#x27;"));
 });
 
 it("keeps a meeting that just happened in the lead while the next agenda is days away", () => {
