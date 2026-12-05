@@ -48,7 +48,7 @@ const agendaMeeting = {
 it("leads with a posted agenda and moves decisions to the side", () => {
   const html = renderHero({ today: "2026-11-24", decisions: [decision], upcoming: [agendaMeeting, { id: 4, title: "Special Council", meeting_date: "2026-12-01" }] });
   expect(html).toContain("On the agenda tonight");
-  expect(html).toContain("Tonight · 5:30 pm");
+  expect(html).toContain("Nov 24 · 5:30 pm");
   expect(html).toContain("A draft bylaw would change when Council meets.");
   expect(html).not.toContain("It also covers recordings.");
   expect(html).toContain("Read the agenda");

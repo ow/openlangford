@@ -180,10 +180,9 @@ function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; h
   return (
     <section>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-bold text-amber-950">{meeting.when}</span>
-        <span className="text-sm font-semibold text-brand-100">
-          {meeting.title} · {formatDate(meeting.meeting_date, { month: "long", day: "numeric" })}
-        </span>
+        {/* The heading names the day ("tonight", "for Tuesday"), so the badge gives the date and time. */}
+        <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-bold text-amber-950">{meeting.dateAndTime}</span>
+        <span className="text-sm font-semibold text-brand-100">{meeting.title}</span>
       </div>
       <h2 className="mt-4 text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">{heading}</h2>
       <ol className="mt-8">

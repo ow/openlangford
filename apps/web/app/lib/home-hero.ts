@@ -70,6 +70,8 @@ export interface HeroUpcoming extends HeroEvent {
   href: string;
   /** "Tonight · 5:30 pm", "Tuesday · 5:30 pm" */
   when: string;
+  /** "Dec 8 · 5:30 pm", for beside a heading that already names the day. */
+  dateAndTime: string;
   isToday: boolean;
   inDays: number;
   /** Up to three things the agenda proposes; empty until an agenda is posted. */
@@ -195,6 +197,7 @@ export function heroState({ today, decisions, latestMeeting, upcoming }: {
       inDays,
       isToday: inDays === 0,
       when: [dayWord(inDays, m.meeting_date, m.start_time), time].filter(Boolean).join(" · "),
+      dateAndTime: [formatDate(m.meeting_date, { month: "short", day: "numeric" }), time].filter(Boolean).join(" · "),
       points: m.has_agenda ? meetingPoints(m) : [],
     };
   });
