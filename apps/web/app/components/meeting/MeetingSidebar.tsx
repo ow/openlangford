@@ -42,7 +42,7 @@ interface AttendanceProps {
 }
 
 function isAway(record: any) {
-  return /^(regrets|absent)$/i.test((record.attendance_mode || "").trim());
+  return record.participationEvidence === "recorded_absence";
 }
 
 export function MeetingAttendance({ attendanceGroups, speakerStats, getPersonRole, formatDuration }: AttendanceProps) {
@@ -97,7 +97,7 @@ export function MeetingAttendance({ attendanceGroups, speakerStats, getPersonRol
                     {role && /mayor/i.test(role) && <span className="ml-1.5 text-xs text-zinc-500">Mayor</span>}
                   </span>
                   <span className="shrink-0 text-xs tabular-nums text-zinc-500">
-                    {away ? r.attendance_mode : r.participationEvidence === "transcript_only" ? `Transcript only${t ? ` · ${formatDuration(t)}` : ""}` : r.participationEvidence === "unknown" ? "Attendance unknown" : r.attendance_mode === "Remote" ? `Remote${t ? ` · ${formatDuration(t)}` : ""}` : t ? formatDuration(t) : <Check className="h-4 w-4 text-emerald-600" aria-label="Recorded present" />}
+                    {away ? (r.attendance_mode === "Regrets" ? "Regrets" : "Absent") : r.participationEvidence === "transcript_only" ? `Transcript only${t ? ` · ${formatDuration(t)}` : ""}` : r.participationEvidence === "unknown" ? "Attendance unknown" : r.attendance_mode === "Remote" ? `Remote${t ? ` · ${formatDuration(t)}` : ""}` : t ? formatDuration(t) : <Check className="h-4 w-4 text-emerald-600" aria-label="Recorded present" />}
                   </span>
                 </div>
                 {away && r.hasTranscriptEvidence && (
@@ -145,7 +145,7 @@ export function MeetingAttendance({ attendanceGroups, speakerStats, getPersonRol
                     <span className="min-w-0 truncate text-zinc-800">{r.resolvedName || "Unknown"}</span>
                   )}
                   <span className="shrink-0 truncate text-xs text-zinc-500">
-                    {isAway(r) ? r.attendance_mode : r.participationEvidence === "transcript_only" ? "Transcript only" : r.participationEvidence === "unknown" ? "Attendance unknown" : getPersonRole(r.person ?? undefined) || (staff.includes(r) ? "Staff" : "Guest")}
+                    {isAway(r) ? (r.attendance_mode === "Regrets" ? "Regrets" : "Absent") : r.participationEvidence === "transcript_only" ? "Transcript only" : r.participationEvidence === "unknown" ? "Attendance unknown" : getPersonRole(r.person ?? undefined) || (staff.includes(r) ? "Staff" : "Guest")}
                     {isAway(r) && r.hasTranscriptEvidence && " · Transcript attribution conflicts"}
                   </span>
                 </li>
