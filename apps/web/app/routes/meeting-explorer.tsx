@@ -22,6 +22,7 @@ import { MeetingSummary } from "../components/meeting/MeetingSummary";
 import { displaySummary, highlightPoints } from "../lib/meeting-summary";
 import { MeetingFacts } from "../components/meeting/MeetingSidebar";
 import { MeetingVideo } from "../components/meeting/MeetingVideo";
+import { recordingOffset } from "../lib/recording-alignment";
 import { useVideoPlayer } from "../hooks/useVideoPlayer";
 import { useMeetingMedia } from "../hooks/useMeetingMedia";
 import { splitTranscript, findCurrentSubSegment } from "../lib/transcript-utils";
@@ -52,7 +53,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     // URLs); the explorer only reads the poster frame.
     const poster = data.meeting?.meta?.poster;
     const highlights = data.meeting?.meta?.highlights;
-    const meeting = data.meeting && { ...data.meeting, meta: { ...(poster ? { poster } : {}), ...(highlights ? { highlights } : {}) } };
+    const alignment = data.meeting?.meta?.recording_alignment;
+    const meeting = data.meeting && { ...data.meeting, meta: { ...(poster ? { poster } : {}), ...(highlights ? { highlights } : {}), ...(alignment ? { recording_alignment: alignment } : {}) } };
     return { ...data, meeting };
   } catch (error: any) {
     if (error instanceof Response) throw error;
@@ -142,6 +144,7 @@ export default function MeetingExplorer({ loaderData }: Route.ComponentProps) {
     directVideoUrl: media.directVideoUrl,
     directAudioUrl: media.directAudioUrl,
     meetingId: rawMeeting.id,
+    timelineOffset: recordingOffset(rawMeeting.meta, rawMeeting.video_url),
     onError: handleVideoError,
   });
   const [showCaption, setShowCaption] = useState(true);

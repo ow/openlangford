@@ -180,6 +180,8 @@ export interface AuthCustomOauthProviders {
   authorization_params: Generated<Json>;
   authorization_url: string | null;
   cached_discovery: Json | null;
+  client_assertion_audience: string | null;
+  client_auth_method: Generated<string>;
   client_id: string;
   client_secret: string;
   created_at: Generated<Timestamp>;
