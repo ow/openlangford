@@ -1528,6 +1528,13 @@ class MeetingIngester:
             folder_path, skip_cache=force_refine
         )
 
+        agenda_sources = None
+        agenda_support_text = ""
+        if agenda_text.strip() and not minutes_text.strip() and not transcript_text.strip():
+            from pipeline.upcoming_agendas import published_support, support_links
+
+            agenda_sources, agenda_support_text = published_support(folder_path)
+
         # Generate Markdown versions for local reference
         def clean_text(t):
             return t.replace("\u0000", "").replace("\x00", "") if t else t
@@ -1857,8 +1864,11 @@ class MeetingIngester:
                     f"  [Context] Active Council Members: {', '.join(active_council_members)}"
                 )
 
+            refinement_agenda = agenda_text
+            if agenda_support_text:
+                refinement_agenda += "\n\nPUBLIC STAFF REPORTS AND DRAFTS (by agenda item):\n" + agenda_support_text
             refined_obj = refine_meeting_data(
-                agenda_text,
+                refinement_agenda,
                 minutes_text,
                 transcript_text,
                 attendees_context=attendees_context,
@@ -2437,6 +2447,7 @@ class MeetingIngester:
                 "funding_source": item.get("funding_source"),
                 "keywords": tags,
                 "meta": {"key_quotes": item.get("key_quotes"),
+                         **({"agenda_sources": support_links(item, agenda_sources)} if agenda_sources is not None else {}),
                          **({"matter_match": self.last_matter_match} if matter_id and getattr(self, "last_matter_match", None) else {}),
                          **({"unverified_motion_proposals": item.get("_unverified_motion_proposals", [])} if canonical_enabled or committee_hold else {})},
             }

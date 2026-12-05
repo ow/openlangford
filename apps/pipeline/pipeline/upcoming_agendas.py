@@ -3,7 +3,7 @@
 `main.py --upcoming-agendas` (and the launchd agenda watch) runs this. It reads the eSCRIBE calendar from
 LOOKBACK_DAYS ago to LOOKAHEAD_DAYS ahead, and for each meeting on or after today whose agenda is posted:
 
-* downloads only the agenda (no minutes, video, audio or attachments) into the meeting's archive folder;
+* downloads the agenda and its publicly listed supporting reports (no meeting minutes, video or audio);
 * ingests it with the normal phase-4 ingest (`Archiver._ingest_meetings`, target mode): AI refine, topic matching,
   geocoding. A Planned meeting gets agenda items but no motions, votes or attendance;
 * embeds the new rows.
@@ -31,7 +31,11 @@ from __future__ import annotations
 import dataclasses
 import glob
 import hashlib
+import json
 import os
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -114,7 +118,7 @@ def agenda_only(meeting: ScrapedMeeting) -> ScrapedMeeting:
         documents=[d for d in meeting.documents if d.category == "Agenda"],
         minutes_url=None,
         video_url=None,
-        meta={**(meeting.meta or {}), "escribe_meeting": raw} if raw else dict(meeting.meta or {}),
+        meta={**(meeting.meta or {}), "escribe_meeting": raw, "include_agenda_html": True} if raw else dict(meeting.meta or {}),
     )
 
 
@@ -302,3 +306,78 @@ def describe(decision: Decision) -> str:
     if decision.agenda_url and decision.action in INGEST_ACTIONS + ("unchanged",):
         line += f"\n            agenda: {decision.agenda_url}"
     return line
+
+
+def _published_html(folder):
+    path = Path(folder, "Agenda", "Agenda.html")
+    url = _sidecar_url(str(path))
+    host = urlsplit(url or "").netloc
+    if re.fullmatch(r"[a-z0-9-]+\.escribemeetings\.com", host, re.I) and (url or "").startswith("https://") and path.is_file():
+        return path, url
+    return None, None
+
+
+def download_published_support(folder):
+    """Try the existing eSCRIBE attachment collector before refining a new agenda."""
+    from pipeline.ingestion.escribe_attachments import AttachmentFetcher, download_meeting_attachments, parse_agenda_attachments
+
+    path, url = _published_html(folder)
+    if not path or not parse_agenda_attachments(path.read_text(encoding="utf-8")):
+        return
+    with AttachmentFetcher(f"https://{urlsplit(url).netloc}") as fetcher:
+        download_meeting_attachments(fetcher, str(folder), url)
+
+
+def published_support(folder):
+    """Read only attachments listed by the current official HTML, never stale reports."""
+    from pipeline.ingestion.escribe_attachments import ATTACHMENTS_DIR, MANIFEST, parse_agenda_attachments
+
+    path, url = _published_html(folder)
+    if not path:
+        return [], ""
+    base = f"https://{urlsplit(url).netloc}"
+    folder = Path(folder, ATTACHMENTS_DIR)
+    try:
+        manifest = {row["doc_id"]: row for row in json.loads((folder / MANIFEST).read_text(encoding="utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        manifest = {}
+    sources = []
+    blocks = []
+    remaining = 72_000
+    for att in parse_agenda_attachments(path.read_text(encoding="utf-8")):
+        sources.append((att, {"title": att.filename, "url": f"{base}/filestream.ashx?DocumentId={att.doc_id}"}))
+        local = manifest.get(att.doc_id, {}).get("path")
+        # Consent attachments are older minutes, not evidence for new business.
+        if not local or Path(local).name != local or remaining < 200 or re.search(r"\bminutes\b", att.filename, re.I):
+            continue
+        try:
+            import pymupdf
+
+            with pymupdf.open(folder / local) as pdf:
+                pages = sorted(set(range(min(len(pdf), 8))) | set(range(max(0, len(pdf) - 3), len(pdf))))
+                text = "\n".join(pdf[i].get_text(sort=True) for i in pages).strip()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if text:
+            limit = min(6_000, remaining)
+            snippet = text if len(text) <= limit else text[:limit * 2 // 3] + "\n[excerpt]\n" + text[-limit // 3:]
+            remaining -= len(snippet)
+            blocks.append(f"Official attachment for item {att.item_order} ({att.item_title}) — {att.filename}\n{snippet}")
+    return sources, "\n\n".join(blocks)
+
+
+def support_links(item, sources):
+    """Pair reports with the City’s item number plus a matching title or formal identifier."""
+    from pipeline.ingestion.escribe_attachments import _norm_title
+
+    order = (item.get("item_order") or "").strip().rstrip(".")
+    title = _norm_title(item.get("title"))
+    for_item = []
+    for att, source in sources:
+        if not order or att.item_order != order:
+            continue
+        published = _norm_title(att.item_title)
+        bylaw = re.search(r"\bbylaw no (\d+)\b", published)
+        if published == title or (bylaw and re.search(rf"\bbylaw no {bylaw[1]}\b", title)):
+            for_item.append(source)
+    return for_item

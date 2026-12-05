@@ -45,5 +45,11 @@ export function agendaItemCopy(
       return { summary: null, description, stage: titleHasStage ? null : stage };
     }
   }
-  return { summary, description: null, stage: null };
+  return {
+    summary,
+    description: preferPlannedDetail && description && words(description).join(" ") !== words(summary).join(" ")
+      ? description
+      : null,
+    stage: null,
+  };
 }

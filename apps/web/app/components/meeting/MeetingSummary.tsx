@@ -29,6 +29,7 @@ interface MeetingSummaryProps {
   itemHref?: ItemHref;
   /** Show at most this many points (home cards, previews). */
   limit?: number;
+  onItemNavigate?: (id: number) => void;
   className?: string;
 }
 
@@ -36,14 +37,20 @@ export const highlightLinkClass =
   "relative z-10 rounded-sm text-inherit underline decoration-brand-300 decoration-1 underline-offset-[3px] transition-colors hover:text-brand-800 hover:decoration-brand-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600";
 
 /** One point, with its linked phrases as links when there is somewhere to go. */
-export function LinkedPoint({ point, itemHref }: { point: HighlightPoint; itemHref?: ItemHref }): ReactNode {
+export function LinkedPoint({ point, itemHref, onItemNavigate }: { point: HighlightPoint; itemHref?: ItemHref; onItemNavigate?: (id: number) => void }): ReactNode {
   if (!itemHref || point.links.length === 0) return point.text;
   return linkSegments(point).map((seg, i) => {
     const href = seg.itemId != null ? itemHref(seg.itemId) : null;
     if (!href) return <span key={i}>{seg.text}</span>;
     // Same-page anchors stay plain <a> so the browser updates the hash (the meeting page opens and scrolls to the item).
     return href.startsWith("#") ? (
-      <a key={i} href={href} className={highlightLinkClass}>
+      <a key={i} href={href} className={highlightLinkClass} onClick={(event) => {
+        if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+            seg.itemId != null && window.location.hash === href && onItemNavigate) {
+          event.preventDefault();
+          onItemNavigate(seg.itemId);
+        }
+      }}>
         {seg.text}
       </a>
     ) : (
@@ -55,7 +62,7 @@ export function LinkedPoint({ point, itemHref }: { point: HighlightPoint; itemHr
 }
 
 /** Meeting summary as a short, scannable bullet list. */
-export function MeetingSummary({ summary, points, itemHref, limit, className }: MeetingSummaryProps) {
+export function MeetingSummary({ summary, points, itemHref, limit, onItemNavigate, className }: MeetingSummaryProps) {
   const all: HighlightPoint[] = points?.length ? points : summaryPoints(summary).map((text) => ({ text, links: [] }));
   const shown = limit ? all.slice(0, limit) : all;
   if (shown.length === 0) return null;
@@ -63,7 +70,7 @@ export function MeetingSummary({ summary, points, itemHref, limit, className }: 
   if (shown.length === 1) {
     return (
       <p className={cn("leading-relaxed text-zinc-700", className)}>
-        <LinkedPoint point={shown[0]} itemHref={itemHref} />
+        <LinkedPoint point={shown[0]} itemHref={itemHref} onItemNavigate={onItemNavigate} />
       </p>
     );
   }
@@ -74,7 +81,7 @@ export function MeetingSummary({ summary, points, itemHref, limit, className }: 
         <li key={i} className="flex gap-3 leading-relaxed">
           <span className="mt-[0.6em] h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500" aria-hidden="true" />
           <span>
-            <LinkedPoint point={point} itemHref={itemHref} />
+            <LinkedPoint point={point} itemHref={itemHref} onItemNavigate={onItemNavigate} />
           </span>
         </li>
       ))}
