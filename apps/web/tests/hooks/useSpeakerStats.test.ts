@@ -55,6 +55,30 @@ describe("meeting participant evidence", () => {
     expect(html).not.toContain("of 5 present");
   });
 
+  it("shows official source attendance while preserving unknown attendance mode", () => {
+    const day = "2026-11-24";
+    const present = person(1, "Alice Present", [membership("Council")]);
+    const absent = person(2, "Bob Absent", [membership("Council")]);
+    const record = (p: Person, state: "present" | "absent", date: string) => ({
+      ...attendance(p, "Unknown"),
+      notes: JSON.stringify({
+        schema: "council-attendance/v1", method: "original_minutes_attendance",
+        state, person_id: p.id, meeting_id: 1, local_date: date,
+        source_url: "https://example.test/minutes", source_sha256: "a".repeat(64),
+        source_page: 1, source_quote: p.name,
+      }),
+    });
+    const opts = { transcript: [], meetingDate: day, resolveSpeakerName };
+    const { result, html } = renderStats({
+      ...opts, attendance: [record(present, "present", day), record(absent, "absent", day)],
+    });
+    expect(result.attendanceGroups.council[0]).toMatchObject({ attendance_mode: "Unknown", isParticipant: true });
+    expect(html).toContain("1 verified attendee");
+    expect(html).toContain("Absent");
+    expect(html).not.toContain("Remote");
+    expect(renderStats({ ...opts, attendance: [record(present, "present", "2026-11-23")] }).result.participantCount).toBe(0);
+  });
+
   it("requires a canonical person link, not an alias or an unlinked full name, to count speech as participation", () => {
     const zero = person(8, "Zero Interval");
     const { result } = renderStats({

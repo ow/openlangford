@@ -1,3 +1,4 @@
+import { attendanceEvidence } from "../lib/attendance-evidence";
 import { membershipIsActiveOn } from "../lib/council-terms";
 import { UNKNOWN_SPEAKER } from "~/lib/speaker-labels";
 import { useMemo } from "react";
@@ -117,7 +118,10 @@ export function useSpeakerStats({ transcript, attendance, meetingDate, resolveSp
       if (record.person_id) seenIds.add(record.person_id);
       const speakingSeconds = isNamedParticipant(name) ? secondsById.get(record.person_id) || 0 : 0;
       const speech = speakingSeconds > 0;
-      const away = isAway(record.attendance_mode), present = isRecordedPresent(record.attendance_mode);
+      const evidence = attendanceEvidence(record);
+      const verifiedState = evidence?.local_date === meetingDate ? evidence.state : null;
+      const away = verifiedState ? verifiedState === "absent" : isAway(record.attendance_mode);
+      const present = verifiedState ? verifiedState === "present" : isRecordedPresent(record.attendance_mode);
       add({ ...record, person, resolvedName: name, hasTranscriptEvidence: speech, speakingSeconds,
         isParticipant: isNamedParticipant(name) && !away && (present || speech),
         participationEvidence: away ? "recorded_absence" : present ? "recorded_attendance" : speech ? "transcript_only" : "unknown" });
