@@ -25,14 +25,16 @@ interface HomeHeroProps {
 
 const eyebrow = "text-xs font-semibold uppercase tracking-wider";
 
-function DateBlock({ date, strong }: { date: string; strong?: boolean }) {
+const DATE_TONES = {
+  strong: "bg-brand-600 text-white",
+  soft: "bg-brand-50 text-brand-800",
+  /** On the dark panel. */
+  dark: "bg-surface/10 text-white",
+};
+
+function DateBlock({ date, tone }: { date: string; tone: keyof typeof DATE_TONES }) {
   return (
-    <span
-      className={cn(
-        "flex w-14 shrink-0 flex-col items-center rounded-xl py-2",
-        strong ? "bg-brand-600 text-white" : "bg-brand-50 text-brand-800",
-      )}
-    >
+    <span className={cn("flex w-14 shrink-0 flex-col items-center rounded-xl py-2", DATE_TONES[tone])}>
       <span className="text-[11px] font-bold uppercase tracking-wide">{formatDate(date, { month: "short" })}</span>
       <span className="text-2xl font-extrabold leading-none tabular-nums">{formatDate(date, { day: "numeric" })}</span>
     </span>
@@ -125,7 +127,7 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
           {upcoming.map((m, i) => (
             <li key={m.id}>
               <Link to={m.href} className="group flex items-center gap-4">
-                <DateBlock date={m.meeting_date} strong={i === 0} />
+                <DateBlock date={m.meeting_date} tone={i === 0 ? "strong" : "soft"} />
                 <span className="min-w-0">
                   <span className={cn("block text-xs font-bold", m.isToday ? "text-amber-800" : "text-zinc-600")}>{m.when}</span>
                   <span className="mt-0.5 block text-lg font-extrabold leading-snug tracking-tight group-hover:text-brand-700">
@@ -218,21 +220,28 @@ function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; h
   );
 }
 
-/** The latest news and the other coming meetings, beside a leading agenda. */
+/** Beside a leading agenda: the latest news, then the calendar. Each section has a heading row with its link. */
 function LatelyPanel({ state }: { state: HeroState }) {
   const { lately, upcoming, featured } = state;
+  const heading = "text-sm font-bold text-white";
+  const more = "shrink-0 text-xs font-semibold text-brand-200 underline decoration-brand-400 underline-offset-4 hover:text-white";
   return (
     <aside className="rounded-2xl bg-brand-900 p-5 md:p-6">
       {lately.stories.length > 0 && (
-        <section>
-          <h2 className={cn(eyebrow, "text-brand-200")}>{lately.label}</h2>
-          <ul className="mt-3 space-y-4">
+        <section className="mb-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className={heading}>{lately.kind === "meeting" ? lately.label.replace(/^From the /, "Last meeting · ").replace(/ meeting$/, "") : "Decided lately"}</h2>
+            <Link to={lately.more?.href ?? "/meetings"} className={more}>
+              {lately.more ? "What happened" : "All meetings"}
+            </Link>
+          </div>
+          <ul className="mt-2 divide-y divide-surface/15 border-t border-surface/15">
             {lately.stories.map((story) => (
               <li key={story.key}>
-                <Link to={story.href} className="group block">
-                  <span className="block font-bold leading-snug group-hover:underline">{story.text}</span>
+                <Link to={story.href} className="group block py-2.5">
+                  <span className="block text-[15px] font-medium leading-snug text-brand-50 group-hover:underline">{story.text}</span>
                   {(story.detail || story.meta) && (
-                    <span className="mt-1 block text-xs text-brand-200">
+                    <span className="mt-0.5 block text-xs text-brand-200">
                       {[story.detail, story.meta].filter(Boolean).join(" · ")}
                     </span>
                   )}
@@ -242,21 +251,24 @@ function LatelyPanel({ state }: { state: HeroState }) {
           </ul>
         </section>
       )}
-      <section className={cn(lately.stories.length > 0 && "mt-5 border-t border-surface/20 pt-4")}>
+      <section>
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className={heading}>Coming up</h2>
+          <Link to="/meetings" className={more}>
+            Full calendar
+          </Link>
+        </div>
         {/* The leading meeting is listed too, so the dates read as one calendar. */}
-        <h2 className={cn(eyebrow, "text-brand-200")}>Coming up</h2>
-        <ul className="mt-1">
+        <ul className="mt-3 space-y-3">
           {upcoming.map((m) => (
             <li key={m.id}>
-              <Link to={m.href} className="group flex min-h-11 items-center gap-3 text-sm">
-                <span className="w-14 shrink-0 font-bold text-brand-200">
-                  {formatDate(m.meeting_date, { month: "short", day: "numeric" })}
-                </span>
+              <Link to={m.href} className="group flex items-center gap-3.5">
+                <DateBlock date={m.meeting_date} tone="dark" />
                 <span className="min-w-0">
-                  <span className="font-semibold group-hover:underline">{m.title}</span>
+                  <span className="block font-bold leading-snug group-hover:underline">{m.title}</span>
                   <span className="block text-xs text-brand-200">
                     {m.when}
-                    {m === featured ? " · agenda posted" : m.has_agenda ? "" : " · agenda not yet published"}
+                    {m === featured ? " · Agenda posted" : m.has_agenda ? "" : " · Agenda not yet published"}
                   </span>
                 </span>
               </Link>
@@ -264,11 +276,8 @@ function LatelyPanel({ state }: { state: HeroState }) {
           ))}
         </ul>
         {upcoming.length === 1 && (
-          <p className="mt-1 text-xs text-brand-200">No other meetings are on the City's calendar yet.</p>
+          <p className="mt-3 text-xs text-brand-200">No other meetings are on the City's calendar yet.</p>
         )}
-        <Link to="/meetings" className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-100 hover:text-white">
-          Full calendar
-        </Link>
       </section>
     </aside>
   );

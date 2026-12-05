@@ -52,10 +52,10 @@ it("leads with a posted agenda and moves decisions to the side", () => {
   expect(html).toContain("A draft bylaw would change when Council meets.");
   expect(html).not.toContain("It also covers recordings.");
   expect(html).toContain("Read the agenda");
-  expect(html).toContain("What council decided lately");
+  expect(html).toContain("Decided lately");
   expect(html).toContain("Coming up");
-  expect(html).toContain("agenda posted");
-  expect(html).toContain("agenda not yet published");
+  expect(html).toContain("Agenda posted");
+  expect(html).toContain("Agenda not yet published");
   expect(html).not.toContain("No other meetings");
   expect(html).not.toContain("Up next");
   const alone = renderHero({ today: "2026-11-24", decisions: [decision], upcoming: [agendaMeeting] });
