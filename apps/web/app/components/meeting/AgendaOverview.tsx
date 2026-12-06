@@ -9,6 +9,7 @@ import {
   DollarSign,
   FileText,
   Gavel,
+  History,
   Info,
   MapPin,
   MessageSquare,
@@ -359,6 +360,16 @@ function AgendaItemRow({
   const sources = isPlanned ? agendaSourceLinks(item.meta?.agenda_sources) : [];
   const copy = agendaItemCopy(item, isPlanned && !isProcedural, sources.length > 0);
   const preview = copy.summary || (isPlanned && !isProcedural ? copy.description : null);
+  const matterLink = matter ? (
+    <Link
+      to={matterPath(matter)}
+      aria-label={`${displayTitle(matter.title)} timeline`}
+      className="font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current"
+    >
+      <History aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
+      {displayTitle(matter.title)}
+    </Link>
+  ) : null;
 
   return (
     <div className="relative scroll-mt-24" id={`item-${item.id}`} data-review-entry={`item-${item.id}`}>
@@ -475,15 +486,7 @@ function AgendaItemRow({
               {isPlanned && !copy.summary && !copy.description && (
                 <p className="text-sm text-zinc-600">No additional detail is available for this item.</p>
               )}
-              {/* The matter this item belongs to: its whole history across meetings. */}
-              {matter && (
-                <p className="text-sm">
-                  <span className="text-xs font-semibold text-zinc-500">Matter: </span>
-                  <Link to={matterPath(matter)} className="font-medium text-brand-700 hover:underline">
-                    {displayTitle(matter.title)}
-                  </Link>
-                </p>
-              )}
+              {!copy.summary && !copy.description && matterLink && <p className="text-sm">{matterLink}</p>}
 
               {/* Plain English Summary */}
               {copy.summary && (
@@ -493,7 +496,7 @@ function AgendaItemRow({
                     {isPlanned ? "In plain language" : "Summary"}
                   </h4>
                   <p className="text-sm text-zinc-800 leading-relaxed pl-5">
-                    {copy.summary}
+                    {copy.summary}{matterLink && <>{" "}{matterLink}</>}
                   </p>
                 </div>
               )}
@@ -536,7 +539,9 @@ function AgendaItemRow({
                   </h4>
                   <div className="space-y-2 pl-0.5 text-sm leading-relaxed text-zinc-600">
                     {copy.description.split(/\n\s*\n/).map((paragraph, i) => (
-                      <p key={i} className="whitespace-pre-line">{paragraph}</p>
+                      <p key={i} className="whitespace-pre-line">
+                        {paragraph}{!copy.summary && i === 0 && matterLink && <>{" "}{matterLink}</>}
+                      </p>
                     ))}
                   </div>
                   {copy.stage && (

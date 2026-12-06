@@ -353,7 +353,7 @@ class MeetingIngester:
         return person_id
 
     def get_or_create_matter(
-        self, identifier, title, date=None, dry_run=False, related_addresses=None
+        self, identifier, title, date=None, dry_run=False, related_addresses=None, reviewed_match=None
     ):
         """The topic an item belongs to (creating one if needed). Why it was chosen is left in
         ``self.last_matter_match`` for the caller to store on the item (agenda_items.meta.matter_match)."""
@@ -363,10 +363,10 @@ class MeetingIngester:
         identifier = identifying_identifier(identifier)
         self.last_matter_match = None
         # Use new matcher logic
-        matter_id, reason, confidence = self.matcher.find_match(
+        matter_id, reason, confidence = reviewed_match or self.matcher.find_match(
             identifier, title, related_addresses, meeting_date=str(date) if date else None
         )
-        if reason == "policy_review":
+        if reason in {"policy_review", "permit_site_conflict"} or reason.endswith("continuation_ambiguous"):
             print(f"  [!] Matter identity requires review: {title}")
             return None
         weak = bool(matter_id) and str(reason).startswith(("title_similarity", "address"))
@@ -1529,11 +1529,12 @@ class MeetingIngester:
         )
 
         agenda_sources = None
+        agenda_excerpts = {}
         agenda_support_text = ""
         if agenda_text.strip() and not minutes_text.strip() and not transcript_text.strip():
             from pipeline.upcoming_agendas import published_support, support_links
 
-            agenda_sources, agenda_support_text = published_support(folder_path)
+            agenda_sources, agenda_support_text = published_support(folder_path, excerpts=agenda_excerpts)
 
         # Generate Markdown versions for local reference
         def clean_text(t):
@@ -2367,6 +2368,7 @@ class MeetingIngester:
             self.last_matter_match = None  # set only when this item is filed by get_or_create_matter
             # The persisted row this item refreshes, resolved before matter linking.
             matched_item = None if retained_item else existing_agenda_item(item, existing_items, claimed_item_ids)
+            item_sources = support_links(item, agenda_sources) if agenda_sources is not None else None
             if retained_item:
                 matter_id = None  # Existing item enrichment is not written.
                 related_address = None
@@ -2406,7 +2408,17 @@ class MeetingIngester:
                     summary=item.get("plain_english_summary"),
                 )
 
-                if (is_procedural and not matter_identifier) or not eligible:
+                # Official headings with a reviewed continuation can precede the
+                # eligibility gate, which otherwise drops unnumbered follow-ups.
+                reviewed_match = None
+                if not is_procedural and not title_identifier and not related_address:
+                    reviewed_match = self.matcher.reviewed_continuation(item.get("title"), meta["meeting_date"])
+                    if not reviewed_match and agenda_excerpts and item_sources:
+                        reviewed_match = self.matcher.documented_continuation(
+                            item.get("title"), meta["meeting_date"],
+                            [agenda_excerpts[source["url"]] for source in item_sources if source["url"] in agenda_excerpts],
+                        )
+                if not reviewed_match and ((is_procedural and not matter_identifier) or not eligible):
                     if matter_title:
                         print(
                             f"  [i] Skipping matter link for '{matter_title}' "
@@ -2420,6 +2432,7 @@ class MeetingIngester:
                         meta["meeting_date"],
                         dry_run,
                         related_addresses=related_address,
+                        **({"reviewed_match": reviewed_match} if reviewed_match else {}),
                     )
 
             tags = self.normalize_address_list(item.get("tags"))
@@ -2447,7 +2460,7 @@ class MeetingIngester:
                 "funding_source": item.get("funding_source"),
                 "keywords": tags,
                 "meta": {"key_quotes": item.get("key_quotes"),
-                         **({"agenda_sources": support_links(item, agenda_sources)} if agenda_sources is not None else {}),
+                         **({"agenda_sources": item_sources} if item_sources is not None else {}),
                          **({"matter_match": self.last_matter_match} if matter_id and getattr(self, "last_matter_match", None) else {}),
                          **({"unverified_motion_proposals": item.get("_unverified_motion_proposals", [])} if canonical_enabled or committee_hold else {})},
             }

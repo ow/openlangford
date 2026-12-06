@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collapseListedReadings, foldSameMeetingSteps, projectNumbers, readingStage, sameProject, showsInTimeline } from "../timeline-story";
+import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, projectNumbers, readingStage, sameProject, showsInTimeline } from "../timeline-story";
 
 describe("projectNumbers", () => {
   it("reads bylaw and application numbers, never city-wide bylaws", () => {
@@ -62,5 +62,25 @@ describe("foldSameMeetingSteps", () => {
     const apart = [entry(5, 7, "Report - rezoning"), entry(6, 8, "BYLAW NO. 9", ["First reading of Bylaw No. 9"]),
       entry(7, 9, "BYLAW NO. 1510", ["First reading of Bylaw No. 1510"]), entry(8, 9, "BYLAW NO. 1511", ["First reading of Bylaw No. 1511"])];
     expect(foldSameMeetingSteps(apart)).toHaveLength(4);
+  });
+});
+
+
+describe("agendaTimelineLabel", () => {
+  const meeting = { meeting_date: "2026-12-08", status: "Planned" };
+  it("shows scheduled business as upcoming through the meeting day", () => {
+    expect(agendaTimelineLabel(meeting, "2026-12-06", false)).toBe("Upcoming");
+    expect(agendaTimelineLabel(meeting, "2026-12-08", false)).toBe("Upcoming");
+  });
+
+  it("does not report past agenda copy as an outcome while records are pending", () => {
+    expect(agendaTimelineLabel(meeting, "2026-12-09", false)).toBe("On the agenda");
+    expect(agendaTimelineLabel({ ...meeting, status: "Occurred" }, "2026-12-09", false)).toBe("On the agenda");
+    expect(agendaTimelineLabel({ ...meeting, status: "Cancelled" }, "2026-12-09", false)).toBe("Cancelled");
+  });
+
+  it("lets the normal outcome replace the planned row for the same agenda item", () => {
+    expect(agendaTimelineLabel({ ...meeting, status: "Occurred", has_minutes: true }, "2026-12-09", true)).toBeNull();
+    expect(agendaTimelineLabel({ ...meeting, status: "Completed" }, "2026-12-09", true)).toBeNull();
   });
 });

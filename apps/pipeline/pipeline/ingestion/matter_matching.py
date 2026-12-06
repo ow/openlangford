@@ -872,6 +872,82 @@ class MatterMatcher:
         for cluster in self._matter_entity_clusters(matter):
             self.entity_cluster_index[cluster].append(matter)
 
+    def reviewed_continuation(self, title: str | None, meeting_date: str | None) -> tuple[int | None, str, float] | None:
+        """An exact, date-bounded agenda title verified against the official record.
+
+        This is distinct from loose aliases used for search or mentions. Only
+        configured, public canonical matters in this municipality can win.
+        """
+        if not title or not meeting_date or is_generic_or_procedural_matter(title):
+            return None
+        day = str(meeting_date)[:10]
+        normalized = " ".join(title.casefold().split())
+        if not self._loaded:
+            self.load()
+        matches = set()
+        for matter in self.matters:
+            meta = matter.get("meta") or {}
+            if matter.get("merged_into") or meta.get("hidden"):
+                continue
+            for alias in meta.get("reviewed_continuations") or []:
+                if not isinstance(alias, dict):
+                    continue
+                name, start, end = (alias.get(key) for key in ("title", "from", "through"))
+                if all(isinstance(value, str) and value for value in (name, start, end)) and (
+                    " ".join(name.casefold().split()) == normalized and start <= day <= end
+                ):
+                    matches.add(matter["id"])
+        if not matches:
+            return None
+        if len(matches) != 1:
+            return None, "reviewed_continuation_ambiguous", 0.0
+        return next(iter(matches)), "reviewed_continuation", 1.0
+
+    def documented_continuation(
+        self, title: str | None, meeting_date: str | None, excerpts: list[str],
+    ) -> tuple[int | None, str, float] | None:
+        """Use an explicit follow-up to a named prior staff report, not a topic mention."""
+        from datetime import date
+
+        if not title or not meeting_date or not excerpts or is_generic_or_procedural_matter(title):
+            return None
+        day = date.fromisoformat(str(meeting_date)[:10])
+        # Require an explicit follow-up, not merely "see", "pursuant to", or a
+        # prior bylaw discussed in the background of a different proceeding.
+        reference = re.compile(
+            r"""\bfollow(?:[ -]up|s up) to (?:the |Council[’']s )?(?:prior |earlier |previous )?"""
+            r"""(?:staff )?report (?:titled|entitled|called)\s*["“]([^"”\n]{10,160})["”]""",
+            re.I,
+        )
+        titles = {
+            " ".join(m.group(1).casefold().split())
+            for excerpt in excerpts for m in reference.finditer(" ".join(excerpt.split()))
+        }
+        if not titles:
+            return None
+        if not self._loaded:
+            self.load()
+        matches = set()
+        for matter in self.matters:
+            meta = matter.get("meta") or {}
+            if matter.get("merged_into") or meta.get("hidden") or is_valid_matter_identifier(matter.get("identifier")):
+                continue
+            prior_title = matter.get("title") or ""
+            if " ".join(prior_title.casefold().split()) not in titles or not compatible_policy_scope(title, prior_title):
+                continue
+            try:
+                first = date.fromisoformat(matter["first_seen"])
+                last = date.fromisoformat(matter["last_seen"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if first < day and 0 <= (day - last).days <= 550:
+                matches.add(matter["id"])
+        if len(matches) == 1:
+            return next(iter(matches)), "documented_continuation", 1.0
+        if len(matches) > 1:
+            return None, "documented_continuation_ambiguous", 0.0
+        return None
+
     def find_match(
         self,
         identifier: Optional[str],
@@ -972,6 +1048,24 @@ class MatterMatcher:
             key = part.lower()
             for m in self.identifier_index.get(key, []):
                 candidates[m["id"]] = m
+
+        # Permit numbers in attachment filenames can be wrong. If both sides
+        # identify a site, an exact number must not override disjoint addresses.
+        # Prefer title addresses over the list of sites ever associated with a
+        # topic, which may also include adjacent properties.
+        if candidates and any(p.split(" ", 1)[0] in {"TUP", "DP", "DVP"} for p in parts):
+            incoming_sites = set(extract_addresses(title or "")) or normalized_addrs
+            if incoming_sites:
+                conflicts = set()
+                for mid, matter in candidates.items():
+                    sites = set(extract_addresses(matter.get("title") or "")) or matter.get("_addresses", set())
+                    if sites and not sites.intersection(incoming_sites):
+                        conflicts.add(mid)
+                if len(conflicts) == len(candidates):
+                    # Hold for review: neither a weaker resolver nor a unique
+                    # identifier collision should link it to the rejected site.
+                    return None, "permit_site_conflict", 0.0
+                candidates = {mid: matter for mid, matter in candidates.items() if mid not in conflicts}
 
         incoming_bylaws = {p for p in parts if p.startswith("Bylaw ")}
         if incoming_bylaws:
