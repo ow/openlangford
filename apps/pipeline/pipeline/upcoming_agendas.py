@@ -328,7 +328,7 @@ def download_published_support(folder):
         download_meeting_attachments(fetcher, str(folder), url)
 
 
-def published_support(folder):
+def published_support(folder, *, excerpts=None):
     """Read only attachments listed by the current official HTML, never stale reports."""
     from pipeline.ingestion.escribe_attachments import ATTACHMENTS_DIR, MANIFEST, parse_agenda_attachments
 
@@ -362,6 +362,8 @@ def published_support(folder):
             limit = min(6_000, remaining)
             snippet = text if len(text) <= limit else text[:limit * 2 // 3] + "\n[excerpt]\n" + text[-limit // 3:]
             remaining -= len(snippet)
+            if excerpts is not None:
+                excerpts[sources[-1][1]["url"]] = snippet
             blocks.append(f"Official attachment for item {att.item_order} ({att.item_title}) — {att.filename}\n{snippet}")
     return sources, "\n\n".join(blocks)
 

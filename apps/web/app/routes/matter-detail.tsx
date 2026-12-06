@@ -3,7 +3,7 @@ import { TermText } from "../components/term";
 import { hintPlan } from "../lib/glossary";
 import { SITE_NAME } from "../lib/site-name";
 import { labelSpeakerRoles } from "../services/speaker-roles.server";
-import { collapseListedReadings, foldSameMeetingSteps, outcomeOf } from "../lib/timeline-story";
+import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, outcomeOf } from "../lib/timeline-story";
 import { getStaffRole } from "../lib/auth.server";
 import type { Route } from "./+types/matter-detail";
 import {
@@ -23,6 +23,7 @@ import { firstSentence, ogImageUrl } from "../lib/og";
 import { fitTitle, metaDescription, pageMeta } from "../lib/page-meta";
 import { breadcrumbList, jsonLd, topicArticle } from "../lib/structured-data";
 import { topicUpdatedLine } from "../lib/topic-dates";
+import { DEFAULT_MUNICIPALITY } from "../lib/site-config";
 
 export const meta: Route.MetaFunction = ({ data }) => {
   if (data && "removed" in data) return [{ title: `${data.removed.title} | ${SITE_NAME}` }, { name: "robots", content: "noindex" }];
@@ -426,7 +427,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     ]);
     // Sources from outside the record, as timeline rows (their pictures resolved to public URLs here).
     const sourceRows = (sources as Source[]).map((s) => sourceTimelineEntry(s, documentImageUrl));
-    return { matter, matterDocuments, matterEvidence, story, images, properties, sameSite, sourceRows };
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: DEFAULT_MUNICIPALITY.timezone, year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+    return { matter, matterDocuments, matterEvidence, story, images, properties, sameSite, sourceRows, today };
   } catch (error) {
     throw loaderFailure(error, "Matter Not Found");
   }
@@ -434,7 +438,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
 export default function MatterDetail({ loaderData }: Route.ComponentProps) {
   if ("removed" in loaderData) return <RemovedTopic {...loaderData.removed} />;
-  const { matter, matterDocuments, matterEvidence, story, images, properties = [], sameSite = [], sourceRows = [] } = loaderData;
+  const { matter, matterDocuments, matterEvidence, story, images, properties = [], sameSite = [], sourceRows = [], today } = loaderData;
 
   // Sort agenda items by meeting date
   const timeline = [...(matter.agenda_items || [])].sort(
@@ -511,7 +515,7 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
   const hiddenBackground = (matter.meta?.hidden_background || {}) as Record<string, unknown>;
   const timelineEntries = collapseListedReadings([
     ...timeline.filter((item) => !hiddenDuplicates[String(item.id)]).map((item) => ({
-      kind: "primary" as const,
+      kind: agendaTimelineLabel(item.meetings, today, Boolean(item.motions?.length)) ? "agenda" as const : "primary" as const,
       key: `agenda-${item.id}`,
       date: item.meetings.meeting_date,
       item,
@@ -858,7 +862,7 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
             <SectionHeading
               title="Timeline"
               icon={Clock}
-              description="Every time this came up at council, in the City's reports, or in what was said elsewhere, newest first. Each line says who said it."
+              description="Upcoming agenda items and earlier records, newest first."
             />
 
             {timelineEntries.length === 0 ? (
@@ -958,6 +962,28 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                     }
 
                     const item = entry.item;
+                    if (entry.kind === "agenda") {
+                      const label = agendaTimelineLabel(item.meetings, today, Boolean(item.motions?.length));
+                      const href = `${meetingPath({ id: item.meeting_id, slug: item.meetings.slug })}#item-${item.id}`;
+                      return (
+                        <RailItem key={entry.key} id={entry.key} dot={<Disc outcome={null} decided={false} />}>
+                          <article className="rounded-xl border border-zinc-200 bg-surface p-4">
+                            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                              <time dateTime={entry.date}>{formatDate(entry.date)}</time>
+                              <Badge variant="muted">{label}</Badge>
+                            </div>
+                            <h4 className="font-semibold leading-snug text-zinc-900">
+                              <Link to={href} className="text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current">
+                                {displayTitle(item.title)}
+                              </Link>
+                            </h4>
+                            {label !== "Cancelled" && item.plain_english_summary && (
+                              <p className="mt-1 text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
+                            )}
+                          </article>
+                        </RailItem>
+                      );
+                    }
                     // A report folded into this step (same meeting) brings its documents.
                     const itemDocs = [item, ...(entry.folded || [])].flatMap((i: any) => docsByItem.get(i.id) || []);
                     // Pipeline-written plain-English headline; the agenda wording lives in Details.

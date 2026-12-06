@@ -418,7 +418,9 @@ def test_public_report_context_ignores_stale_manifest_entries(tmp_path):
         with pymupdf.open() as pdf:
             pdf.new_page().insert_text((80, 80), text)
             pdf.save(attachments / filename)
-    sources, context = ua.published_support(tmp_path)
+    excerpts = {}
+    sources, context = ua.published_support(tmp_path, excerpts=excerpts)
+    assert list(excerpts.values()) == ["Build an accessible crossing."]
     assert "8.2 (Staff report)" in context and "accessible crossing" in context
     assert "Stale proposal" not in context
     assert ua.support_links({"item_order": "8.2", "title": "Staff report"}, sources) == [

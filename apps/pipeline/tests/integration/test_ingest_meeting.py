@@ -76,6 +76,7 @@ def ingester(per_table_supabase):
     # Also mock the MatterMatcher to avoid real DB calls
     ing.matcher = MagicMock()
     ing.matcher.find_match.return_value = (None, "no_match", 0.0)
+    ing.matcher.reviewed_continuation.return_value = None
 
     return ing, tables
 
@@ -1011,3 +1012,25 @@ def test_reingest_reuses_renumbered_agenda_rows_without_inserting_duplicates(ing
     assert sorted(set(updated_ids)) == [41, 42, 43]
     for c in tables['agenda_items'].update.call_args_list:
         assert not {'slug', 'item_order', 'title'} & set(c.args[0])
+
+
+def test_unnumbered_followup_gets_existing_matter_link(ingester, populated_archive, meeting_693_refinement):
+    from copy import deepcopy
+
+    ing, tables = ingester
+    _setup_supabase_responses(tables)
+    refined = deepcopy(meeting_693_refinement)
+    refined["items"] = [{
+        "title": "Municipal Waste Management Service", "category": "Public Works", "item_order": "12.1",
+        "plain_english_summary": "Council will consider whether to negotiate.",
+    }]
+    ing.matcher.reviewed_continuation.return_value = (195, "reviewed_continuation", 1.0)
+    with patch.object(ing, "_ingest_documents", return_value=0), \
+         patch.object(ing, "_ingest_document_sections"), \
+         patch.object(ing, "_geocode_agenda_items", return_value=0), \
+         patch("pipeline.ingestion.matter_lifecycle.refresh_meeting_matter_lifecycles"):
+        ing.process_meeting(str(populated_archive), precomputed_refinement=refined)
+    item = tables["agenda_items"].insert.call_args.args[0]
+    assert item["matter_id"] == 195
+    assert item["meta"]["matter_match"]["reason"] == "reviewed_continuation"
+    assert not tables["matters"].insert.called

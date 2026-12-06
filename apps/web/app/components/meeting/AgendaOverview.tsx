@@ -478,7 +478,7 @@ function AgendaItemRow({
               {/* The matter this item belongs to: its whole history across meetings. */}
               {matter && (
                 <p className="text-sm">
-                  <span className="text-xs font-semibold text-zinc-500">Matter: </span>
+                  <span className="text-xs font-semibold text-zinc-500">Matter timeline: </span>
                   <Link to={matterPath(matter)} className="font-medium text-brand-700 hover:underline">
                     {displayTitle(matter.title)}
                   </Link>

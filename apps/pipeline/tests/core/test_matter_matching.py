@@ -435,3 +435,55 @@ def test_more_container_titles():
     for t in ["Resolutions from March Committee of the Whole meetings", "Notices of Intent (block)",
               "Committee of the Whole resolutions", "Planning notices of intent"]:
         assert is_generic_or_procedural_matter(t), t
+
+
+@pytest.mark.parametrize(
+    ("title", "day", "second", "expected"),
+    [
+        (" Municipal  Waste Management Service ", "2026-12-08", None, (195, "reviewed_continuation", 1.0)),
+        ("Public Participation - (Item 12.1 - Municipal Waste Management Service)", "2026-12-08", None, None),
+        ("Liquid Waste Management Service", "2026-12-08", None, None),
+        ("Municipal Waste Management Service", "2027-04-01", None, None),
+        ("Municipal Waste Management Service", None, None, None),
+        ("Municipal Waste Management Service", "2026-12-08", {}, (None, "reviewed_continuation_ambiguous", 0.0)),
+        ("Municipal Waste Management Service", "2026-12-08", {"merged_into": 195}, (195, "reviewed_continuation", 1.0)),
+    ],
+)
+def test_reviewed_continuation_requires_exact_official_heading_and_unique_active_matter(title, day, second, expected):
+    matcher = MatterMatcher(MagicMock(), municipality_id=1)
+    matcher._loaded = True
+    meta = {"reviewed_continuations": [{
+        "title": "Municipal Waste Management Service",
+        "from": "2026-12-08",
+        "through": "2027-03-31",
+    }]}
+    matcher.matters = [{"id": 195, "meta": meta}]
+    if second is not None:
+        matcher.matters.append({"id": 1665, "meta": meta, **second})
+    assert matcher.reviewed_continuation(title, day) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ('This is a follow-up to the prior staff report titled “Electric Vehicle Charging Scope”.',
+     (42, "documented_continuation", 1.0)),
+    ('For background, see the prior staff report titled “Electric Vehicle Charging Scope”.', None),
+    ('This is a follow-up to the staff report titled “Electric Vehicle Charging Scope II”.', None),
+    ('This is a follow-up to the staff report titled “Old Transit Tender”.', None),
+    ('This is a follow-up to the staff report titled “Solid Waste Collection Bylaw No. 2299”.', None),
+    ('Follow-up to the staff report titled "Electric Vehicle Charging Scope". '
+     'Follow-up to the staff report titled "Downtown Parking Options".',
+     (None, "documented_continuation_ambiguous", 0.0)),
+])
+def test_documented_continuation_needs_an_explicit_unique_recent_reference(text, expected):
+    matcher = MatterMatcher(MagicMock(), municipality_id=1)
+    matcher._loaded = True
+    matcher.matters = [
+        {"id": mid, "title": title, "identifier": identifier, "first_seen": start, "last_seen": start}
+        for mid, title, identifier, start in [
+            (42, "Electric Vehicle Charging Scope", None, "2026-06-15"),
+            (43, "Downtown Parking Options", None, "2026-07-02"),
+            (44, "Old Transit Tender", None, "2023-01-01"),
+            (45, "Solid Waste Collection Bylaw No. 2299", "Bylaw 2299", "2026-09-28"),
+        ]
+    ]
+    assert matcher.documented_continuation("Charging Procurement Update", "2026-12-08", [text]) == expected

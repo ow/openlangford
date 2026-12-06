@@ -140,3 +140,18 @@ export function foldSameMeetingSteps<T extends Entry & { folded?: any[] }>(entri
   }
   return entries.filter((e) => !into.has(e)).map((e) => (folded.has(e) ? { ...e, folded: [...(e.folded || []), ...folded.get(e)!] } : e));
 }
+
+/** Planned and cancelled agenda rows are not evidence of a decision. */
+export function agendaTimelineLabel(
+  meeting: { status?: string | null; meeting_date?: string | null; has_minutes?: boolean | null },
+  today: string,
+  hasMotions: boolean,
+): string | null {
+  const status = meeting.status?.toLowerCase();
+  if (status === "cancelled") return "Cancelled";
+  if (status === "planned") {
+    return meeting.meeting_date && meeting.meeting_date >= today ? "Upcoming" : "On the agenda";
+  }
+  if (status === "occurred" && !meeting.has_minutes && !hasMotions) return "On the agenda";
+  return null;
+}
