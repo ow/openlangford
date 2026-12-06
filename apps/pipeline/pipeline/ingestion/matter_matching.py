@@ -1049,6 +1049,24 @@ class MatterMatcher:
             for m in self.identifier_index.get(key, []):
                 candidates[m["id"]] = m
 
+        # Permit numbers in attachment filenames can be wrong. If both sides
+        # identify a site, an exact number must not override disjoint addresses.
+        # Prefer title addresses over the list of sites ever associated with a
+        # topic, which may also include adjacent properties.
+        if candidates and any(p.split(" ", 1)[0] in {"TUP", "DP", "DVP"} for p in parts):
+            incoming_sites = set(extract_addresses(title or "")) or normalized_addrs
+            if incoming_sites:
+                conflicts = set()
+                for mid, matter in candidates.items():
+                    sites = set(extract_addresses(matter.get("title") or "")) or matter.get("_addresses", set())
+                    if sites and not sites.intersection(incoming_sites):
+                        conflicts.add(mid)
+                if len(conflicts) == len(candidates):
+                    # Hold for review: neither a weaker resolver nor a unique
+                    # identifier collision should link it to the rejected site.
+                    return None, "permit_site_conflict", 0.0
+                candidates = {mid: matter for mid, matter in candidates.items() if mid not in conflicts}
+
         incoming_bylaws = {p for p in parts if p.startswith("Bylaw ")}
         if incoming_bylaws:
             filtered = {}

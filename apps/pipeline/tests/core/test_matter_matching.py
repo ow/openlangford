@@ -487,3 +487,22 @@ def test_documented_continuation_needs_an_explicit_unique_recent_reference(text,
         ]
     ]
     assert matcher.documented_continuation("Charging Procurement Update", "2026-12-08", [text]) == expected
+
+
+def test_numbered_permit_never_overrides_a_conflicting_site(mock_supabase):
+    matcher = MatterMatcher(mock_supabase)
+    matcher._loaded = True
+    matcher.matters = [{
+        "id": 42,
+        "title": "Temporary use permit for outdoor recreational vehicle storage",
+        "identifier": "TUP 26-0007",
+        "_addresses": {"4373 west shore parkway", "4377 west shore parkway"},
+    }]
+    matcher._build_identifier_index()
+
+    assert matcher.find_match(
+        "TUP26-0007", "TUP26-0007 - 988 McCallum Road"
+    ) == (None, "permit_site_conflict", 0.0)
+    assert matcher.find_match(
+        "TUP26-0007", "TUP26-0007 - 4373 West Shore Pkwy"
+    ) == (42, "identifier_exact:TUP 26-0007", 1.0)

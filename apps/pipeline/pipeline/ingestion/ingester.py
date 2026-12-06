@@ -366,7 +366,7 @@ class MeetingIngester:
         matter_id, reason, confidence = reviewed_match or self.matcher.find_match(
             identifier, title, related_addresses, meeting_date=str(date) if date else None
         )
-        if reason == "policy_review" or reason.endswith("continuation_ambiguous"):
+        if reason in {"policy_review", "permit_site_conflict"} or reason.endswith("continuation_ambiguous"):
             print(f"  [!] Matter identity requires review: {title}")
             return None
         weak = bool(matter_id) and str(reason).startswith(("title_similarity", "address"))
