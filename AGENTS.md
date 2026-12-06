@@ -42,6 +42,12 @@ uv run pytest tests/core/test_parser.py -v  # Single test file
 ```
 All pipeline commands run from `apps/pipeline/` (where `pyproject.toml` and `pytest.ini` live).
 
+## Visual review for pull requests
+
+- If a change affects what a reader sees or taps (layout, navigation, visible copy, interaction, or a new state), capture screenshots before marking the PR ready. Passing tests alone are not visual evidence; this applies even if most of the diff is pipeline code or SQL.
+- Capture the actual changed branch in a local or branch preview with public or synthetic data. Show the main changed states at a mobile viewport and, when desktop layout is affected, at desktop size. Use before/after when it clarifies the change. Add concise labels or callouts so reviewers can find the change. Don't use the old production screen as evidence of the new behavior.
+- Embed inspected images in the PR body, with alt text and a note on what was exercised. Use safe GitHub-hosted attachments or a separate asset ref; don't merge screenshots into production just to make them visible. If capture or upload is blocked, explain the blocker in the PR and leave the visual check incomplete.
+
 ## Deploying
 
 Production (openlangford.ca) deploys automatically when commits land on `main`: Cloudflare builds and deploys every push. To ship, `git pull --rebase origin main`, then `git push origin main` (if SSH to GitHub times out, push over HTTPS with the gh credentials).
