@@ -1,6 +1,7 @@
 import { publicData } from "./public-data-cache.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAttendanceInfo } from "../lib/attendance";
+import { normalizeMotionResult } from "../lib/motion-utils";
 import { getSupabasePublicClient } from "../lib/supabase.server";
 import { withDb, sqlPathAvailable, type SqlEnv } from "../db/index.server";
 import { recentMotionsSql } from "./site-sql.server";
@@ -367,7 +368,7 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
             agendaItems: 0, // filled below from agendaCount
             totalMotions: allMotions.length,
             motionsPassed: allMotions.filter(
-              (m: any) => m.result === "CARRIED",
+              (m: { result: string | null }) => normalizeMotionResult(m.result) === "passed",
             ).length,
             dividedVotes: dividedCount,
             duration: recentMeeting?.video_duration_seconds
