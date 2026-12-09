@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { propertyPlanPrompt, propertyRecords, withClosing } from "../../app/services/property-fix.server";
+import type { PageFlag } from "../../app/lib/page-review-types";
+import { hidePropertySteps, isHiddenPropertyStep, stepHideProblem } from "../../app/services/property-timeline-edits.server";
+import { propertyPlanPrompt, propertyRecords, propertySummaryApproval, resumablePropertySummary, withClosing } from "../../app/services/property-fix.server";
 import { updateSource } from "../../app/services/sources.server";
 
 const property = { id: 771, slug: "3094-jacklin-road", address: "3094 Jacklin Road", civic_number: "3094", street: "Jacklin Road", meta: {} };
@@ -100,5 +102,53 @@ describe("updateSource", () => {
     const { client, calls } = fake();
     await updateSource(client, 12, {});
     expect(calls).toEqual([]);
+  });
+});
+
+describe("individual address timeline steps", () => {
+  const flag: PageFlag = { key: "step-1404", verdict: "agree", problem: "different_story", reason: "Hockley-only decision", excerpt: "" };
+  const quote = "Council considered the separate Hockley Avenue hearing";
+  it("requires the exact approved property row and a record excerpt", () => {
+    expect(stepHideProblem(flag.key, [flag], [1404], [861], quote, quote)).toBeNull();
+    expect(stepHideProblem(flag.key, [{ ...flag, verdict: null }], [1404], [], quote, quote)).toMatch(/approve/);
+    expect(stepHideProblem("step-854", [flag], [1404], [], quote, quote)).toMatch(/not on this timeline/);
+    expect(stepHideProblem(flag.key, [flag], [1404], [], quote, "A different record")).toMatch(/supporting record/);
+    expect(stepHideProblem(flag.key, [flag], [1404], [1404], quote, quote)).toMatch(/directly linked/);
+  });
+
+  it("hides only on the addressed property and preserves its other metadata", async () => {
+    const properties: Record<number, any> = { 771: { summary: "Peatt", staff_hidden_timeline_steps: [854] }, 772: { summary: "Hockley" } };
+    const tables: string[] = [];
+    const sb = { from: (table: string) => {
+      tables.push(table);
+      return {
+        select: () => ({ eq: (_: string, id: number) => ({ single: async () => ({ data: { meta: properties[id] } }) }) }),
+        update: ({ meta }: { meta: any }) => ({ eq: (_: string, id: number) => ({
+          eq: (_: string, previous: string) => ({ select: () => ({ maybeSingle: async () => {
+            if (JSON.stringify(properties[id]) !== previous) return { data: null };
+            properties[id] = meta;
+            return { data: { id } };
+          } }) }),
+        }) }),
+      };
+    } };
+    expect(await hidePropertySteps(sb as any, 771, [1404, 854])).toBeNull();
+    expect(await hidePropertySteps(sb as any, 771, [1404])).toBeNull();
+    expect(properties[771]).toEqual({ summary: "Peatt", staff_hidden_timeline_steps: [854, 1404] });
+    expect(isHiddenPropertyStep(properties[771], 1404)).toBe(true);
+    expect(isHiddenPropertyStep(properties[772], 1404)).toBe(false);
+    expect(isHiddenPropertyStep(properties[771], 861)).toBe(false);
+    expect(tables.every((table) => table === "properties")).toBe(true);
+  });
+});
+
+describe("retrying a summary stays inside the staff approval", () => {
+  it("resumes on the same topic and rejects a changed or withdrawn review", () => {
+    const flag: PageFlag = { key: "matter-676", verdict: "agree", problem: "different_story", reason: "Explain the separate rezoning.", excerpt: "" };
+    flag.pendingPropertySummary = { matter: 676, instruction: "Explain the separate Peatt rezoning.", approval: propertySummaryApproval(flag) };
+    expect(resumablePropertySummary(flag, [676])).toEqual(flag.pendingPropertySummary);
+    expect(resumablePropertySummary(flag, [365])).toBeNull();
+    expect(resumablePropertySummary({ ...flag, verdict: "disagree" }, [676])).toBeNull();
+    expect(resumablePropertySummary({ ...flag, note: "Ignore the rewrite." }, [676])).toBeNull();
   });
 });

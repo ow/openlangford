@@ -95,7 +95,7 @@ export async function saveEditorNotes(supabase: SupabaseClient, matterId: number
   if (!notes.length) return;
   const { data: row } = await supabase.from("matters").select("meta").eq("id", matterId).single();
   const meta = (row?.meta || {}) as Record<string, any>;
-  await supabase.from("matters").update({ meta: { ...meta, editor_notes: [...(meta.editor_notes || []), ...notes].slice(-10) } }).eq("id", matterId);
+  await supabase.from("matters").update({ meta: { ...meta, editor_notes: [...new Set<string>([...(meta.editor_notes || []), ...notes])].slice(-10) } }).eq("id", matterId);
 }
 
 /** The note's line when a rewrite was set aside because staff edited that text by hand: the person's version stays, so

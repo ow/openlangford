@@ -13,6 +13,7 @@ import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, MERGE_ADDRESS_FIELDS, MERGE_ADD
 import type { Source } from "../lib/sources";
 import { getMatterReportMentions, type ReportMention } from "./matters";
 import type { StaffRole } from "../lib/auth.server";
+import { hidePropertySteps, isHiddenPropertyStep, stepHideProblem } from "./property-timeline-edits.server";
 
 /**
  * The fix agent on a property page (/properties/<slug>): an address, or a street with its addresses. The page's
@@ -30,14 +31,14 @@ export const PROPERTY_FIX_BUDGET_MS = 90_000;
 const LEAD_MAX = 650;
 
 const Action = z.object({
-  action: z.enum(["unlink_entry", "rewrite_lead", "edit_source", "rewrite_entry", "rewrite_summary", "merge_address", "no_change", "cannot_fix"]),
-  key: z.string().nullable().describe("The key of the flag this answers (matter-<id>, item-<id> or source-<id>), or null for the whole page or the note. unlink_entry: the entry to take off (matter-<id> or item-<id>)."),
+  action: z.enum(["unlink_entry", "hide_step", "rewrite_lead", "edit_source", "rewrite_entry", "rewrite_summary", "merge_address", "no_change", "cannot_fix"]),
+  key: z.string().nullable().describe("The key of the flag this answers (matter-<id>, step-<id>, item-<id> or source-<id>), or null for the whole page or the note. unlink_entry: the entry to take off (matter-<id> or item-<id>). hide_step: the exact approved step-<id>."),
   entry_key: z.string().nullable().describe("rewrite_entry: the row whose line changes, as RECORDS keys it: step-<id> (a step of a topic), item-<id> (a meeting item linked to this address) or report-<id> (an annual report row). Otherwise null."),
   ...EDIT_SOURCE_FIELDS,
   ...UNLINK_ADDRESS_FIELDS,
   ...MERGE_ADDRESS_FIELDS,
   new_text: z.string().nullable().describe("rewrite_summary: the instruction for the topic's summary writer, one or two sentences saying what the text must say or stop saying (it is followed on every later rewrite too). rewrite_entry: the row's new line, one plain sentence (under 140 characters) saying what happened at this address. rewrite_lead: the page's new lead. By default one or two plain sentences (under 320 characters), outcome first, saying what happened at this address and whether it affects the reader; when staff asked for another shape (a timeline, more detail), what they asked for, up to 600 characters. The closing \"Mentioned in council meetings…\" line is kept for you. Otherwise null."),
-  source: z.string().nullable().describe("rewrite_lead, rewrite_entry, edit_source, rewrite_summary, merge_address: the record's (or the source text's) own words the change rests on, quoted exactly, at most 250 characters. Otherwise null."),
+  source: z.string().nullable().describe("hide_step, rewrite_lead, rewrite_entry, edit_source, rewrite_summary, merge_address: the record's (or the source text's) own words the change rests on, quoted exactly, at most 250 characters. Otherwise null."),
   not_supported: z.string().nullable().describe("rewrite_lead: the parts of staff's request the records don't support, so you left them out (say which, in one sentence). null when everything asked is in the lead."),
   reason: z.string().describe("One short sentence a resident would understand (under 30 words): what you're doing and why, or why it can't be done."),
 });
@@ -86,6 +87,10 @@ Actions, one entry in "actions" per flag (and per note):
 - unlink_entry: the entry (matter-<id> or item-<id>) is about a different address, or names this one only in
   passing (one address in a list of many, a street mentioned as a landmark). It comes off this page and stays on its
   own. Say which address it is really about.
+- hide_step: an individual flagged step-<id> is about another address or is a duplicate. Hide it ONLY on
+  this property page, keeping the parent topic, meeting record, and other addresses intact. Use the exact
+  approved step as key and quote the record in source. Keep individual steps that specifically affect this address.
+  When one decision affects both addresses, keep that step and acknowledge the distinction instead of unlinking the topic.
 - rewrite_lead: the lead is wrong, vague or missing. By default write one or two plain sentences (under 320
   characters) for a resident on a phone: what happened at this address and whether it affects them, outcome first,
   everyday words, the number of homes or lots and dollar amounts when the records give them, no bylaw or file
@@ -152,6 +157,19 @@ ${records.slice(0, 30_000)}` });
   return data.new_text;
 }
 
+type PendingSummary = NonNullable<PageFlag["pendingPropertySummary"]>;
+
+export function propertySummaryApproval(flag: PageFlag): string {
+  return JSON.stringify([flag.key, flag.problem, flag.reason, flag.note ?? null, flag.fix ?? null]);
+}
+
+export function resumablePropertySummary(flag: PageFlag, topicIds: number[]): PendingSummary | null {
+  const pending = flag.pendingPropertySummary;
+  return flag.verdict === "agree" && !flag.fixed && pending && typeof pending.instruction === "string"
+    && flag.key === `matter-${pending.matter}` && topicIds.includes(pending.matter)
+    && pending.approval === propertySummaryApproval(flag) ? pending : null;
+}
+
 export async function fixPropertyPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | void> {
   const startedAt = Date.now();
   const budget = AbortSignal.timeout(PROPERTY_FIX_BUDGET_MS);
@@ -205,13 +223,43 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     const topics: Topic[] = ((matterRows || []) as any[]).filter((m) => !m.merged_into).map((m) => ({ ...m, addresses: addressesOf.get(m.id) || [] }));
     // Each topic's own steps (its timeline rows) and the sources on this page, so the agent can see what a flag points at.
     const topicIds = topics.map((t) => t.id);
+    const pending = agreed.flatMap((flag) => {
+      const task = resumablePropertySummary(flag, topicIds);
+      return task ? [{ flag, task }] : [];
+    });
+    if (pending.length) {
+      progress("Resuming the approved topic summary without repeating the research…");
+      const active = pending[0];
+      const { matter: matterId, instruction: note } = active.task;
+      await saveEditorNotes(supabase, matterId, [note]);
+      const report = await rewriteSummaries(supabase, [matterId], { notes: [{ matter_id: matterId, note }], signal: budget, requireSuccessfulCheck: true });
+      const retry = budget.aborted || report.unchecked.has(matterId);
+      const held = (report.heldByHand.get(matterId) || []).filter((f) => f !== "title");
+      const unmet = report.unfollowed.find((u) => u.note === note && u.matter_id === matterId);
+      const problems = report.problems.get(matterId) || [];
+      const written = report.written.includes(matterId);
+      const fixed = !retry && written && !held.length && !unmet && !problems.length;
+      const updated = flags.map((f) => f === active.flag && !retry
+        ? { ...f, fixed, pendingPropertySummary: undefined } : f);
+      if (fixed) await log("agent:rewrite_summary", { matter_id: String(matterId), note: note.slice(0, 300) });
+      const result = retry ? "Ready to retry: The summary check was interrupted. Press Fix to resume just this summary."
+        : fixed ? "Changed: Rewrote the topic summary and verified it against the records."
+        : held.length ? heldByHandLine(entryLabel(active.flag.key, flags), held)
+        : !written ? "Not changed: the topic summary could not be written."
+        : unmet ? unfollowedLine(unmet)
+        : "Not verified: the topic summary still has claims the records do not support.";
+      const more = agreed.some((f) => f !== active.flag) || !!row?.note;
+      await finish(fixed && !more ? "fixed" : "needs_work",
+        result + (more ? "\n\nOther flags remain on this page." : ""), updated);
+      return;
+    }
     const [{ data: stepRows }, ownSources, topicSources, reports] = await Promise.all([
       topicIds.length ? supabase.from("agenda_items").select("id, title, matter_id, meetings(title, meeting_date)").in("matter_id", topicIds).order("id").limit(400) : Promise.resolve({ data: [] as any[] }),
       sourcesFor(supabase, { propertyId: property.id }),
       sourcesForMatters(supabase, topicIds),
       topicIds.length ? getMatterReportMentions(supabase, topicIds) : Promise.resolve([] as ReportMention[]),
     ]);
-    const steps: Step[] = ((stepRows || []) as any[]).filter((r) => !(topics.find((t) => t.id === r.matter_id)?.meta?.hidden_duplicates || {})[String(r.id)]).map((r) => {
+    const steps: Step[] = ((stepRows || []) as any[]).filter((r) => !isHiddenPropertyStep(property.meta, r.id) && !(topics.find((t) => t.id === r.matter_id)?.meta?.hidden_duplicates || {})[String(r.id)]).map((r) => {
       const mt = Array.isArray(r.meetings) ? r.meetings[0] : r.meetings;
       const meta = topics.find((t) => t.id === r.matter_id)?.meta;
       return { id: r.id, matter_id: r.matter_id, title: r.title, meeting_date: mt?.meeting_date ?? null, meeting_title: mt?.title ?? null,
@@ -244,7 +292,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     });
 
     progress(`Making ${result.data.actions.length === 1 ? "1 change" : `${result.data.actions.length} changes`}…`);
-    const done: string[] = []; const answered: string[] = []; const left: string[] = [];
+    const done: string[] = []; const answered: string[] = []; const left: string[] = []; const retry: string[] = [];
     const fixedKeys = new Set<string>(); let pageFixed = false;
     const claims: Claim[] = [];
     let leadUnmet = false;  // a rewritten lead that still doesn't do what staff asked: the page is not "fixed"
@@ -255,10 +303,22 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     // or its reason) and the page note. The new lead is checked against these.
     const pageAsked = [...new Set([...agreed.filter((f) => !f.key).map((f) => squash(f.note || f.reason || "")), squash(row?.note || "")].filter(Boolean))];
     const summaryNotes: { matter_id: number; note: string; key: string | null }[] = [];
+    const savedSummary = new Map<string, PendingSummary>();
+    const leaveSummaryPending = (n: typeof summaryNotes[number]) => {
+      const flag = agreed.find((f) => f.key === n.key);
+      if (n.key && flag) savedSummary.set(n.key, { matter: n.matter_id, instruction: n.note, approval: propertySummaryApproval(flag) });
+    };
+    const stepHides = new Map<string, { id: number; reason: string }>();
     for (const step of result.data.actions) {
       const key = step.key && agreedKeys.has(step.key) ? step.key : null;
       if (step.action === "no_change") { answered.push(step.reason); if (key) fixedKeys.add(key); else if (agreedKeys.has(null)) pageFixed = true; continue; }
       if (step.action === "cannot_fix") { left.push(step.reason); continue; }
+      if (step.action === "hide_step") {
+        const problem = stepHideProblem(step.key, agreed, steps.map((s) => s.id), itemIds, step.source, records);
+        if (problem || !key) { left.push(`${step.reason} (${problem || "the exact row is not approved"}, so nothing changed)`); continue; }
+        stepHides.set(key, { id: Number(key.slice(5)), reason: step.reason });
+        continue;
+      }
       if (step.action === "unlink_entry") {
         const m = step.key?.match(/^(matter|item)-(\d+)$/);
         if (!m || !(key || pageLevel)) { left.push(`${step.reason} (that entry isn't flagged on this page, so nothing changed)`); continue; }
@@ -367,11 +427,11 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
             if (unmet.length) {
               followed = false; leadUnmet = true;
               for (const v of unmet) left.push(`The lead was rewritten but doesn't yet do what was asked: "${squash(v.instruction).slice(0, 200)}"${v.missing ? ` Still missing: ${v.missing}` : ""}`);
-            } else if (!verdicts.length) { leadUnmet = true; left.push("The lead was rewritten but not checked against what was asked: the agent ran out of time. Press Fix again."); }
+            } else if (!verdicts.length) { leadUnmet = true; retry.push("The lead check did not finish. Press Fix again."); }
           } catch (error) {
             console.error("[property-fix] instruction check failed:", error instanceof Error ? error.message : error);
             followed = false; leadUnmet = true;
-            left.push("The lead was rewritten but not checked against what was asked: the check itself failed. Press Fix again.");
+            retry.push("The lead check failed. Press Fix again.");
           }
         }
         if (step.not_supported?.trim()) left.push(`Not added, since the records don't say so: ${squash(step.not_supported)}`);
@@ -381,20 +441,41 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
         await log("agent:rewrite_property_lead", { property_id: String(property.id), text: text.slice(0, 400), reason: step.reason.slice(0, 300) });
       }
     }
+    if (stepHides.size) {
+      const problem = await hidePropertySteps(supabase, property.id, [...stepHides.values()].map((step) => step.id));
+      if (problem) retry.push(`The address-only row changes were not saved: ${problem}.`);
+      else for (const [key, step] of stepHides) {
+        fixedKeys.add(key);
+        done.push(`Hid ${entryLabel(key, flags)} on this address only: ${step.reason}`);
+        await log("agent:hide_property_step", { property_id: String(property.id), agenda_item_id: String(step.id), reason: step.reason.slice(0, 300) });
+      }
+    }
     if (summaryNotes.length) {
-      if (timeLeft() < 20_000) left.push("Ran out of time before the summary rewrite could start. Press Fix again to finish it.");
+      if (timeLeft() < 20_000) {
+        summaryNotes.forEach(leaveSummaryPending);
+        retry.push("The summary rewrite did not start before time ran out. Press Fix to resume the queued summary.");
+      }
       else {
         progress("Rewriting the topic's summary and checking it against the records…");
         // Kept on the topic so this rewrite and every later one follow the instruction, as the topic agent does.
         for (const matterId of new Set(summaryNotes.map((n) => n.matter_id))) await saveEditorNotes(supabase, matterId, summaryNotes.filter((n) => n.matter_id === matterId).map((n) => n.note));
-        const report = await rewriteSummaries(supabase, summaryNotes.map((n) => n.matter_id), { notes: summaryNotes.map(({ matter_id, note }) => ({ matter_id, note })), signal: budget });
+        const report = await rewriteSummaries(supabase, summaryNotes.map((n) => n.matter_id), { notes: summaryNotes.map(({ matter_id, note }) => ({ matter_id, note })), signal: budget, requireSuccessfulCheck: true });
         const unfollowed = new Set(report.unfollowed.map((u) => u.note));
         for (const n of summaryNotes) {
           // A summary a person edited by hand was kept, so the instruction wasn't carried out.
           const held = (report.heldByHand.get(n.matter_id) || []).filter((f) => f !== "title");
           if (held.length) { left.push(heldByHandLine(entryLabel(`matter-${n.matter_id}`, flags), held)); continue; }
           const reason = result.data.actions.find((a) => a.action === "rewrite_summary" && a.key === n.key)?.reason ?? "";
-          if (unfollowed.has(n.note) || !report.written.includes(n.matter_id)) {
+          if (budget.aborted || report.unchecked.has(n.matter_id)) {
+            leaveSummaryPending(n);
+            if (!retry.includes("The summary check was interrupted. Press Fix to resume it without repeating research.")) {
+              retry.push("The summary check was interrupted. Press Fix to resume it without repeating research.");
+            }
+            continue;
+          }
+          if (!report.written.includes(n.matter_id)) { left.push("The topic summary could not be written."); continue; }
+          if ((report.problems.get(n.matter_id) || []).length) { left.push("The topic summary still has claims the records do not support."); continue; }
+          if (unfollowed.has(n.note)) {
             left.push(unfollowedLine({ note: n.note, missing: report.unfollowed.find((u) => u.note === n.note)?.missing }));
             continue;
           }
@@ -403,11 +484,13 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
           await log("agent:rewrite_summary", { matter_id: String(n.matter_id), note: n.note.slice(0, 400) });
         }
         if (report.edited.length) done.push("Edited the summary directly, since the first draft didn't follow the instruction or the records.");
-        if (budget.aborted) left.push("Ran out of time (about 90 seconds of model work) before the summary check finished. Press Fix again to finish it.");
+
       }
     }
     const newlyFixed = flags.map((f, i) => (agreed.includes(f) && ((f.key && fixedKeys.has(f.key)) || (!f.key && pageFixed)) ? i : -1)).filter((i) => i >= 0);
-    let updated = flags.map((f, i) => newlyFixed.includes(i) ? { ...f, fixed: true } : f);
+    let updated = flags.map((f, i) => newlyFixed.includes(i)
+      ? { ...f, fixed: true, pendingPropertySummary: undefined }
+      : f.key && savedSummary.has(f.key) ? { ...f, pendingPropertySummary: savedSummary.get(f.key) } : f);
     let checkedNote = "";
     let recheckFailed = false;
     if (claims.length && timeLeft() > 10_000) {
@@ -431,9 +514,11 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
       done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : answered.length ? "" : result.data.actions.length ? "Changed nothing." : "Changed nothing: the agent didn't say what to do.",
       answered.length ? `Left as is:\n${answered.map((d) => `• ${d}`).join("\n")}` : "",
       left.length ? `Needs a person:\n${left.map((d) => `• ${d}`).join("\n")}` : "",
+      retry.length ? `Ready to retry:\n${retry.map((d) => `• ${d}`).join("\n")}` : "",
       lookedInto, checkedNote,
     ].filter(Boolean).join("\n\n");
-    await finish(!recheckFailed && !leadUnmet && (done.length || (answered.length && !left.length)) ? "fixed" : "needs_work", note, updated);
+    const unresolved = updated.some((f) => f.verdict === "agree" && !f.fixed);
+    await finish(!recheckFailed && !leadUnmet && !left.length && !retry.length && !unresolved && (done.length || answered.length) ? "fixed" : "needs_work", note, updated);
   } catch (error) {
     console.error("[property-fix]", error instanceof Error ? error.message : error);
     await finish("needs_work", budget.aborted
