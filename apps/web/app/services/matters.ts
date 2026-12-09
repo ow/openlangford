@@ -334,7 +334,7 @@ export async function getMatterStory(supabase: SupabaseClient, matterId: number,
   }
   const relatedIds = [...relatedLinks.keys()];
   const mentionIds = [...new Set((links || []).filter(l => l.kind === "mention" && own.has(l.matter_id)).map(l => l.agenda_item_id))];
-  const selection = "id, matter_id, meeting_id, title, plain_english_summary, meta, meetings!inner(slug, id, meeting_date, title, municipality_id, organizations(name))";
+  const selection = "id, matter_id, meeting_id, title, plain_english_summary, meta, meetings!inner(slug, id, meeting_date, title, municipality_id, status, has_minutes, organizations(name))";
   const [relatedResult, mentionsResult] = await Promise.all([
     relatedIds.length ? rows(() => supabase.from("matters")
       .select("id, slug, title, identifier, status, first_seen, last_seen, meta, plain_english_summary")
