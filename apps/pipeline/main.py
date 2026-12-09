@@ -163,7 +163,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--days-back", type=int, default=None,
-        help="With --upcoming-agendas: also list meetings this many days back (default 14; reported, not ingested).",
+        help="With --upcoming-agendas: also list meetings this many days back (default 14; recent past intake is independently capped).",
     )
     parser.add_argument(
         "--days-ahead", type=int, default=None,
@@ -357,6 +357,13 @@ if __name__ == "__main__":
             print(f"\n--- Upcoming agendas{' (dry run)' if args.dry_run else ''} ---")
             app.run_upcoming_agendas(days_back=args.days_back, days_ahead=args.days_ahead,
                                      dry_run=args.dry_run, skip_embed=args.skip_embed)
+            if not args.dry_run and municipality.slug == "langford":
+                # Consume only this bounded lane, while still under the main pipeline lock.
+                from worker import get_supabase, recover_stale_jobs, work_once
+                from pipeline.past_meetings import JOB_TYPE
+
+                recover_stale_jobs(get_supabase(), [JOB_TYPE])
+                work_once(f"agenda-watch:{os.getpid()}", heartbeat_interval=30, job_types=[JOB_TYPE])
         elif args.check_updates:
             print("\n--- Update Check (Dry Run) ---")
             app.run_update_check()

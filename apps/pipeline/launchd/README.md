@@ -17,14 +17,20 @@ Logs go to `data/langford/logs/`.
 Puts a meeting's agenda in the database as soon as the City posts it, so the meeting page (and alerts) can show
 what's coming. Each run reads the eSCRIBE calendar (14 days back, 60 ahead) and, for each meeting from today on
 with a posted agenda, downloads only the agenda and ingests it the normal way (agenda items, topics, map
-locations, embeddings). It never downloads audio or video, and never sends or queues email.
+locations, embeddings). The watcher never downloads audio or video and does not send or queue email directly.
+The site's existing digest rules and delivery receipts still apply to published meetings.
 
 - **Cheap when nothing changed.** A meeting whose stored agenda link and items are current is skipped before any
   download or model call. A new agenda link (eSCRIBE posts a revised agenda under a new document ID) re-ingests
   that meeting and updates the same agenda items.
 - **No duplicate meetings.** The calendar sync's "Planned" meeting gets the agenda; the watch never adds a second
   meeting for the same eSCRIBE meeting.
-- **Late minutes.** For recent Langford Council meetings, the watch checks for missing minutes and
+- **Past meeting handoff.** For already linked Langford meetings in the last 14 days, verify posted official minutes
+  before queuing a targeted intake. A calendar listing, an empty HTML viewer, and a PDF verification page do not
+  count. Probe at most four documents and run at most one job per tick on the existing schedule, using a dedicated
+  job type so older archive jobs cannot be drained by accident. Failures use normal queue diagnostics, with up to
+  three tries and at least six hours between attempts. Transcript ingestion remains separate.
+- **Late roll calls.** For recent Langford Council meetings, the watch checks for missing minutes and
   attendance. It saves the City’s official HTML minutes when the exact source and date are confirmed.
   It preserves existing minutes files and does not regenerate summaries, motions, or transcripts.
 - **Lock.** It runs through `main.py`, which holds `logs/pipeline.lock`: while a manual run is going the watch exits
@@ -33,4 +39,4 @@ locations, embeddings). It never downloads audio or video, and never sends or qu
 - **Check by hand:** `uv run python main.py --upcoming-agendas --dry-run` prints what it would do, writing nothing.
 - **Remove:** `launchctl bootout gui/$(id -u)/com.viewroyal.langford-agenda-watch`.
 
-The code is `pipeline/upcoming_agendas.py` and `Archiver.run_upcoming_agendas`; see also `docs/calendar-sync.md`.
+The code is `pipeline/upcoming_agendas.py`, `pipeline/past_meetings.py` and `Archiver.run_upcoming_agendas`; see also `docs/calendar-sync.md`.

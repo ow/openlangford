@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The agenda watch: puts newly posted council agendas in the database before the meeting (agenda items, topics,
-# embeddings; no audio or video). For Langford it also fills missing council attendance from later minutes.
+# embeddings). It checks recent meetings for official minutes and processes at most one verified handoff.
 # Unchanged agendas are skipped, and complete recent rosters avoid minutes requests. Installed by launchd/install_agenda_watch.sh.
 # main.py holds the pipeline lock (logs/pipeline.lock): if a manual run is going, this run exits at once, and a
 # manual run started during this one exits the same way.

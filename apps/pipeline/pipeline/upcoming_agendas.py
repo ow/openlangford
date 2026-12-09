@@ -22,8 +22,8 @@ source_meetings row (upsert on municipality/source type/source ID) lets the inge
 update that meeting instead of inserting a second one; a meeting known only from the annual schedule is linked by
 the `reconcile_calendar_source` RPC (same date, type and body).
 
-Past meetings in the lookback window are reported but not ingested here: once the date has passed the ingester
-treats the meeting as held and expects official minutes, which the full run (or the archive worker) brings.
+Past meetings are not eligible for agenda-only ingest. Langford's bounded reconciliation lane
+validates official minutes and reuses the same canonical linked meeting.
 """
 
 from __future__ import annotations
@@ -192,7 +192,7 @@ def decide(meeting: ScrapedMeeting, *, today: date, held: Held, plan_entry: dict
                         archive_root=plan_entry.get("archive_root"))
 
     if meeting.date < today:
-        return made("past", "meeting date has passed; the full run ingests it with its minutes and video")
+        return made("past", "meeting date has passed; agenda-only ingest will not run")
     if row.get("status") == "Cancelled":
         return made("cancelled", f"meeting {row['id']} is cancelled")
     if not url:
