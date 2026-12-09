@@ -8,6 +8,7 @@ import { meetingPath } from "../lib/paths";
 import { getMatterReportMentions } from "./matters";
 import { sourcesFor, sourcesForMatters } from "./sources.server";
 import { addressPatterns, spokenAtItem } from "./property-search.server";
+import { isHiddenPropertyStep } from "./property-timeline-edits.server";
 
 /**
  * The chronology of one lot (components/property/property-timeline.tsx): the steps of every topic at the address,
@@ -97,7 +98,7 @@ export async function propertyTimeline(supabase: SupabaseClient, property: { id:
     sourcesForMatters(supabase, matterIds),
     matterIds.length ? getMatterReportMentions(supabase, matterIds) : Promise.resolve([]),
   ]);
-  const stepRows = ((steps as any).data || []) as any[];
+  const stepRows = (((steps as any).data || []) as any[]).filter((row) => !isHiddenPropertyStep(property.meta, row.id));
   const lines = await addressLines(supabase, property, [...stepRows, ...items].map((i: any) => ({
     id: i.id, meeting_id: i.meeting_id ?? null, discussion_start_time: i.discussion_start_time ?? null, discussion_end_time: i.discussion_end_time ?? null,
   })));

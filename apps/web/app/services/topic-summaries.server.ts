@@ -405,6 +405,8 @@ export async function keepTextEditsReport(supabase: SupabaseClient, matterId: nu
 export type SummaryReport = {
   /** Topics whose rewritten text was saved. */
   written: number[];
+  /** A draft whose verification failed to complete, distinct from a negative verdict. */
+  unchecked: Set<number>;
   /** Topics whose text was edited directly after the check found problems. */
   edited: number[];
   /** Instructions the final text still doesn't follow. */
@@ -431,9 +433,9 @@ export function editInstructions(unfollowed: string[], problems: Problem[]): str
  * `dryRun` nothing is saved or edited and each update goes to `onUpdate`.
  */
 export async function rewriteSummaries(supabase: SupabaseClient, matterIds: Iterable<number>,
-  opts: { notes?: { matter_id: number; note: string }[]; signal?: AbortSignal; dryRun?: boolean; onUpdate?: (matterId: number, update: Update) => void } = {}): Promise<SummaryReport> {
+  opts: { notes?: { matter_id: number; note: string }[]; signal?: AbortSignal; dryRun?: boolean; requireSuccessfulCheck?: boolean; onUpdate?: (matterId: number, update: Update) => void } = {}): Promise<SummaryReport> {
   const ids = [...new Set([...matterIds].map(Number))].sort((a, b) => a - b);
-  const report: SummaryReport = { written: [], edited: [], unfollowed: [], problems: new Map(), heldByHand: new Map() };
+  const report: SummaryReport = { written: [], unchecked: new Set(), edited: [], unfollowed: [], problems: new Map(), heldByHand: new Map() };
   if (!ids.length) return report;
   const loaded = await loadTopicContext(supabase, ids);
   // A topic too large for one request is left as it was, never cut to fit.
@@ -460,6 +462,10 @@ export async function rewriteSummaries(supabase: SupabaseClient, matterIds: Iter
       const updates = await generate(batch, opts.signal);
       const notes = new Map(batch.filter((m) => notesByMatter.has(m.id)).map((m) => [m.id, notesByMatter.get(m.id)!]));
       const first = await checkAll(batch, updates, notes, opts.signal);
+      if (opts.requireSuccessfulCheck && (first.failed || opts.signal?.aborted)) {
+        for (const mid of updates.keys()) report.unchecked.add(mid);
+        return;
+      }
       const at = new Date().toISOString();
       const stamp = (u: Update, problems: Problem[], firstCount: number, edited: boolean) => {
         u.meta.summary_check = { at, problems: problems.length, first_problems: firstCount, rewritten: false, ...(edited ? { edited: true } : {}),
@@ -492,6 +498,7 @@ export async function rewriteSummaries(supabase: SupabaseClient, matterIds: Iter
       const final = edits.size ? await checkAll(batch, edits, new Map([...notes].filter(([m]) => edits.has(m))), opts.signal) : null;
       for (const mid of updates.keys()) {
         const settled = final && edits.has(mid);
+        if ((settled ? final.failed : first.failed) || opts.signal?.aborted) report.unchecked.add(mid);
         const problems = settled ? final.problems.get(mid) || [] : first.problems.get(mid) || [];
         report.problems.set(mid, problems);
         report.unfollowed.push(...(settled ? final.unfollowed.filter((u) => u.matter_id === mid) : first.unfollowed.filter((u) => u.matter_id === mid)));
