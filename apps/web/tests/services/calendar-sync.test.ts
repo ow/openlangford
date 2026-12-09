@@ -25,13 +25,15 @@ it("imports the six reviewed future dates without manufacturing the inauguration
     ["2026-11-25","Advisory Committee","14:00"], ["2026-12-07","Regular Council","19:00"],
   ]);
   expect(result.events.every(e => e.source_url === schedule.sourceUrl)).toBe(true);
+  expect(result.events.filter(e => e.type === "Regular Council").map(e => e.title))
+    .toEqual(["Regular Council Meeting", "Regular Council Meeting"]);
 });
 it("uses published GUID identity, rejects past/unknown rows and preserves explicit cancellation", async () => {
   rows = [event, event, {...event, ID:"22222222-2222-4222-a222-222222222222", StartDate:"2026/10/05 19:00:00"},
     {...event, ID:"33333333-3333-4333-a333-333333333333",MeetingType:"Unknown"}];
   rows[0] = {...event, MeetingName:"Council Meeting - Cancelled"};
   const result = await discoverCalendarEvents();
-  expect(result.events.filter(e => e.meeting_date === "2026-11-23")).toEqual([expect.objectContaining({ source_id:event.ID,source_type:"escribe",cancelled:true })]);
+  expect(result.events.filter(e => e.meeting_date === "2026-11-23")).toEqual([expect.objectContaining({ source_id:event.ID,source_type:"escribe",title:"Regular Council Meeting",cancelled:true })]);
   expect(result.events.some(e => e.meeting_date < "2026-10-20")).toBe(false);
   expect(result.warnings).toContain("Unsupported calendar event held for review");
 });

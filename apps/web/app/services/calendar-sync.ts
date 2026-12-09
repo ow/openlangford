@@ -6,7 +6,7 @@ export const CALENDAR_CRON = "17 */12 * * *";
 export const CALENDAR_URL = "https://pub-langford.escribemeetings.com/MeetingsCalendarView.aspx/GetCalendarMeetings";
 const PORTAL = "https://pub-langford.escribemeetings.com/meetingscalendarview.aspx";
 const TYPES: Record<string, [string, string, string]> = {
-  "Council Meeting": ["Regular Council", "Council", "Regular Council"],
+  "Council Meeting": ["Regular Council", "Council", "Regular Council Meeting"],
   "Special Council Meeting": ["Special Council", "Council", "Special Council"],
   "Inaugural Council Meeting": ["Inauguration", "Council", "Inauguration"],
   "Special Inaugural Council Meeting": ["Inauguration", "Council", "Inauguration"],
