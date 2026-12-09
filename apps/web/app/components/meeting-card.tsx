@@ -132,7 +132,7 @@ export function MeetingCard({ meeting, stats }: MeetingCardProps) {
           {isCancelled && <Badge variant="danger">Cancelled</Badge>}
         </div>
 
-        <CalendarProvenance meeting={meeting} compact />
+        <CalendarProvenance meeting={meeting} />
 
         {/* The meeting's highlights, as on the home page's latest-meeting card (up to three). */}
         {meeting.summary && (

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { meta as meetingsMeta } from "../../app/routes/meetings";
 import { meta as meetingMeta } from "../../app/routes/meeting-detail";
 import { meta as documentsMeta } from "../../app/routes/meeting-documents";
 import { meta as explorerMeta } from "../../app/routes/meeting-explorer";
@@ -64,4 +65,34 @@ it.each([undefined, "budget", "What is the budget?"])("noindexes search variant 
 });
 it("noindexes login", () => {
   expect(value(loginMeta({} as any) as any[], "robots")).toBe("noindex, follow");
+});
+
+
+it("offers distinct useful snippets for the current council calendar and historical archive", () => {
+  const render = (search: string, selectedYear: number) => meetingsMeta({
+    location: { search }, data: { selectedYear, currentYear: 2026 }, matches: [],
+  } as any) as any[];
+  const current = render("", 2026);
+  expect(value(current, "description")).toMatch(/^Find upcoming Langford council and committee meetings/);
+  expect(value(current, "description")).toContain("past agendas, minutes, recordings");
+  const previous = render("?year=2025", 2025);
+  expect(value(previous, "description")).toContain("meetings from 2025");
+  expect(value(previous, "description")).not.toContain("upcoming");
+  expect(value(previous, "og:url")).toBe("https://openlangford.ca/meetings?year=2025");
+  expect(value(previous, "og:description")).toBe(value(previous, "description"));
+});
+
+it("prefers a verified recording recap to the agenda description and labels it provisional", () => {
+  const m = { title: "Regular Council", meeting_date: "2026-12-08", slug: "2026-12-08-regular-council", id: 991,
+    summary: "- Council will consider a contract.", meta: {
+      recording_recap: { recordingUrl: "https://video.isilive.ca/langford/council.mp4", entries: [
+        { itemId: 1, seconds: 12099, title: "Council closed the procurement", text: "No contract was awarded." },
+      ] },
+    } };
+  const render = (meeting: any) => value(meetingMeta({ data: { meeting } } as any) as any[], "description");
+  expect(render(m)).toMatch(/Council closed the procurement\. .*awaiting official minutes/);
+  expect(render({ ...m, has_minutes: true })).not.toContain("awaiting official minutes");
+  const empty = render({ ...m, summary: null, meta: null, has_agenda: true, has_minutes: false });
+  expect(empty).toContain("Available records: agenda.");
+  expect(empty).not.toMatch(/minutes|video|transcript/);
 });

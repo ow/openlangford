@@ -105,7 +105,7 @@ export function MeetingYearHeatmap({ year, meetings, statsMap }: { year: number;
           })}
         </svg>
       </div>
-      <div className="sr-only">
+      <div className="sr-only" data-nosnippet="">
         <p>Meetings per month in {year}. Every meeting is listed below.</p>
         <ul>
           {totals.map((m) => (

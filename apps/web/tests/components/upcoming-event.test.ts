@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { CalendarProvenance } from "../../app/components/calendar-provenance";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IncomingCouncilSection } from "../../app/components/home/incoming-council-section";
+import { MeetingYearHeatmap } from "../../app/components/meeting-year-heatmap";
 import { MeetingCard } from "../../app/components/meeting-card";
 import { HomeHero } from "../../app/components/home/home-hero";
 
@@ -137,7 +138,7 @@ it.each([
   ["19:00", false, "Agenda not yet published"],
   ["19:00", true, "19:00 (Langford time)"],
 ])("only names missing details for time %s and agenda %s", (start_time, has_agenda, label) => {
-  const html = renderToStaticMarkup(h(CalendarProvenance, {compact:true, meeting: {
+  const html = renderToStaticMarkup(h(CalendarProvenance, {meeting: {
     ...calendarEvent, has_agenda, meta: { calendar: {...calendarEvent.meta.calendar, start_time} },
   }}));
   expect(html).toContain(label);
@@ -150,7 +151,7 @@ it.each([
 it.each([
   ["Planned", "Scheduled date passed; occurrence unconfirmed"],
   ["Cancelled", "Cancelled"],
-])("keeps past calendar-only %s events truthful and visibly stale", (status, label) => {
+])("keeps past calendar-only %s events truthful without internal sync diagnostics", (status, label) => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-04T16:00:00Z"));
   try {
     const html = renderToStaticMarkup(h(CalendarProvenance, {meeting: {
@@ -158,8 +159,18 @@ it.each([
       meta:{calendar:{source_url:"https://langford.ca/meetings/",verified_at:"2026-10-20T16:00:00Z",start_time:null}},
     }}));
     expect(html).toContain(label);
-    expect(html).toContain("Schedule checked October 20, 2026");
-    expect(html).toContain("Schedule check overdue");
+    expect(html).not.toContain("Schedule checked");
+    expect(html).not.toContain("Schedule check overdue");
+    expect(html).not.toContain("Agenda not yet published");
     expect(html).not.toMatch(/Completed|Processing/);
   } finally { vi.useRealTimers(); }
+});
+
+
+it("keeps monthly chart stats accessible but excludes them from Google snippets", () => {
+  const html = renderToStaticMarkup(h(MemoryRouter, null, h(MeetingYearHeatmap, {
+    year: 2026, meetings: [calendarEvent as any], statsMap: {},
+  })));
+  expect(html).toMatch(/<div class="sr-only" data-nosnippet="">[\s\S]*Meetings per month in/);
+  expect(html).toContain("agenda item");
 });

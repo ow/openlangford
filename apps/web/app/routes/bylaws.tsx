@@ -26,7 +26,7 @@ export const meta: Route.MetaFunction = () => {
   return [
     ...pageMeta(
       "Langford Bylaws & Policies",
-      `${DEFAULT_MUNICIPALITY.short_name} bylaws and council policies, from zoning and development to fees, parks, purchasing and traffic: plain-language summaries, full text, amendments and the council matters behind each.`,
+      "Find Langford bylaws and council policies on zoning, fees, traffic and more. Read plain-language summaries, original text and amendment histories.",
       "/bylaws",
       "website",
       { image: ogImageUrl("Bylaws and policies", { subtitle: "Langford's rules in plain language, with full text and amendments", type: "council" }) },

@@ -14,6 +14,8 @@ import { ogImageUrl } from "../lib/og";
 import { pageMeta } from "../lib/page-meta";
 import { breadcrumbList, jsonLd } from "../lib/structured-data";
 
+const DIRECTORY_DESCRIPTION = "Find upcoming Langford council and committee meetings, or browse past agendas, minutes, recordings and plain-language summaries of decisions.";
+
 export const meta: Route.MetaFunction = ({ data, matches, location }) => {
   const municipality = getMunicipalityFromMatches(matches);
   const shortName = municipality?.short_name || DEFAULT_MUNICIPALITY.short_name;
@@ -21,8 +23,8 @@ export const meta: Route.MetaFunction = ({ data, matches, location }) => {
   const yearView = new URLSearchParams(location.search).has("year") && data?.selectedYear !== data?.currentYear ? data?.selectedYear : null;
   const title = yearView ? `Langford Council Meetings in ${yearView}` : "Langford Council Meetings";
   const description = yearView
-    ? `Every ${shortName} council and committee meeting in ${yearView}: agendas, minutes, video, decisions and recorded votes.`
-    : `Every ${shortName} council and committee meeting: agendas, minutes, video, plain-language summaries, decisions and recorded votes, searchable by year.`;
+    ? `Browse ${shortName} council and committee meetings from ${yearView}. Find agendas, published minutes, recordings and summaries of council decisions.`
+    : DIRECTORY_DESCRIPTION;
   return [
     ...pageMeta(title, description, meetingsYearPath(yearView), "website", {
       image: ogImageUrl(yearView ? `Council meetings in ${yearView}` : "Council meetings", { subtitle: "Agendas, video, plain-language summaries and recorded votes", type: "meeting" }),
@@ -360,9 +362,9 @@ export default function Meetings({ loaderData }: Route.ComponentProps) {
     >
       <div className="container mx-auto max-w-5xl px-4 pt-6 pb-12 md:pt-10">
         <PageHeader
-          title="Meetings"
+          title="Langford council meetings"
           icon={CalendarIcon}
-          description="Agendas, minutes, video and decisions from every council and committee meeting."
+          description={DIRECTORY_DESCRIPTION}
           actions={
             <div className="flex items-center gap-1 rounded-lg bg-zinc-200/60 p-1">
               {viewButton("list", LayoutList, "List")}

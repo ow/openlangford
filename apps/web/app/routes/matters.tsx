@@ -2,7 +2,6 @@ import { getMunicipality } from "../services/municipality";
 import { cachedCompute, HOURLY_SHARED } from "../services/computed-cache.server";
 import { timed } from "../lib/server-timing.server";
 import { matterPath } from "../lib/paths";
-import { DEFAULT_MUNICIPALITY } from "../lib/site-config";
 import type { Route } from "./+types/matters";
 import { getMatters, getMatterIndex, type MatterIndexRow } from "../services/matters";
 import { pageOf, orderLike, MATTERS_PAGE_SIZE } from "../lib/matter-index";
@@ -39,8 +38,7 @@ import { ogImageUrl, ogUrl } from "../lib/og";
 export const meta: Route.MetaFunction = ({ data }) => {
   const page = data?.page || 1;
   const pageCount = data?.pageCount || 1;
-  const total = data?.total || 0;
-  const description = `${total ? `${total.toLocaleString("en-CA")} ` : ""}${DEFAULT_MUNICIPALITY.short_name} council decisions and applications: rezonings, development permits, bylaws and recurring items, each followed through every meeting and vote.${page > 1 ? ` Page ${page} of ${pageCount}.` : ""}`;
+  const description = `Follow Langford rezonings, permits and other council decisions from first proposal to outcome, with meeting records and links to the source.${page > 1 ? ` Page ${page}.` : ""}`;
   return [
     ...pageMeta(`Langford Council Decisions and Applications${page > 1 ? ` — Page ${page}` : ""}`, description, mattersPagePath(page), "website", {
       image: ogImageUrl("Council decisions and applications", { subtitle: "Rezonings, development permits and bylaws, followed through every meeting and vote", type: "council" }),
