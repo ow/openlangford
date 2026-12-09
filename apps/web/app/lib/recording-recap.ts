@@ -27,6 +27,6 @@ export function recordingRecap(meta: unknown, meeting: { has_minutes?: boolean |
   return { recordingUrl, entries: entries.map(({ itemId, title, text, seconds }) => ({ itemId, title, text, seconds })) };
 }
 
-export function recordingTimestamp(recap: RecordingRecap, seconds: number): string {
+export function recordingTimestamp(recap: Pick<RecordingRecap, "recordingUrl">, seconds: number): string {
   return recap.recordingUrl + "#t=" + seconds;
 }

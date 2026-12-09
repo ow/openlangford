@@ -3,6 +3,7 @@ import { TermText } from "../components/term";
 import { hintPlan } from "../lib/glossary";
 import { SITE_NAME } from "../lib/site-name";
 import { labelSpeakerRoles } from "../services/speaker-roles.server";
+import { recordingContext } from "../lib/recording-context";
 import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
 import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, outcomeOf } from "../lib/timeline-story";
 import { getStaffRole } from "../lib/auth.server";
@@ -966,6 +967,7 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                     if (entry.kind === "agenda") {
                       const recap = recordingRecap(item.meta, item.meetings);
                       const recorded = recap?.entries.find((point) => point.itemId === item.id);
+                      const debate = recordingContext(item.meta, item.meetings.status);
                       const label = recorded ? "Awaiting official minutes" : agendaTimelineLabel(item.meetings, today, Boolean(item.motions?.length));
                       const href = `${meetingPath({ id: item.meeting_id, slug: item.meetings.slug })}#item-${item.id}`;
                       return (
@@ -983,7 +985,10 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                             {recorded && recap ? (
                               <>
                                 <p className="mt-1 text-sm leading-relaxed text-zinc-700">{recorded.text}</p>
-                                <a href={recordingTimestamp(recap, recorded.seconds)} className="mt-2 inline-block text-xs font-medium text-brand-700 underline underline-offset-2">Watch the decision</a>
+                                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-brand-700">
+                                  <a href={recordingTimestamp(recap, recorded.seconds)} className="underline underline-offset-2">Watch the decision</a>
+                                  {debate?.itemId === item.id && <Link to={`${meetingPath({ id: item.meeting_id, slug: item.meetings.slug })}#recording-context-${item.id}`} className="underline underline-offset-2">Read the debate</Link>}
+                                </div>
                               </>
                             ) : label !== "Cancelled" && item.plain_english_summary ? (
                               <p className="mt-1 text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
