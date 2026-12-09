@@ -293,7 +293,7 @@ def _archive_video_data(target_folder: str, municipality) -> dict | None:
     }
 
 
-def _ensure_source_documents(supabase, archiver: Archiver, source: dict, target_folder: str):
+def _ensure_source_documents(supabase, archiver: Archiver, source: dict, target_folder: str, *, require_minutes=False):
     from pipeline.scrapers.base import ScrapedDocument, ScrapedMeeting
 
     raw = source.get("raw") or {}
@@ -313,7 +313,8 @@ def _ensure_source_documents(supabase, archiver: Archiver, source: dict, target_
         meeting_type=source.get("meeting_type"),
         organization_name=archiver.municipality.name,
         agenda_url=source.get("source_url"),
-        video_url=source.get("video_url"),
+        minutes_url=next((doc.url for doc in docs if doc.category == "Minutes"), None),
+        video_url=None if require_minutes else source.get("video_url"),
         source_id=source.get("source_id"),
         documents=docs,
         meta=raw,
@@ -335,7 +336,13 @@ def _ensure_source_documents(supabase, archiver: Archiver, source: dict, target_
             f"missing {', '.join(sorted(missing_categories))}; "
             "retry document sync before ingestion"
         )
-    if downloaded:
+    if require_minutes:
+        from pipeline.past_meetings import minutes_only, verified_minutes
+
+        probe = minutes_only(meeting, archiver.scraper)
+        if not verified_minutes(downloaded or [], probe, archiver.scraper):
+            raise RuntimeError("Past meeting intake requires readable official minutes")
+    if downloaded and not require_minutes:
         supabase.table("source_meetings").update({"status": "documents_downloaded"}).eq(
             "id", source["id"]
         ).execute()
@@ -400,11 +407,14 @@ def _ensure_archive_audio(archiver: Archiver, target_folder: str):
 def run_job(supabase, job: dict):
     job_id = job["id"]
     job_type = job["job_type"]
+    from pipeline.past_meetings import JOB_TYPE as PAST_MEETING_JOB
+
+    past_meeting = job_type == PAST_MEETING_JOB
     args = job.get("args") or {}
     limit = args.get("limit")
 
     municipality = load_municipality_by_id(job["municipality_id"])
-    skip_diarization = bool(args.get("skip_diarization", False))
+    skip_diarization = past_meeting or bool(args.get("skip_diarization", False))
     needs_diarizer = job_type in {"ingest_meeting", "diarize_meeting", "transcribe_meeting"} and not (
         job_type == "ingest_meeting" and (skip_diarization or args.get("identity_only"))
     )
@@ -458,7 +468,7 @@ def run_job(supabase, job: dict):
             "status": status,
         }
 
-    if job_type == "ingest_meeting":
+    if job_type == "ingest_meeting" or past_meeting:
         target_folder, _, source_meeting_id = _resolve_archive_path(supabase, args)
         if args.get("identity_only"):
             # Identity-only continuations consume private cached evidence work.
@@ -477,11 +487,35 @@ def run_job(supabase, job: dict):
             restore_email_enqueue_retry(supabase, job, canonical[0]['id'] if canonical else None)
         source = _get_source_meeting(supabase, source_meeting_id) if source_meeting_id else None
         downloaded_documents = []
+        if past_meeting:
+            if municipality.slug != "langford" or not source or source.get("source_type") != "escribe":
+                raise ValueError("Past intake requires a linked Langford eSCRIBE source")
+            from pipeline.past_meetings import LOOKBACK_DAYS
+            from pipeline.upcoming_agendas import civic_today
+            from datetime import date, timedelta
+
+            today = civic_today()
+            day = date.fromisoformat(source["meeting_date"])
+            if not today - timedelta(days=LOOKBACK_DAYS) <= day < today:
+                return {"skipped": "outside the recent past intake window"}
+            meeting = (supabase.table("meetings").select("id,status,has_minutes,meeting_date,type,archive_path")
+                       .eq("municipality_id", municipality.id).eq("id", source["ingested_meeting_id"])
+                       .single().execute().data)
+            if (meeting["meeting_date"] != source["meeting_date"] or meeting["type"] != source["meeting_type"]
+                    or (meeting.get("archive_path") and _absolute_archive_path(meeting["archive_path"]) != target_folder)):
+                raise RuntimeError("Past meeting source no longer matches the linked canonical target")
+            if meeting["status"] in {"Cancelled", "Canceled", "Postponed"} or source["status"] in {"cancelled", "postponed"}:
+                return {"skipped": "cancelled or postponed"}
+            if not args.get("retry") and meeting["status"] != "Planned" and meeting["has_minutes"]:
+                return {"skipped": "minutes already ingested"}
         if source:
             print("  [Stage] Syncing source documents.")
-            downloaded_documents = _ensure_source_documents(supabase, archiver, source, target_folder) or []
-            print("  [Stage] Syncing source audio/transcript inputs.")
-            _ensure_source_audio(archiver, source, target_folder)
+            downloaded_documents = _ensure_source_documents(
+                supabase, archiver, source, target_folder, require_minutes=past_meeting
+            ) or []
+            if not past_meeting:
+                print("  [Stage] Syncing source audio/transcript inputs.")
+                _ensure_source_audio(archiver, source, target_folder)
 
         diarized = set()
         if skip_diarization:
@@ -497,8 +531,9 @@ def run_job(supabase, job: dict):
         print("  [Stage] Ingesting meeting and running AI refinement if needed.")
         ingestion_result = archiver._ingest_meetings(
             target_folder=target_folder,
-            force_update=bool(args.get("force", False)),
+            force_update=past_meeting or bool(args.get("force", False)),
             diarized_folders=diarized,
+            suppress_alerts=past_meeting,
             replace_transcript=bool(args.get("replace_transcript", False)),
         )
         from pipeline.paths import BASE_DIR
@@ -506,7 +541,7 @@ def run_job(supabase, job: dict):
         rel_archive_path = os.path.relpath(target_folder, BASE_DIR)
         meeting_result = (
             supabase.table("meetings")
-            .select("id, video_url, summary, has_agenda, has_minutes")
+            .select("id, status, video_url, summary, has_agenda, has_minutes")
             .eq("municipality_id", municipality.id)
             .eq("archive_path", rel_archive_path)
             .execute()
@@ -522,6 +557,10 @@ def run_job(supabase, job: dict):
             if os.path.basename(os.path.dirname(path)) in {"Agenda", "Minutes"}
         }
         row = meeting_result.data[0] if meeting_result.data else {}
+        if past_meeting and (row.get("id") != source["ingested_meeting_id"]
+                             or row.get("status") not in {"Occurred", "Completed"}
+                             or not row.get("has_minutes")):
+            raise RuntimeError("Past meeting did not ingest official minutes into the linked meeting")
         if not row.get("summary") or any(
             not row.get("has_agenda" if category == "Agenda" else "has_minutes")
             for category in expected_categories
@@ -529,7 +568,7 @@ def run_job(supabase, job: dict):
             raise RuntimeError("Meeting enrichment incomplete: missing summary or advertised official sources")
         if source_meeting_id:
             if ingested_meeting_id:
-                if source and source.get("video_url") and not meeting_result.data[0].get("video_url"):
+                if not past_meeting and source and source.get("video_url") and not meeting_result.data[0].get("video_url"):
                     supabase.table("meetings").update(
                         {"video_url": source["video_url"]}
                     ).eq("id", ingested_meeting_id).execute()
@@ -558,8 +597,14 @@ def run_job(supabase, job: dict):
 
         if not source_only_refresh:
             print("  [Stage] Generating embeddings for newly ingested content.")
-            archiver._embed_new_content()
-        if ingested_meeting_id and ingestion_result and not source_only_refresh:
+            if past_meeting:
+                from pipeline.upcoming_agendas import EMBED_TABLES
+                from pipeline.stages import embed_tables
+
+                embed_tables(tables=EMBED_TABLES)
+            else:
+                archiver._embed_new_content()
+        if ingested_meeting_id and ingestion_result and not source_only_refresh and not past_meeting:
             print("  [Stage] Refreshing councillor profiles (drafts for review).")
             archiver.refresh_profiles_after_meetings([int(ingested_meeting_id)])
         print("  [Stage] Full ingest complete.")

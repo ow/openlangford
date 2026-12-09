@@ -548,7 +548,7 @@ class Archiver:
     def run_upcoming_agendas(self, days_back=None, days_ahead=None, dry_run=False, skip_embed=False):
         """Agenda watch: ingest posted agendas of meetings from today on, before they happen.
 
-        No audio, diarization or video. Langford also checks for late council roll calls.
+        No audio or diarization in the watch. Langford also checks for verified late recordings and minutes.
         Unchanged agendas incur no download or model call. See pipeline/upcoming_agendas.py.
         Returns the decisions; with ``dry_run`` nothing is downloaded or written.
         """
@@ -627,6 +627,20 @@ class Archiver:
             from pipeline.scrapers.escribe import EscribeScraper
 
             if isinstance(self.scraper, EscribeScraper):
+                try:
+                    from pipeline.past_video import attach_recent
+
+                    attached = attach_recent(supabase, self, meetings, today)
+                    if attached:
+                        print(f"  [past] Attached official recording(s): {attached}")
+                except Exception as exc:
+                    print(f"  [!] Past recording check failed: {exc}")
+                try:
+                    from pipeline.past_meetings import enqueue_recent
+
+                    enqueue_recent(supabase, self, meetings, today)
+                except Exception as exc:
+                    print(f"  [!] Past meeting intake check failed: {exc}")
                 try:
                     reconcile_recent(supabase, self.scraper, self.municipality.id, today)
                 except Exception as exc:
@@ -855,7 +869,7 @@ class Archiver:
 
         return processed_folders
 
-    def _ingest_meetings(self, diarized_folders=None, target_folder=None, force_update=False, replace_transcript=False, identity_only=False):
+    def _ingest_meetings(self, diarized_folders=None, target_folder=None, force_update=False, replace_transcript=False, identity_only=False, suppress_alerts=False):
         from pipeline.ingestion.ingester import MeetingIngester
         from pipeline.ingestion.audit import find_meetings_needing_reingest
         from pipeline.email_outbox import EmailEnqueuePersistenceError
@@ -891,7 +905,7 @@ class Archiver:
                 if result is None and (force_update or replace_transcript or target_folder in diarized_folders):
                     raise RuntimeError("Targeted meeting refresh produced no completed ingestion result")
                 if result and not identity_only and (result["meeting"].get("has_minutes") or result["meeting"].get("has_transcript")):
-                    self._after_meeting_ingested(result["meeting_id"], source_only_refresh=result.get("source_only_refresh", False))
+                    self._after_meeting_ingested(result["meeting_id"], source_only_refresh=result.get("source_only_refresh", False), suppress_alerts=suppress_alerts)
                 return result
             except EmailEnqueuePersistenceError:
                 raise
@@ -1047,13 +1061,14 @@ class Archiver:
         except Exception as e:
             print(f"  [ops] Could not mark source meeting ingested: {e}")
 
-    def _after_meeting_ingested(self, meeting_id: int, *, source_only_refresh=False):
+    def _after_meeting_ingested(self, meeting_id: int, *, source_only_refresh=False, suppress_alerts=False):
         self._mark_source_ingested(meeting_id)
         # Documentary repairs do not announce new content or buy new profiles.
         if source_only_refresh:
             return
         self._ingested_meeting_ids.append(int(meeting_id))
-        self._trigger_alerts(meeting_id)
+        if not suppress_alerts:
+            self._trigger_alerts(meeting_id)
 
     def run_post_ingest_stages(
         self,

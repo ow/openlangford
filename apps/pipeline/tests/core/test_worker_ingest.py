@@ -82,3 +82,46 @@ def test_identity_only_continuation_does_not_run_content_or_paid_followons(tmp_p
     assert not archiver.refresh_profiles_after_meetings.called
     assert not archiver._embed_new_content.called
     assert not client.table.called
+
+
+def test_past_minutes_worker_never_refines_a_viewer_shell(tmp_path):
+    from datetime import date
+    from pipeline.past_meetings import JOB_TYPE
+
+    source_id = "358d6561-962f-4638-8bd8-2ad3871894bc"
+    city = "https://pub-langford.escribemeetings.com"
+    minutes = f"{city}/Meeting.aspx?Id={source_id}&Agenda=PostMinutes"
+    folder = tmp_path / "Minutes"
+    folder.mkdir()
+    shell = folder / "Minutes.html"
+    shell.write_text('<html><div id="AgendaHeaderTitle"></div><div id="AgendaItem1"></div></html>')
+    shell.with_suffix(".html.url").write_text(minutes)
+    source = {
+        "id": 7, "source_id": source_id, "source_type": "escribe", "status": "scheduled",
+        "meeting_date": "2026-12-01", "meeting_type": "Special Council", "ingested_meeting_id": 42,
+        "raw": {"escribe_meeting": {"Id": source_id, "MeetingLinks": [
+            {"Type": "PostMinutes", "Format": "HTML", "Url": minutes},
+        ]}},
+    }
+    municipality = SimpleNamespace(id=1, slug="langford", name="Langford")
+    client, archiver = MagicMock(), MagicMock()
+    archiver.municipality = municipality
+    archiver.scraper.base_url = city
+    archiver.download_source_documents.return_value = [str(shell)]
+    query = client.table.return_value
+    query.select.return_value = query.eq.return_value = query.single.return_value = query
+    query.execute.return_value.data = {
+        "id": 42, "status": "Planned", "has_minutes": False, "meeting_date": "2026-12-01",
+        "type": "Special Council", "archive_path": str(tmp_path),
+    }
+    job = {"id": 90, "job_type": JOB_TYPE, "municipality_id": 1, "args": {"source_meeting_id": 7}}
+    with patch.object(worker, "load_municipality_by_id", return_value=municipality), \
+         patch.object(worker, "Archiver", return_value=archiver), \
+         patch.object(worker, "record_job_event"), \
+         patch.object(worker, "_resolve_archive_path", return_value=(str(tmp_path), 42, 7)), \
+         patch.object(worker, "_get_source_meeting", return_value=source), \
+         patch("pipeline.upcoming_agendas.civic_today", return_value=date(2026, 12, 9)):
+        with pytest.raises(RuntimeError, match="requires readable official minutes"):
+            worker.run_job(client, job)
+    assert not archiver._ingest_meetings.called
+    assert not query.update.called
