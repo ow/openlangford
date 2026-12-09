@@ -26,13 +26,11 @@ import { pageMeta } from "../lib/page-meta";
 import { websiteGraph } from "../lib/structured-data";
 import { PRIVATE } from "../lib/cache-policy";
 
-export const meta: Route.MetaFunction = ({ data }) => {
-  const municipality = (data as any)?.municipality as Municipality | undefined;
-  const municipalityName = municipality?.name || DEFAULT_MUNICIPALITY.name;
+export const meta: Route.MetaFunction = () => {
   return [
     ...pageMeta(
       "Langford Council Meetings, Bylaws & Records",
-      `Search every ${municipalityName} council meeting, decision, vote, bylaw and development application, with plain-language summaries, video and the original records.`,
+      "See what Langford Council decided, what’s coming up, and why it matters. Search meetings, bylaws and development applications with links to City records.",
       "/",
       "website",
       { image: ogImageUrl("Langford council meetings, decisions and bylaws in plain language") },

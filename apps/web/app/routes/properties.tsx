@@ -10,13 +10,12 @@ import { MattersMap } from "../components/matters-map";
 import { Input } from "../components/ui/input";
 import { PageHeader, PAGE_CONTAINER } from "../components/ui/page-header";
 import { SectionHeading } from "../components/ui/section-heading";
-import { DEFAULT_MUNICIPALITY } from "../lib/site-config";
 import { ogImageUrl } from "../lib/og";
 import { pageMeta } from "../lib/page-meta";
 import { breadcrumbList, jsonLd } from "../lib/structured-data";
 import { cn, formatDate } from "../lib/utils";
 
-const DESCRIPTION = `Every ${DEFAULT_MUNICIPALITY.short_name} address and street that has come up in council meetings: rezonings, permits, variances and road work, on a map.`;
+const DESCRIPTION = "Look up a Langford address or street to see nearby rezonings, permits, variances and road projects, with a map and links to council records.";
 const TOP = 30;
 // The map's year control: "All", the most recent years, then everything before them.
 const RECENT_YEARS = 6;
