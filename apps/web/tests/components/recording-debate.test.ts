@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { RecordingDebate } from "../../app/components/meeting/RecordingDebate";
-import { contextTimestamp, type RecordingContext } from "../../app/lib/recording-context";
+import { contextTimestamp, recordingContext, type RecordingContext } from "../../app/lib/recording-context";
 
 const context: RecordingContext = {
   itemId: 13775,
@@ -40,6 +40,38 @@ it("renders the debate and its sources without requiring a disclosure, and keeps
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders evidence as ordinary links and preserves surrounding text", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const watch = vi.fn();
+  const text = "The City’s survey reported costs. <b>Private service</b> varies.";
+  const href = "https://example.org/survey#:~:text=Costs";
+  const parsed = recordingContext({ recording_context: { ...context, points: [{
+    ...context.points[0], text, inlineSources: [
+      { label: "City’s survey", href },
+      { label: "reported costs", href: "javascript:alert(1)" },
+    ],
+  }] } });
+  try {
+    await act(async () => root.render(createElement(RecordingDebate, { context: parsed!, watch })));
+    const paragraph = host.querySelector("ol p")!;
+    expect(paragraph.textContent).toBe(text);
+    expect(paragraph.querySelector("b")).toBeNull();
+    expect(paragraph.querySelectorAll("a")).toHaveLength(1);
+    const evidence = paragraph.querySelector("a")!;
+    expect(evidence.textContent).toBe("City’s survey");
+    expect(evidence.getAttribute("href")).toBe(href);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { evidence.dispatchEvent(click); });
+    expect(click.defaultPrevented).toBe(false);
+    expect(watch).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
 });
