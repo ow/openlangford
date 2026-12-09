@@ -3,6 +3,7 @@ import { TermText } from "../components/term";
 import { hintPlan } from "../lib/glossary";
 import { SITE_NAME } from "../lib/site-name";
 import { labelSpeakerRoles } from "../services/speaker-roles.server";
+import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
 import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, outcomeOf } from "../lib/timeline-story";
 import { getStaffRole } from "../lib/auth.server";
 import type { Route } from "./+types/matter-detail";
@@ -963,7 +964,9 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
 
                     const item = entry.item;
                     if (entry.kind === "agenda") {
-                      const label = agendaTimelineLabel(item.meetings, today, Boolean(item.motions?.length));
+                      const recap = recordingRecap(item.meta, item.meetings);
+                      const recorded = recap?.entries.find((point) => point.itemId === item.id);
+                      const label = recorded ? "Awaiting official minutes" : agendaTimelineLabel(item.meetings, today, Boolean(item.motions?.length));
                       const href = `${meetingPath({ id: item.meeting_id, slug: item.meetings.slug })}#item-${item.id}`;
                       return (
                         <RailItem key={entry.key} id={entry.key} dot={<Disc outcome={null} decided={false} />}>
@@ -974,12 +977,17 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                             </div>
                             <h4 className="font-semibold leading-snug text-zinc-900">
                               <Link to={href} className="text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current">
-                                {displayTitle(item.title)}
+                                {recorded?.title ?? displayTitle(item.title)}
                               </Link>
                             </h4>
-                            {label !== "Cancelled" && item.plain_english_summary && (
+                            {recorded && recap ? (
+                              <>
+                                <p className="mt-1 text-sm leading-relaxed text-zinc-700">{recorded.text}</p>
+                                <a href={recordingTimestamp(recap, recorded.seconds)} className="mt-2 inline-block text-xs font-medium text-brand-700 underline underline-offset-2">Watch the decision</a>
+                              </>
+                            ) : label !== "Cancelled" && item.plain_english_summary ? (
                               <p className="mt-1 text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
-                            )}
+                            ) : null}
                           </article>
                         </RailItem>
                       );
