@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { contextTimestamp, recordingContext } from "../recording-context";
+
+const recordingUrl = "https://video.isilive.ca/langford/meeting.mp4";
+const point = { title: "Why this mattered", text: "Staff explained the options.", seconds: 12180 };
+const payload = { itemId: 13775, title: "Why Council debated this", recordingUrl, points: [point] };
+
+describe("recording context", () => {
+  it("returns only safe editorial fields and keeps a direct source for seeking", () => {
+    const context = recordingContext({ recording_context: { ...payload, points: [{ ...point, private: true }] } }, "Occurred");
+    expect(context).toEqual(payload);
+    expect(contextTimestamp(context!, point.seconds)).toBe(recordingUrl + "#t=12180");
+  });
+
+  it("is independent of minutes but does not display on a cancelled meeting", () => {
+    const meta = { recording_context: payload };
+    expect(recordingContext(meta, "Occurred")).toEqual(payload);
+    expect(recordingContext(meta, "Cancelled")).toBeNull();
+  });
+
+  it("rejects mismatched hosts, malformed details and duplicate timestamps", () => {
+    const read = (recording_context: unknown) => recordingContext({ recording_context });
+    expect(read({ ...payload, recordingUrl: "https://example.test/langford/meeting.mp4" })).toBeNull();
+    expect(read({ ...payload, points: [{ ...point, seconds: 86400 }] })).toBeNull();
+    expect(read({ ...payload, points: [point, point] })).toBeNull();
+  });
+});

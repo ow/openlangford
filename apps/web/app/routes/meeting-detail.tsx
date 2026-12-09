@@ -38,6 +38,8 @@ import { meetingPath } from "../lib/paths";
 import { resolveSlugParam } from "../lib/slug-params.server";
 import { loaderFailure } from "../lib/loader-errors";
 import { meetingDescription } from "../lib/meeting-description";
+import { RecordingDebate } from "../components/meeting/RecordingDebate";
+import { recordingContext } from "../lib/recording-context";
 import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
 import { plannedAgendaPoints } from "../lib/planned-agenda";
 import { displaySummary, highlightPoints } from "../lib/meeting-summary";
@@ -228,7 +230,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     const sections = (documentSections || []).map(({ section_text, ...rest }: any) => rest);
     // meetings.meta also holds pipeline-private data (speaker voice centroids/samples, cached
     // direct media URLs); ship only the keys the page reads.
-    const meeting = data.meeting && { ...data.meeting, meta: { ...publicMeetingMeta(data.meeting.meta), recording_recap: recordingRecap(data.meeting.meta, data.meeting) } };
+    const meeting = data.meeting && { ...data.meeting, meta: { ...publicMeetingMeta(data.meeting.meta),
+      recording_recap: recordingRecap(data.meeting.meta, data.meeting),
+      recording_context: recordingContext(data.meeting.meta, data.meeting.status),
+    } };
     // Speaker roles come from the memberships the people map already carries: no extra query.
     applySpeakerRoles([data.agendaItems], membershipsFromPeople(data.people), meeting.meeting_date);
     // agenda_items.meta also carries pipeline stamps and drafts; ship the keys the page reads.
@@ -543,6 +548,7 @@ function MeetingDetailContent({ loaderData }: any) {
   const isPast = meeting.meeting_date < new Date().toLocaleDateString("en-CA");
   const isPlanned = meeting.status === "Planned";
   const recap = recordingRecap(meeting.meta, meeting);
+  const debate = recordingContext(meeting.meta, meeting.status);
   const highlights = highlightPoints(meeting);
   const agendaPreview = isPlanned && !highlights?.some((point) =>
     point.links.some((link) => agendaItemIds.has(link.agenda_item_id))
@@ -722,9 +728,14 @@ function MeetingDetailContent({ loaderData }: any) {
                       <h3 className="font-semibold text-zinc-900">{entry.title}</h3>
                       <p className="mt-1 text-sm leading-relaxed text-zinc-700">{entry.text}</p>
                       <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">
-                        <a href={recordingTimestamp(recap, entry.seconds)} className="text-brand-700 underline underline-offset-2">Watch this item</a>
+                        <a href={recordingTimestamp(recap, entry.seconds)} onClick={media.status === "ready" ? (event) => {
+                          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                          event.preventDefault();
+                          watchAt(entry.seconds);
+                        } : undefined} className="text-brand-700 underline underline-offset-2">Watch this item</a>
                         {agendaItemIds.has(entry.itemId) && <a href={`#item-${entry.itemId}`} className="text-brand-700 underline underline-offset-2">Agenda item</a>}
                       </div>
+                      {debate?.itemId === entry.itemId && <RecordingDebate context={debate} watch={media.status === "ready" ? watchAt : undefined} />}
                     </li>
                   ))}
                 </ul>
@@ -759,6 +770,10 @@ function MeetingDetailContent({ loaderData }: any) {
                 </div>
               )}
             </section>
+
+            {debate && !recap?.entries.some((entry) => entry.itemId === debate.itemId) && (
+              <RecordingDebate context={debate} watch={media.status === "ready" ? watchAt : undefined} />
+            )}
 
             {commitments && (
               <section id="commitments" className="scroll-mt-20">
