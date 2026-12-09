@@ -887,6 +887,11 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                     if (entry.kind === "source") return <EntryRow key={entry.key} entry={entry.row} />;
                     if (entry.kind === "mention") {
                       const item = entry.item;
+                      // A related proceeding's reviewed recap is background, not a decision by this matter.
+                      const recap = entry.relatedMatter && item.meetings && !override?.heading && !override?.line
+                        ? recordingRecap(item.meta, item.meetings)
+                        : null;
+                      const recorded = recap?.entries.find((point) => point.itemId === item.id);
                       return (
                         <FadedRow key={entry.key} id={entry.key}>
                           <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
@@ -903,28 +908,46 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                                 {!/^public participation$/i.test((item.title || "").trim()) && <> during <span className="italic">{displayTitle(item.title)}</span></>}
                               </span>
                             ) : <span>{mentionLabel(item.title)}</span>}
+                            {recorded && <Badge variant="muted">Awaiting official minutes</Badge>}
                           </div>
-                          {override?.heading ? (
-                            <p className="mb-1 text-sm font-medium text-zinc-700">{override.heading}</p>
-                          ) : (entry.relatedMatter || (item.linkQuote && item.linkSource !== "name_mention")) && <p className="mb-1 text-sm font-medium text-zinc-700">{displayTitle(item.title)}</p>}
-                          {override?.line ? (
-                            <p className="text-sm leading-relaxed text-zinc-600">{override.line}</p>
-                          ) : judgedSpeakers(item).length > 0 ? (
-                            // Public comment judged speaker by speaker: only those who spoke about this topic.
-                            <ParticipationList speakers={judgedSpeakers(item)} note={notes.speaker} className="mt-1" />
-                          ) : item.linkQuote && !quoteIsTitle(item.linkQuote, item.title) ? (
-                            // Found by name: the passage that names this matter, not the item's own summary.
-                            <PullQuote>“{cleanQuote(item.linkQuote)}”</PullQuote>
-                          ) : (() => {
-                            const about = speakersAbout(item.meta?.participation, aboutMatter, matterIds);
-                            return about.length > 0 ? (
-                              <ParticipationList speakers={about} note={notes.speaker} className="mt-1" />
-                            ) : (
-                              item.plain_english_summary && (
-                                <p className="text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
-                              )
-                            );
-                          })()}
+                          {recorded && recap ? (
+                            <>
+                              <h4 className="mb-1 text-sm font-semibold leading-snug text-zinc-900">
+                                <Link
+                                  to={`${meetingPath({ id: item.meeting_id, slug: item.meetings.slug })}#item-${item.id}`}
+                                  className="text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current"
+                                >
+                                  {recorded.title}
+                                </Link>
+                              </h4>
+                              <p className="text-sm leading-relaxed text-zinc-600">{recorded.text}</p>
+                              <a href={recordingTimestamp(recap, recorded.seconds)} className="mt-2 inline-block text-xs font-medium text-brand-700 underline underline-offset-2">
+                                Watch the decision
+                              </a>
+                            </>
+                          ) : <>
+                            {override?.heading ? (
+                              <p className="mb-1 text-sm font-medium text-zinc-700">{override.heading}</p>
+                            ) : (entry.relatedMatter || (item.linkQuote && item.linkSource !== "name_mention")) && <p className="mb-1 text-sm font-medium text-zinc-700">{displayTitle(item.title)}</p>}
+                            {override?.line ? (
+                              <p className="text-sm leading-relaxed text-zinc-600">{override.line}</p>
+                            ) : judgedSpeakers(item).length > 0 ? (
+                              // Public comment judged speaker by speaker: only those who spoke about this topic.
+                              <ParticipationList speakers={judgedSpeakers(item)} note={notes.speaker} className="mt-1" />
+                            ) : item.linkQuote && !quoteIsTitle(item.linkQuote, item.title) ? (
+                              // Found by name: the passage that names this matter, not the item's own summary.
+                              <PullQuote>“{cleanQuote(item.linkQuote)}”</PullQuote>
+                            ) : (() => {
+                              const about = speakersAbout(item.meta?.participation, aboutMatter, matterIds);
+                              return about.length > 0 ? (
+                                <ParticipationList speakers={about} note={notes.speaker} className="mt-1" />
+                              ) : (
+                                item.plain_english_summary && (
+                                  <p className="text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
+                                )
+                              );
+                            })()}
+                          </>}
                         </FadedRow>
                       );
                     }
