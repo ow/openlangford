@@ -38,6 +38,7 @@ import { meetingPath } from "../lib/paths";
 import { resolveSlugParam } from "../lib/slug-params.server";
 import { loaderFailure } from "../lib/loader-errors";
 import { meetingDescription } from "../lib/meeting-description";
+import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
 import { plannedAgendaPoints } from "../lib/planned-agenda";
 import { displaySummary, highlightPoints } from "../lib/meeting-summary";
 
@@ -227,7 +228,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     const sections = (documentSections || []).map(({ section_text, ...rest }: any) => rest);
     // meetings.meta also holds pipeline-private data (speaker voice centroids/samples, cached
     // direct media URLs); ship only the keys the page reads.
-    const meeting = data.meeting && { ...data.meeting, meta: publicMeetingMeta(data.meeting.meta) };
+    const meeting = data.meeting && { ...data.meeting, meta: { ...publicMeetingMeta(data.meeting.meta), recording_recap: recordingRecap(data.meeting.meta, data.meeting) } };
     // Speaker roles come from the memberships the people map already carries: no extra query.
     applySpeakerRoles([data.agendaItems], membershipsFromPeople(data.people), meeting.meeting_date);
     // agenda_items.meta also carries pipeline stamps and drafts; ship the keys the page reads.
@@ -541,6 +542,7 @@ function MeetingDetailContent({ loaderData }: any) {
   const meetingYear = meeting.meeting_date?.slice(0, 4);
   const isPast = meeting.meeting_date < new Date().toLocaleDateString("en-CA");
   const isPlanned = meeting.status === "Planned";
+  const recap = recordingRecap(meeting.meta, meeting);
   const highlights = highlightPoints(meeting);
   const agendaPreview = isPlanned && !highlights?.some((point) =>
     point.links.some((link) => agendaItemIds.has(link.agenda_item_id))
@@ -590,7 +592,12 @@ function MeetingDetailContent({ loaderData }: any) {
               )}
             </>
           }
-          note={<CalendarProvenance meeting={meeting} />}
+          note={
+            <>
+              {recap && <p className="mt-2 text-sm text-zinc-600"><strong className="text-amber-900">Awaiting official minutes.</strong>{" "}This recap is based on the City’s recording and transcript.</p>}
+              <CalendarProvenance meeting={meeting} />
+            </>
+          }
         />
 
         {closedSentence && (
@@ -706,8 +713,26 @@ function MeetingDetailContent({ loaderData }: any) {
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
           {/* Main column */}
           <div className="min-w-0 space-y-10 lg:col-span-8">
+            {recap && (
+              <section id="recording-recap" className="scroll-mt-20">
+                <SectionHeading title="What happened" />
+                <ul className="divide-y divide-zinc-100 rounded-2xl border border-zinc-200 bg-surface px-5 shadow-sm">
+                  {recap.entries.map((entry) => (
+                    <li key={entry.itemId} className="py-4">
+                      <h3 className="font-semibold text-zinc-900">{entry.title}</h3>
+                      <p className="mt-1 text-sm leading-relaxed text-zinc-700">{entry.text}</p>
+                      <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">
+                        <a href={recordingTimestamp(recap, entry.seconds)} className="text-brand-700 underline underline-offset-2">Watch this item</a>
+                        {agendaItemIds.has(entry.itemId) && <a href={`#item-${entry.itemId}`} className="text-brand-700 underline underline-offset-2">Agenda item</a>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             <section>
-              <SectionHeading title={isPlanned ? "On the agenda" : "Summary"} />
+              <SectionHeading title={isPlanned ? (recap ? "Original agenda preview" : "On the agenda") : "Summary"} />
               {agendaPreview.length > 0 || meeting.summary ? (
                 <div className="rounded-2xl border border-zinc-200 bg-surface p-5 text-[15px] shadow-sm sm:p-6">
                   <MeetingSummary
