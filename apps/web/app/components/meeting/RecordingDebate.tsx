@@ -4,7 +4,7 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
   return (
     <section id={`recording-context-${context.itemId}`} className="mt-5 scroll-mt-24 rounded-xl border border-zinc-200 bg-surface p-4 sm:p-5">
       <h3 className="font-semibold text-zinc-900">{context.title}</h3>
-      <p className="mt-1 text-xs leading-relaxed text-zinc-600">From the City’s recording. These are the arguments made in debate, not additional decisions or conditions.</p>
+      <p className="mt-1 text-xs leading-relaxed text-zinc-600">Follow the discussion in the City’s recording.</p>
       <ol className="mt-4 space-y-4">
         {context.points.map((point) => {
           const timestamp = [Math.floor(point.seconds / 3600), Math.floor((point.seconds % 3600) / 60), point.seconds % 60]
@@ -27,6 +27,26 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
           );
         })}
       </ol>
+      {context.background && (
+        <div className="mt-5 border-t border-zinc-200 pt-4">
+          <h4 className="text-sm font-semibold text-zinc-900">Background and sources</h4>
+          <ul className="mt-3 space-y-4">
+            {context.background.map((note) => (
+              <li key={note.title}>
+                <h5 className="text-sm font-semibold text-zinc-900">{note.title}</h5>
+                <p className="mt-0.5 text-sm leading-relaxed text-zinc-700">{note.text}</p>
+                <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                  {note.sources.map((source) => (
+                    <li key={source.href}>
+                      <a href={source.href} className="font-medium text-brand-700 underline underline-offset-2">{source.label}</a>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
