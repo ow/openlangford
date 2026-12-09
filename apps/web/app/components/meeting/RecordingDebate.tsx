@@ -1,4 +1,4 @@
-import { ChevronDown, FileText, Play } from "lucide-react";
+import { Play } from "lucide-react";
 import { contextTimestamp, type RecordingContext } from "../../lib/recording-context";
 
 export function RecordingDebate({ context, watch }: { context: RecordingContext; watch?: (seconds: number) => void }) {
@@ -11,65 +11,56 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
       </h3>
       {context.intro && <p className="mt-2 max-w-prose text-sm leading-relaxed text-zinc-700">{context.intro}</p>}
 
-      <div className="mt-4 divide-y divide-zinc-200 border-y border-zinc-200">
-        <details className="group">
-          <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 py-2 text-sm font-semibold text-zinc-900 focus-visible:outline-2 focus-visible:outline-brand-700 [&::-webkit-details-marker]:hidden">
-            <Play className="size-4 shrink-0 text-brand-700" aria-hidden="true" />
-            <span className="flex-1">Watch the debate</span>
-            <span className="text-xs font-normal tabular-nums text-zinc-600">{context.points.length} clips</span>
-            <ChevronDown className="size-4 shrink-0 text-zinc-600 group-open:rotate-180" aria-hidden="true" />
-          </summary>
-
-          <ol className="divide-y divide-zinc-200 pb-2">
-            {context.points.map((point) => {
-              const timestamp = [Math.floor(point.seconds / 3600), Math.floor((point.seconds % 3600) / 60), point.seconds % 60]
-                .map((value, i) => i ? String(value).padStart(2, "0") : String(value)).join(":");
-              return (
-                <li key={point.seconds} className="grid min-w-0 gap-x-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <div>
-                    <h4 className="text-sm font-semibold text-zinc-900">{point.title}</h4>
-                    <p className="mt-1 max-w-prose text-sm leading-relaxed text-zinc-700">{point.text}</p>
-                  </div>
-                  <a href={contextTimestamp(context, point.seconds)}
-                    onClick={watch ? (event) => {
-                      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-                      event.preventDefault();
-                      watch(point.seconds);
-                    } : undefined}
-                    aria-label={`Watch "${point.title}" at ${timestamp}`}
-                    className="flex min-h-11 w-fit items-center gap-1.5 self-start text-xs font-medium tabular-nums text-brand-700 underline underline-offset-2">
+      <h4 className="mt-6 text-xs font-semibold tracking-wide text-zinc-600 uppercase">Inside the debate</h4>
+      <ol className="mt-2 max-w-2xl list-none" role="list">
+        {context.points.map((point) => {
+          const timestamp = [Math.floor(point.seconds / 3600), Math.floor((point.seconds % 3600) / 60), point.seconds % 60]
+            .map((value, i) => i ? String(value).padStart(2, "0") : String(value)).join(":");
+          return (
+            <li key={point.seconds} className="group relative min-w-0 pl-5 pb-4 last:pb-0">
+              <span className="pointer-events-none absolute top-5 -bottom-5 left-1 w-px bg-brand-200 group-last:hidden" aria-hidden="true" />
+              <span className="pointer-events-none absolute top-[18px] left-px size-[7px] rounded-full bg-brand-600" aria-hidden="true" />
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <h5 className="min-w-0 py-1 text-sm font-semibold leading-snug text-zinc-900">{point.title}</h5>
+                <a href={contextTimestamp(context, point.seconds)}
+                  onClick={watch ? (event) => {
+                    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                    event.preventDefault();
+                    watch(point.seconds);
+                  } : undefined}
+                  aria-label={`Watch "${point.title}" at ${timestamp}`}
+                  className="group/watch inline-flex min-h-11 shrink-0 items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700">
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-brand-50 px-2 py-1 text-xs font-semibold tabular-nums text-brand-700 group-hover/watch:bg-brand-100">
                     <Play className="size-3" aria-hidden="true" />{timestamp}
-                  </a>
-                </li>
-              );
-            })}
-          </ol>
-        </details>
-        {!!context.background?.length && (
-          <details className="group">
-            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 py-2 text-sm font-semibold text-zinc-900 focus-visible:outline-2 focus-visible:outline-brand-700 [&::-webkit-details-marker]:hidden">
-              <FileText className="size-4 shrink-0 text-brand-700" aria-hidden="true" />
-              <span className="flex-1">Background and sources</span>
-              <ChevronDown className="size-4 shrink-0 text-zinc-600 group-open:rotate-180" aria-hidden="true" />
-            </summary>
-            <ul className="divide-y divide-zinc-200 pb-2">
-              {context.background.map((note) => (
-                <li key={note.title} className="py-3">
-                  <h4 className="text-sm font-semibold text-zinc-900">{note.title}</h4>
-                  <p className="mt-1 max-w-prose text-sm leading-relaxed text-zinc-700">{note.text}</p>
-                  <ul className="mt-1.5 flex flex-wrap gap-x-3 text-xs">
-                    {note.sources.map((source) => (
-                      <li key={source.href}>
-                        <a href={source.href} className="inline-flex min-h-8 items-center font-medium text-brand-700 underline underline-offset-2">{source.label}</a>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
+                  </span>
+                </a>
+              </div>
+              <p className="-mt-0.5 max-w-prose text-sm leading-relaxed text-zinc-700">{point.text}</p>
+            </li>
+          );
+        })}
+      </ol>
+
+      {!!context.background?.length && (
+        <div className="mt-6 border-t border-zinc-200 pt-4">
+          <h4 className="text-xs font-semibold tracking-wide text-zinc-600 uppercase">Background and sources</h4>
+          <ul className="mt-3 grid list-none gap-4">
+            {context.background.map((note) => (
+              <li key={note.title}>
+                <h5 className="text-sm font-semibold text-zinc-900">{note.title}</h5>
+                <p className="mt-1 max-w-prose text-sm leading-relaxed text-zinc-700">{note.text}</p>
+                <ul className="mt-1 flex list-none flex-wrap gap-x-3 text-xs">
+                  {note.sources.map((source) => (
+                    <li key={source.href}>
+                      <a href={source.href} className="inline-flex min-h-8 items-center font-medium text-brand-700 underline underline-offset-2">{source.label}</a>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
