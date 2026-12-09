@@ -34,6 +34,7 @@ def minutes_only(meeting, scraper):
     """Only PostMinutes links for the supplied portal record."""
     raw = (meeting.meta or {}).get("escribe_meeting") or {}
     html = official_html_url(scraper.base_url, raw) if raw.get("Id") == meeting.source_id else None
+
     def exact_post_minutes_link(doc, link):
         parts = urlsplit(doc.url)
         return (
@@ -115,10 +116,16 @@ def enqueue_recent(supabase, archiver, meetings, today):
         source = source[0]
         if source["status"] in {"cancelled", "postponed"}:
             continue
-        row = (supabase.table("meetings").select("id,status,has_minutes")
+        row = (supabase.table("meetings").select("id,status,has_minutes,meeting_date,type")
                .eq("municipality_id", municipality.id).eq("id", source["ingested_meeting_id"])
                .limit(1).execute().data or [])
-        if not row or row[0]["status"] in {"Cancelled", "Canceled", "Postponed"}:
+        if (not row or row[0]["status"] in {"Cancelled", "Canceled", "Postponed"}
+                or row[0]["meeting_date"] != meeting.date.isoformat() or row[0]["type"] != meeting.meeting_type):
+            continue
+        aliases = (supabase.table("source_meetings").select("id")
+                   .eq("municipality_id", municipality.id).eq("source_type", "escribe")
+                   .eq("ingested_meeting_id", row[0]["id"]).limit(2).execute().data or [])
+        if len(aliases) != 1 or aliases[0]["id"] != source["id"]:
             continue
         jobs = (supabase.table("pipeline_jobs").select("job_type,status,finished_at")
                 .eq("municipality_id", municipality.id)

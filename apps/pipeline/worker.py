@@ -498,9 +498,12 @@ def run_job(supabase, job: dict):
             day = date.fromisoformat(source["meeting_date"])
             if not today - timedelta(days=LOOKBACK_DAYS) <= day < today:
                 return {"skipped": "outside the recent past intake window"}
-            meeting = (supabase.table("meetings").select("id,status,has_minutes")
+            meeting = (supabase.table("meetings").select("id,status,has_minutes,meeting_date,type,archive_path")
                        .eq("municipality_id", municipality.id).eq("id", source["ingested_meeting_id"])
                        .single().execute().data)
+            if (meeting["meeting_date"] != source["meeting_date"] or meeting["type"] != source["meeting_type"]
+                    or (meeting.get("archive_path") and _absolute_archive_path(meeting["archive_path"]) != target_folder)):
+                raise RuntimeError("Past meeting source no longer matches the linked canonical target")
             if meeting["status"] in {"Cancelled", "Canceled", "Postponed"} or source["status"] in {"cancelled", "postponed"}:
                 return {"skipped": "cancelled or postponed"}
             if not args.get("retry") and meeting["status"] != "Planned" and meeting["has_minutes"]:

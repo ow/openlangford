@@ -70,7 +70,8 @@ def test_unavailable_minutes_wait_for_real_post_then_enqueue_once():
     archiver.scraper.base_url = BASE
     jobs, recorded = [], []
     data = {"source_meetings": [{"id": 2442, "ingested_meeting_id": 992, "status": "scheduled"}],
-            "meetings": [{"id": 992, "status": "Planned", "has_minutes": False}], "pipeline_jobs": jobs}
+            "meetings": [{"id": 992, "status": "Planned", "has_minutes": False, "meeting_date": DAY.isoformat(),
+                          "type": MEETING.meeting_type}], "pipeline_jobs": jobs}
 
     class Query:
         def __init__(self, table):
@@ -107,4 +108,9 @@ def test_unavailable_minutes_wait_for_real_post_then_enqueue_once():
     assert recorded[0]["args"] == {"source_meeting_id": 2442}
     assert enqueue_recent(db, archiver, [MEETING], TODAY) == 0
     assert len(recorded) == 1
+    assert archiver.scraper.download_documents.call_count == 2
+
+    data["source_meetings"].append({"id": 2443, "ingested_meeting_id": 992})
+    jobs.clear()
+    assert enqueue_recent(db, archiver, [MEETING], TODAY) == 0
     assert archiver.scraper.download_documents.call_count == 2
