@@ -30,6 +30,9 @@ The site's existing digest rules and delivery receipts still apply to published 
   count. Probe at most four documents and run at most one job per tick on the existing schedule, using a dedicated
   job type so older archive jobs cannot be drained by accident. Failures use normal queue diagnostics, with up to
   three tries and at least six hours between attempts. Transcript ingestion remains separate.
+- **Official recordings.** The same 14-day sweep independently attaches a verified City recording to its
+  existing meeting as soon as it is posted. It doesn't wait on minutes, download the full recording, replace a
+  video that is already attached, or create a transcript or vote record.
 - **Late roll calls.** For recent Langford Council meetings, the watch checks for missing minutes and
   attendance. It saves the City’s official HTML minutes when the exact source and date are confirmed.
   It preserves existing minutes files and does not regenerate summaries, motions, or transcripts.

@@ -548,7 +548,7 @@ class Archiver:
     def run_upcoming_agendas(self, days_back=None, days_ahead=None, dry_run=False, skip_embed=False):
         """Agenda watch: ingest posted agendas of meetings from today on, before they happen.
 
-        No audio or diarization in the watch. Langford also queues verified late minutes.
+        No audio or diarization in the watch. Langford also checks for verified late recordings and minutes.
         Unchanged agendas incur no download or model call. See pipeline/upcoming_agendas.py.
         Returns the decisions; with ``dry_run`` nothing is downloaded or written.
         """
@@ -627,6 +627,14 @@ class Archiver:
             from pipeline.scrapers.escribe import EscribeScraper
 
             if isinstance(self.scraper, EscribeScraper):
+                try:
+                    from pipeline.past_video import attach_recent
+
+                    attached = attach_recent(supabase, self, meetings, today)
+                    if attached:
+                        print(f"  [past] Attached official recording(s): {attached}")
+                except Exception as exc:
+                    print(f"  [!] Past recording check failed: {exc}")
                 try:
                     from pipeline.past_meetings import enqueue_recent
 
