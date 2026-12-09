@@ -4,6 +4,7 @@ WITH source AS (
 {
   "itemId": 13775,
   "title": "Why Langford dropped its curbside collection plan",
+  "intro": "The bids were already in when Council stopped the project. Jennifer Dunnett wanted to focus on public bins instead. Closing the tender left the City without a final price to compare against what residents pay now. Mayor Stew Young stepped aside after disclosing a family connection to the waste industry.",
   "recordingUrl": "https://video.isilive.ca/langford/lite_encoder_CM_2026-12-08-05-31.mp4",
   "points": [
     {

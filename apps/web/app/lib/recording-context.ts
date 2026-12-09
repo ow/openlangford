@@ -16,6 +16,7 @@ export interface RecordingContext {
   itemId: number;
   title: string;
   recordingUrl: string;
+  intro?: string;
   points: RecordingPoint[];
   background?: RecordingBackground[];
 }
@@ -25,7 +26,7 @@ export function recordingContext(meta: unknown, status?: string | null): Recordi
   if (status?.toLowerCase() === "cancelled" || !meta || typeof meta !== "object") return null;
   const candidate = (meta as { recording_context?: unknown }).recording_context;
   if (!candidate || typeof candidate !== "object") return null;
-  const { itemId, title, recordingUrl, points, background } = candidate as RecordingContext;
+  const { itemId, title, recordingUrl, points, background, intro } = candidate as RecordingContext;
   if (!Number.isSafeInteger(itemId) || itemId <= 0 || typeof title !== "string" || !title.trim() || title.length > 120
     || typeof recordingUrl !== "string" || !/^https:\/\/video\.isilive\.ca\/langford\/[a-z0-9_.-]+\.mp4$/i.test(recordingUrl)
     || !Array.isArray(points) || points.length < 1 || points.length > 8) return null;
@@ -53,6 +54,7 @@ export function recordingContext(meta: unknown, status?: string | null): Recordi
 
   return {
     itemId, title, recordingUrl,
+    ...(typeof intro === "string" && intro.trim() && intro.length <= 500 ? { intro } : {}),
     points: points.map(({ title, text, seconds }) => ({ title, text, seconds })),
     ...(notes.length ? { background: notes } : {}),
   };

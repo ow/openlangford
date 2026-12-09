@@ -18,6 +18,13 @@ describe("recording context", () => {
     expect(recordingContext(meta, "Cancelled")).toBeNull();
   });
 
+  it("reads an optional short lead without requiring it for existing recaps", () => {
+    const lead = "Council stopped the tender before negotiating a final price.";
+    expect(recordingContext({ recording_context: { ...payload, intro: lead } })?.intro).toBe(lead);
+    expect(recordingContext({ recording_context: { ...payload, intro: " ".repeat(501) } })?.intro).toBeUndefined();
+    expect(recordingContext({ recording_context: payload })?.intro).toBeUndefined();
+  });
+
   it("keeps cited background separate from timestamps and rejects unsafe sources", () => {
     const good = { label: "Staff estimate", href: "https://langford.ca/waste" };
     const note = { title: "Money spent", text: "The figure is an estimate.", sources: [good] };
