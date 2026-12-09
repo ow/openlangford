@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextTimestamp, recordingContext } from "../recording-context";
+import { contextTimestamp, recordingContext, recordingPointText } from "../recording-context";
 
 const recordingUrl = "https://video.isilive.ca/langford/meeting.mp4";
 const point = { title: "Why this mattered", text: "Staff explained the options.", seconds: 12180 };
@@ -33,6 +33,26 @@ describe("recording context", () => {
     const result = recordingContext({ recording_context: { ...payload, background: [mixed, { ...note, sources: [] }] } });
     expect(result?.points).toEqual([point]);
     expect(result?.background).toEqual([note]);
+  });
+
+  it("filters unsafe evidence and links only distinct, nonoverlapping phrases", () => {
+    const href = "https://langford.ca/waste#:~:text=Case%20study";
+    const text = "Read the case study and survey. The survey has responses.";
+    const result = recordingContext({ recording_context: { ...payload, points: [{
+      ...point, text, inlineSources: [
+        { label: "the case study", href },
+        { label: "case study and", href },
+        { label: "survey", href },
+        { label: "missing phrase", href },
+        { label: "responses", href: "https://user@example.test/" },
+      ],
+    }] } });
+    expect(result?.points[0].inlineSources).toHaveLength(4);
+    expect(recordingPointText(result!.points[0])).toEqual([
+      { text: "Read " },
+      { text: "the case study", href },
+      { text: " and survey. The survey has responses." },
+    ]);
   });
 
   it("rejects mismatched hosts, malformed details and duplicate timestamps", () => {

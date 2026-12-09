@@ -1,5 +1,5 @@
 import { Play } from "lucide-react";
-import { contextTimestamp, type RecordingContext } from "../../lib/recording-context";
+import { contextTimestamp, recordingPointText, type RecordingContext } from "../../lib/recording-context";
 
 export function RecordingDebate({ context, watch }: { context: RecordingContext; watch?: (seconds: number) => void }) {
   return (
@@ -35,7 +35,14 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
                   </span>
                 </a>
               </div>
-              <p className="-mt-0.5 max-w-prose text-sm leading-relaxed text-zinc-700">{point.text}</p>
+              <p className="-mt-0.5 max-w-prose text-sm leading-relaxed text-zinc-700">
+                {recordingPointText(point).map((part, index) => part.href ? (
+                  <a key={index} href={part.href}
+                    className="font-medium text-brand-700 underline underline-offset-2 hover:text-brand-800">
+                    {part.text}
+                  </a>
+                ) : part.text)}
+              </p>
             </li>
           );
         })}
