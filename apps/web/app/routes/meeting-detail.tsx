@@ -35,6 +35,7 @@ import {
   useSearchParams,
 } from "react-router";
 import { meetingPath } from "../lib/paths";
+import { WATCH_SUFFIX, watchRecordingUrl, watchToday } from "../lib/meeting-watch";
 import { resolveSlugParam } from "../lib/slug-params.server";
 import { loaderFailure } from "../lib/loader-errors";
 import { meetingDescription } from "../lib/meeting-description";
@@ -238,7 +239,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     applySpeakerRoles([data.agendaItems], membershipsFromPeople(data.people), meeting.meeting_date);
     // agenda_items.meta also carries pipeline stamps and drafts; ship the keys the page reads.
     const agendaItems = (data.agendaItems || []).map((it: any) => ({ ...it, meta: publicAgendaItemMeta(it.meta) }));
-    return { ...data, agendaItems, meeting, transcript, documentSections: sections, extractedDocuments, attendanceInfo, councilTerm, itemProperties, itemMatters };
+    return { ...data, agendaItems, meeting, watchPage: Boolean(watchRecordingUrl(meeting, today)), transcript, documentSections: sections, extractedDocuments, attendanceInfo, councilTerm, itemProperties, itemMatters };
   } catch (error) {
     throw loaderFailure(error, "Meeting Not Found");
   }
@@ -578,6 +579,14 @@ function MeetingDetailContent({ loaderData }: any) {
           actions={
             <>
               <ProvenanceBadges meeting={meeting} />
+              {loaderData.watchPage && (
+                <Link
+                  to={meetingPath(meeting, WATCH_SUFFIX)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-surface px-3 py-1 text-sm font-medium text-zinc-700 transition-colors hover:border-brand-300 hover:text-brand-700"
+                >
+                  <PlayCircle className="size-4" aria-hidden="true" /> Watch full meeting
+                </Link>
+              )}
               {transcript.length > 0 && (
                 <Link
                   to={meetingPath(meeting, "/explorer")}

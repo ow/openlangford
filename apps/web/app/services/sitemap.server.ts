@@ -7,6 +7,8 @@ import { participantPath, personPath } from "../lib/people-paths";
 import { getMunicipality } from "./municipality";
 import { getPublicParticipantsIndex } from "./participant-statements.server";
 import { publicData } from "./public-data-cache.server";
+import { WATCH_SUFFIX, watchRecordingUrl, watchToday } from "../lib/meeting-watch";
+import { PUBLIC_MEETING_FILTER } from "../lib/public-meetings";
 import { residentOnly } from "../lib/public-input";
 
 /**
@@ -14,7 +16,7 @@ import { residentOnly } from "../lib/public-input";
  * visibility rules of its page: public-ready meetings only, canonical non-hidden
  * matters, council members under /people and everyone else under /participants.
  */
-export const SITEMAP_SECTIONS = ["pages", "meetings", "documents", "matters", "properties", "bylaws", "people", "participants", "elections"] as const;
+export const SITEMAP_SECTIONS = ["pages", "meetings", "recordings", "documents", "matters", "properties", "bylaws", "people", "participants", "elections"] as const;
 export type SitemapSection = (typeof SITEMAP_SECTIONS)[number];
 
 // Same rule as the meetings list/detail pages (services/meetings.ts PUBLIC_READY_FILTER).
@@ -115,6 +117,25 @@ async function buildSitemapEntries(
         out.push({ path: `/meetings?year=${year}`, lastmod, changefreq: "yearly", priority: 0.5 });
       }
       return out;
+    }
+
+    case "recordings": {
+      const [meetings, hiddenRows] = await Promise.all([
+        pageAll<{ id: number; slug: string | null; meeting_date: string; status: string | null; video_url: string | null }>((from, to) =>
+          supabase.from("meetings").select("id, slug, meeting_date, status, video_url")
+            .eq("municipality_id", municipality.id).or(PUBLIC_MEETING_FILTER)
+            .not("video_url", "is", null).order("id").range(from, to)),
+        pageAll<{ record_id: number }>((from, to) =>
+          supabase.from("hidden_pages").select("record_id").eq("record_table", "meetings")
+            .order("record_id").range(from, to)),
+      ]);
+      const hidden = new Set(hiddenRows.map((row) => row.record_id));
+      const today = watchToday();
+      return meetings.flatMap((meeting) =>
+        !hidden.has(meeting.id) && watchRecordingUrl(meeting, today)
+          ? [{ path: meetingPath(meeting, WATCH_SUFFIX) }]
+          : [],
+      );
     }
 
     case "documents": {

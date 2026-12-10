@@ -27,10 +27,11 @@ export function isIsiPlayerUrl(videoUrl: string): boolean {
   return new URL(videoUrl).pathname.toLowerCase().includes(PLAYER_PATH);
 }
 
-async function fetchIsiSource(videoUrl: string): Promise<VideoSource | null> {
+async function fetchIsiSource(videoUrl: string, signal?: AbortSignal): Promise<VideoSource | null> {
   if (!isIsiPlayerUrl(videoUrl)) return null;
 
   const response = await fetch(videoUrl, {
+    signal,
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
@@ -49,10 +50,10 @@ async function fetchIsiSource(videoUrl: string): Promise<VideoSource | null> {
 
 export const escribeIsiProvider: VideoProvider = {
   ...escribeIsiInfo,
-  async resolveSource(videoUrl) {
+  async resolveSource(videoUrl, ctx) {
     const hit = cache.get(videoUrl);
     if (hit && Date.now() - hit.at < CACHE_TTL) return hit.source;
-    const source = await fetchIsiSource(videoUrl);
+    const source = await fetchIsiSource(videoUrl, ctx?.signal);
     if (source) {
       if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
       cache.set(videoUrl, { source, at: Date.now() });

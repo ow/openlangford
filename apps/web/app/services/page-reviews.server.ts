@@ -109,7 +109,7 @@ export async function listPageReviews(supabase: SupabaseClient, filter: ReviewFi
 
 const SECTION_LABELS: Record<SitemapSection, string> = {
   matters: "Topics", meetings: "Meetings", people: "People", properties: "Properties", bylaws: "Bylaws",
-  documents: "Documents", participants: "Participants", elections: "Elections", pages: "Other pages",
+  documents: "Documents", recordings: "Recordings", participants: "Participants", elections: "Elections", pages: "Other pages",
 };
 
 /** Of every public page (the sitemap's lists), how many have been reviewed or checked, by kind of page. */
