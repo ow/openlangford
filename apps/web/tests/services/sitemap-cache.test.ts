@@ -20,6 +20,17 @@ beforeEach(() => {
   catalog = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("municipalities")) return Response.json({ id: 1, slug: "langford" });
+    if (url.pathname.endsWith("hidden_pages")) return Response.json([{ record_id: 8 }]);
+    if (url.pathname.endsWith("meetings") && url.searchParams.has("video_url")) {
+      expect(url.searchParams.get("or")).toContain("calendar_source_id.not.is.null");
+      const video_url = "https://pub-langford.escribemeetings.com/Players/ISIStandAlonePlayer.aspx?Id=123";
+      return Response.json([
+        { id: 7, slug: "public-meeting", meeting_date: "2020-01-01", video_url },
+        { id: 8, slug: "hidden-meeting", meeting_date: "2020-01-01", video_url },
+        { id: 9, slug: "upcoming-meeting", meeting_date: "2027-01-01", video_url },
+        { id: 10, slug: "unsupported-video", meeting_date: "2020-01-01", video_url: "https://example.com" },
+      ]);
+    }
     if (url.pathname.endsWith("meetings")) return Response.json([{ id: 7, slug: "2020-01-01-regular-council", meeting_date: "2020-01-01" }]);
     if (url.pathname.endsWith("extracted_documents")) {
       const offset = Number(url.searchParams.get("offset") || 0);
@@ -64,4 +75,8 @@ it("shares lists with signed-in visitors, bypasses an explicit refresh, and neve
   catalog.mockResolvedValueOnce(Response.json({ message: "catalog unavailable" }, { status: 500 }));
   await expect(read("documents", undefined, "failed-version")).rejects.toThrow();
   expect((await read("documents", undefined, "failed-version")).headers.get("X-Public-Data-Cache")).toBe("MISS");
+});
+
+it("lists only eligible public recordings in the watch sitemap", async () => {
+  expect(await (await read("recordings")).json()).toEqual([{ path: "/meetings/public-meeting/watch" }]);
 });

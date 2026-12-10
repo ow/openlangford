@@ -75,7 +75,7 @@ export function reviewTime(iso: string | null | undefined) {
 
 /** Pages the review tool leaves out: bylaws are imported as published, councillor pages aren't reviewed here,
  * documents are the City's own files, and other pages (home, lists, about) have nothing to check against records. */
-export const UNREVIEWED_SECTIONS = ["bylaws", "people", "documents", "pages"] as const;
+export const UNREVIEWED_SECTIONS = ["bylaws", "people", "documents", "pages", "recordings"] as const;
 
 /** Only a single record's page: a topic, meeting, property, participant or election (not a list or a document). */
 const REVIEWABLE_PAGE = /^\/(matters|meetings|properties|participants|elections)\/(?!closed$)[^/]+\/?$/;

@@ -7,6 +7,7 @@ export default [
   route("meetings/:id/summary.md", "routes/meeting-markdown.ts"),
   route("meetings/:id/documents/:docId/content.md", "routes/document-markdown.ts"),
   route("meetings/:id", "routes/meeting-detail.tsx"),
+  route("meetings/:id/watch", "routes/meeting-watch.tsx"),
   route("meetings/:id/explorer", "routes/meeting-explorer.tsx"),
   route("meetings/:id/documents", "routes/meeting-documents.tsx"),
   route("meetings/:id/documents/:docId", "routes/document-viewer.tsx"),

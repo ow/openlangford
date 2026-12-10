@@ -93,7 +93,7 @@ export function isoDuration(seconds: number): string {
 export function meetingVideo(
   m: { title: string; meeting_date: string; video_url?: string | null },
   path: string,
-  opts: { description: string; thumbnailUrl: string; durationSeconds?: number | null },
+  opts: { description: string; thumbnailUrl: string; durationSeconds?: number | null; contentUrl?: string; recordedAtPath?: string },
 ): Thing | null {
   if (!m.video_url || !/^https:\/\//.test(m.video_url)) return null;
   return compact({
@@ -104,10 +104,11 @@ export function meetingVideo(
     thumbnailUrl: opts.thumbnailUrl,
     duration: opts.durationSeconds ? isoDuration(opts.durationSeconds) : null,
     embedUrl: m.video_url,
+    contentUrl: opts.contentUrl,
     url: abs(path),
     inLanguage: "en-CA",
     publisher: CITY_OF_LANGFORD,
-    recordedAt: { "@id": `${abs(path)}#event` },
+    recordedAt: { "@id": `${abs(opts.recordedAtPath || path)}#event` },
   });
 }
 

@@ -13,6 +13,7 @@ export interface VideoSource {
 
 export interface ResolveContext {
   meetingId?: number | string;
+  signal?: AbortSignal;
   /** Municipality website, sent as the Referer for domain-restricted Vimeo videos. */
   websiteUrl?: string | null;
   /** The municipality's `source_config.video_source` object (provider-specific settings). */
