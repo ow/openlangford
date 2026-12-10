@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { DEFAULT_MUNICIPALITY } from "../../lib/site-config";
 import { cn, formatDate } from "../../lib/utils";
 import {
   heroState,
@@ -58,6 +59,10 @@ function StoryMeta({ story }: { story: HeroStory }) {
   );
 }
 
+function AwaitingMinutes() {
+  return <span className="rounded-full border border-surface/35 px-2.5 py-1 text-xs font-medium text-brand-100">Awaiting official minutes</span>;
+}
+
 /** The latest news in the big type: one lead story, two beneath it. */
 function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortName: string }) {
   if (lately.stories.length === 0) {
@@ -70,7 +75,10 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
   const [lead, ...rest] = lately.stories;
   return (
     <section>
-      <h2 className="text-sm font-semibold text-brand-200">{lately.label}</h2>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 className="text-sm font-semibold text-brand-200">{lately.label}</h2>
+        {lately.awaitingMinutes && <AwaitingMinutes />}
+      </div>
       <Link to={lead.href} className="group mt-4 block">
         <span className="block text-sm font-bold tabular-nums text-brand-300">01</span>
         <span
@@ -99,6 +107,7 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
                 >
                   {story.text}
                 </span>
+                {lately.awaitingMinutes && story.deck && <span className="mt-2 block text-sm leading-snug text-brand-100">{story.deck}</span>}
                 <StoryMeta story={story} />
               </Link>
             </li>
@@ -121,7 +130,7 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
     <aside className="rounded-2xl bg-surface p-5 text-zinc-900 shadow-xl ring-1 ring-black/5 md:p-6">
       <h2 className={cn(eyebrow, "text-brand-700")}>Up next</h2>
       {upcoming.length === 0 ? (
-        <p className="mt-3 text-sm text-zinc-600">No upcoming meetings are on the City's calendar yet.</p>
+        <p className="mt-3 text-sm text-zinc-600">No upcoming meeting listings yet.</p>
       ) : (
         <ol className="mt-3 space-y-3">
           {upcoming.map((m, i) => (
@@ -173,6 +182,11 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
       <Link to="/meetings" className="mt-2 inline-flex min-h-11 items-center text-sm font-bold text-brand-700 hover:text-brand-800">
         Full calendar
       </Link>
+      {upcoming.length === 0 && (
+        <a href={DEFAULT_MUNICIPALITY.meetingPortalUrl} className="ml-4 inline-flex min-h-11 items-center text-sm font-medium text-brand-700 underline underline-offset-4">
+          City meeting portal
+        </a>
+      )}
     </aside>
   );
 }
@@ -235,6 +249,7 @@ function LatelyPanel({ state }: { state: HeroState }) {
               {lately.more ? "What happened" : "All meetings"}
             </Link>
           </div>
+          {lately.awaitingMinutes && <div className="mt-2"><AwaitingMinutes /></div>}
           <ul className="mt-2 divide-y divide-surface/15 border-t border-surface/15">
             {lately.stories.map((story) => (
               <li key={story.key}>
@@ -276,7 +291,7 @@ function LatelyPanel({ state }: { state: HeroState }) {
           ))}
         </ul>
         {upcoming.length === 1 && (
-          <p className="mt-3 text-xs text-brand-200">No other meetings are on the City's calendar yet.</p>
+          <p className="mt-3 text-xs text-brand-200">No other upcoming meeting listings yet.</p>
         )}
       </section>
     </aside>

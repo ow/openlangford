@@ -70,7 +70,6 @@ export async function loader({ request, context }: { request: Request; context?:
       laterMeetings: data.laterMeetings,
       recentMeeting: data.recentMeeting,
       recentMeetingStats: data.recentMeetingStats,
-      recentMeetingDecisions: data.recentMeetingDecisions,
       activeMatters: data.activeMatters,
       recentDecisions: data.recentDecisions,
       publicNotices,
@@ -89,7 +88,6 @@ export default function Home({ loaderData }: any) {
     laterMeetings,
     recentMeeting,
     recentMeetingStats,
-    recentMeetingDecisions,
     activeMatters,
     recentDecisions,
     publicNotices,
@@ -127,7 +125,6 @@ export default function Home({ loaderData }: any) {
             <RecentMeetingSection
               meeting={recentMeeting}
               stats={recentMeetingStats}
-              decisions={recentMeetingDecisions}
             />
             <DecisionsFeedSection decisions={recentDecisions} />
           </div>

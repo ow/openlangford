@@ -41,7 +41,7 @@ import { loaderFailure } from "../lib/loader-errors";
 import { meetingDescription } from "../lib/meeting-description";
 import { RecordingDebate } from "../components/meeting/RecordingDebate";
 import { recordingContext } from "../lib/recording-context";
-import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
+import { recordingOutcomeAnchor, recordingRecap, recordingTimestamp } from "../lib/recording-recap";
 import { plannedAgendaPoints } from "../lib/planned-agenda";
 import { displaySummary, highlightPoints } from "../lib/meeting-summary";
 
@@ -733,7 +733,7 @@ function MeetingDetailContent({ loaderData }: any) {
                 <SectionHeading title="What happened" />
                 <ul className="divide-y divide-zinc-100 rounded-2xl border border-zinc-200 bg-surface px-5 shadow-sm">
                   {recap.entries.map((entry) => (
-                    <li key={entry.itemId} className="py-4">
+                    <li key={entry.itemId} id={recordingOutcomeAnchor(entry.itemId)} className="scroll-mt-24 py-4">
                       <h3 className="font-semibold text-zinc-900">{entry.title}</h3>
                       <p className="mt-1 text-sm leading-relaxed text-zinc-700">{entry.text}</p>
                       <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">

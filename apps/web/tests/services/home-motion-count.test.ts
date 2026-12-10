@@ -8,9 +8,10 @@ it("counts normalized successful outcomes in the latest meeting snapshot", async
     global: {
       fetch: async (input) => {
         const { pathname, searchParams } = new URL(String(input));
-        if (pathname.endsWith("/meetings") && searchParams.has("has_transcript")) {
-          return Response.json({ id: 42, video_duration_seconds: 2160 });
+        if (pathname.endsWith("/meetings") && searchParams.get("meeting_date")?.startsWith("lte.")) {
+          return Response.json([{ id: 42, video_duration_seconds: 2160, has_minutes: true, has_transcript: true, summary: "Council decided several items." }]);
         }
+        if (pathname.endsWith("/rpc/page_hidden")) return Response.json(false);
         if (pathname.endsWith("/motions") && searchParams.get("meeting_id") === "eq.42") {
           return Response.json([
             { id: 1, result: "PASSED", votes: [{ vote: "No" }] },
@@ -32,4 +33,45 @@ it("counts normalized successful outcomes in the latest meeting snapshot", async
     motionsPassed: 3,
     dividedVotes: 1,
   });
+});
+
+
+it("selects the newest valid public recording recap and does not use agenda text or fetch vote counts", async () => {
+  const seen: string[] = [];
+  const recap = {
+    recordingUrl: "https://video.isilive.ca/langford/council.mp4",
+    entries: [{ itemId: 300, title: "Council closed the procurement", text: "No contract was awarded.", seconds: 500 }],
+    private_pipeline_field: "not public",
+  };
+  const client = createClient("https://example.supabase.co", "synthetic-key", {
+    auth: { persistSession: false },
+    global: {
+      fetch: async (input, init) => {
+        const { pathname, searchParams } = new URL(String(input));
+        if (pathname.endsWith("/meetings") && searchParams.get("meeting_date")?.startsWith("lte.")) {
+          expect(searchParams.getAll("or")).toHaveLength(2);
+          expect(searchParams.get("order")).toBe("meeting_date.desc,id.desc");
+          return Response.json([
+            { id: 45, status: "Planned", recap: { ...recap, recordingUrl: "https://example.com/not-reviewed.mp4" } },
+            { id: 44, status: "Planned", recap },
+            { id: 43, status: "Planned", has_minutes: false, summary: "Agenda-only preview", recap },
+            { id: 42, has_minutes: true, has_transcript: true, summary: "Older minutes" },
+          ]);
+        }
+        if (pathname.endsWith("/rpc/page_hidden")) {
+          return Response.json(JSON.parse(String(init?.body)).p_id === 44);
+        }
+        if (pathname.endsWith("/motions") && searchParams.has("meeting_id")) seen.push(searchParams.get("meeting_id")!);
+        return Response.json([]);
+      },
+    },
+  });
+
+  const home = await getHomeData(client);
+  expect(seen).toEqual([]);
+  expect(home.recentMeeting).toMatchObject({
+    id: 43, summary: null, recordingOutcomes: [{ itemId: 300, title: "Council closed the procurement", text: "No contract was awarded." }],
+  });
+  expect(home.recentMeeting).not.toHaveProperty("recap");
+  expect(home.recentMeetingStats).toMatchObject({ totalMotions: 0, motionsPassed: 0, dividedVotes: 0 });
 });

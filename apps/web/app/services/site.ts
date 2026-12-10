@@ -5,6 +5,8 @@ import { normalizeMotionResult } from "../lib/motion-utils";
 import { getSupabasePublicClient } from "../lib/supabase.server";
 import { withDb, sqlPathAvailable, type SqlEnv } from "../db/index.server";
 import { recentMotionsSql } from "./site-sql.server";
+import { PUBLIC_MEETING_FILTER } from "../lib/public-meetings";
+import { recordingRecap } from "../lib/recording-recap";
 
 /** The Worker env and context, for the typed SQL path; absent in tests and scripts (supabase-js is used then). */
 export type SqlContext = { env: SqlEnv; ctx?: { waitUntil(promise: Promise<unknown>): void } };
@@ -170,19 +172,20 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
       activeMattersRes,
       recentMotionsRes,
     ] = await Promise.all([
-      // 1. Most recent fully processed meeting (transcript + summary), so the
-      //    home card never shows a half-processed record
+      // 1. Recent completed meetings, including explicitly published recording recaps.
+      //    Summary alone may be the pre-meeting agenda preview, not a report of what happened.
       supabase
         .from("meetings")
         .select(
-          "id, slug, title, type, meeting_date, summary, highlights:meta->highlights, headlines:meta->headlines, video_duration_seconds, organizations(name)",
+          "id, slug, title, type, meeting_date, status, has_minutes, has_transcript, summary, highlights:meta->highlights, headlines:meta->headlines, recap:meta->recording_recap, video_duration_seconds",
         )
         .eq("municipality_id", municipalityId)
-        .eq("has_transcript", true)
-        .not("summary", "is", null)
+        .lte("meeting_date", today)
+        .or(PUBLIC_MEETING_FILTER)
+        .or("and(has_minutes.eq.true,has_transcript.eq.true,summary.not.is.null),and(has_minutes.not.is.true,meta->recording_recap.not.is.null)")
         .order("meeting_date", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+        .order("id", { ascending: false })
+        .limit(12),
 
       // 2. Next three upcoming meetings
       supabase
@@ -217,7 +220,26 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
       if (response.error) complete = false;
     }
 
-    recentMeeting = recentMeetingRes.data;
+    for (const { recap: rawRecap, ...candidate } of recentMeetingRes.data ?? []) {
+      if (/cancel|postpon/i.test(candidate.status || "")) continue;
+      const recap = recordingRecap({ recording_recap: rawRecap }, candidate);
+      const completeSummary = candidate.has_minutes && candidate.has_transcript && candidate.summary?.trim();
+      if (!recap && !completeSummary) continue;
+      const hidden = await supabase.rpc("page_hidden", { p_table: "meetings", p_id: candidate.id });
+      // Never surface an entry when its visibility cannot be verified.
+      if (hidden.error || typeof hidden.data !== "boolean") {
+        complete = false;
+        continue;
+      }
+      if (hidden.data) continue;
+      recentMeeting = {
+        ...candidate,
+        // Drop agenda-era text and project only the headline/summary from the reviewed recap.
+        ...(recap ? { summary: null, highlights: null, headlines: null } : {}),
+        recordingOutcomes: recap?.entries.map(({ itemId, title, text }) => ({ itemId, title, text })) ?? null,
+      };
+      break;
+    }
     upcomingMeeting = upcomingMeetingRes.data?.[0] ?? null;
     laterMeetings = (upcomingMeetingRes.data ?? []).slice(1);
     activeMattersRaw = activeMattersRes.data || [];
@@ -231,17 +253,12 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
 
   let agendaPreview: Array<{ title: string; category: string; summary: string | null }> = [];
   let matterSummaryMap = new Map<number, string>();
-  let recentMeetingDecisions: Array<{
-    id: number;
-    summary: string;
-    result: string;
-  }> = [];
   let recentMeetingStats = {
     agendaItems: 0,
     totalMotions: 0,
     motionsPassed: 0,
     dividedVotes: 0,
-    duration: null as number | null,
+    duration: recentMeeting?.video_duration_seconds ? Math.round(recentMeeting.video_duration_seconds / 60) : null,
   };
 
   try {
@@ -282,7 +299,7 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
 
     // 7. Key decisions + stats for recent meeting
     if (recentMeeting?.id) {
-      batch2Promises.push(
+      if (recentMeeting.has_minutes) batch2Promises.push(
         (async () => {
           const res = await supabase
             .from("motions")
@@ -345,19 +362,6 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
 
         case "meetingMotions": {
           const allMotions = result.data || [];
-          const nonProcedural = allMotions.filter((m: any) => {
-            if (m.disposition === "Procedural") return false;
-            const category = (m.agenda_items as any)?.category;
-            if (category === "Procedural") return false;
-            return true;
-          });
-
-          recentMeetingDecisions = nonProcedural.slice(0, 3).map((m: any) => ({
-            id: m.id,
-            summary: m.plain_english_summary || m.text_content,
-            result: m.result,
-          }));
-
           // Count divided votes (motions where any vote is "No")
           const dividedCount = allMotions.filter((m: any) => {
             const votes = m.votes || [];
@@ -371,9 +375,7 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
               (m: { result: string | null }) => normalizeMotionResult(m.result) === "passed",
             ).length,
             dividedVotes: dividedCount,
-            duration: recentMeeting?.video_duration_seconds
-              ? Math.round(recentMeeting.video_duration_seconds / 60)
-              : null,
+            duration: recentMeetingStats.duration,
           };
           break;
         }
@@ -456,7 +458,6 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
     })),
     recentMeeting,
     recentMeetingStats,
-    recentMeetingDecisions,
     activeMatters,
     recentDecisions,
   };

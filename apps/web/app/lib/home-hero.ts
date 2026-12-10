@@ -4,9 +4,10 @@
  * just happened; otherwise the latest news leads and the coming meetings sit in a side panel.
  */
 import { summaryPoints } from "../components/meeting/MeetingSummary";
-import { meetingHighlights, pointHeadlines } from "./meeting-summary";
+import { highlightPoints, pointHeadlines } from "./meeting-summary";
 import { normalizeMotionResult, OUTCOME_LABELS } from "./motion-utils";
 import { meetingPath } from "./paths";
+import { recordingOutcomeAnchor, type RecordingOutcome } from "./recording-recap";
 import { formatDate } from "./utils";
 
 export interface HeroDecision {
@@ -44,6 +45,7 @@ export interface HeroMeeting {
   meeting_date: string;
   summary?: string | null;
   highlights?: unknown;
+  recordingOutcomes?: RecordingOutcome[] | null;
   headlines?: unknown;
 }
 
@@ -54,6 +56,7 @@ export interface HeroPoint {
   short: boolean;
   /** The sentence behind a headline. */
   deck?: string;
+  itemId?: number;
 }
 
 export interface HeroStory extends HeroPoint {
@@ -82,6 +85,7 @@ export interface HeroState {
   lately: {
     kind: "decisions" | "meeting" | "none";
     label: string;
+    awaitingMinutes?: boolean;
     stories: HeroStory[];
     more: { label: string; href: string } | null;
   };
@@ -139,11 +143,13 @@ function voteLabel(d: HeroDecision): string {
 
 function meetingPoints(meeting: HeroMeeting | HeroEvent | null | undefined): HeroPoint[] {
   if (!meeting) return [];
-  const points = meetingHighlights(meeting) ?? (meeting.summary ? summaryPoints(meeting.summary) : []);
+  const points = highlightPoints(meeting) ?? (meeting.summary
+    ? summaryPoints(meeting.summary).map((text) => ({ text, links: [] })) : []);
   const headlines = pointHeadlines(meeting);
-  return points.slice(0, 3).map((point) => {
-    const headline = headlines.get(point.trim());
-    return headline ? { text: headline, short: true, deck: point } : { text: firstSentence(point), short: false };
+  return points.slice(0, 3).map(({ text, links }) => {
+    const headline = headlines.get(text.trim());
+    const itemId = links[0]?.agenda_item_id;
+    return headline ? { text: headline, short: true, deck: text, itemId } : { text: firstSentence(text), short: false, itemId };
   });
 }
 
@@ -155,17 +161,24 @@ export function heroState({ today, decisions, latestMeeting, upcoming }: {
 }): HeroState {
   // Decisions only exist once a meeting's minutes are in. A newer meeting known from its recording
   // alone leads with its summary instead of older decisions.
+  const recorded = latestMeeting?.recordingOutcomes ?? [];
   const latestPoints = meetingPoints(latestMeeting);
   const newestDecisionDate = decisions[0]?.meetingDate ?? "";
   let lately: HeroState["lately"];
   let latelyDate: string | null = null;
-  if (latestMeeting && latestPoints.length > 0 && latestMeeting.meeting_date > newestDecisionDate) {
+  if (latestMeeting && (recorded.length > 0 || latestPoints.length > 0) && latestMeeting.meeting_date >= newestDecisionDate) {
     const href = meetingPath(latestMeeting);
     latelyDate = latestMeeting.meeting_date;
     lately = {
       kind: "meeting",
       label: `From the ${formatDate(latestMeeting.meeting_date, { month: "long", day: "numeric" })} meeting`,
-      stories: latestPoints.map((point, i) => ({ ...point, key: `point-${i}`, href })),
+      awaitingMinutes: recorded.length > 0,
+      stories: recorded.length ? recorded.slice(0, 3).map((outcome) => ({
+        text: outcome.title, short: true, deck: firstSentence(outcome.text),
+        key: `recording-${outcome.itemId}`, href: `${href}#${recordingOutcomeAnchor(outcome.itemId)}`,
+      })) : latestPoints.map((point, i) => ({ ...point, key: `point-${i}`,
+        href: point.itemId ? `${href}#item-${point.itemId}` : href,
+      })),
       more: { label: "Read what happened", href },
     };
   } else if (decisions.length > 0) {
@@ -205,7 +218,9 @@ export function heroState({ today, decisions, latestMeeting, upcoming }: {
   const featured = coming.find((m) => m.points.length > 0) ?? null;
   // One point is usually a closed session: not worth the big type.
   const justMet = latelyDate != null && daysBetween(latelyDate, today) <= 2;
-  const agendaLeads = !!featured && featured.points.length >= 2 && !(justMet && featured.inDays > 1);
+  // Keep the latest outcomes prominent; promote an agenda mainly when it is imminent.
+  const agendaLeads = !!featured && featured.points.length >= 2 &&
+    (lately.kind === "none" || featured.inDays <= 1 || (!justMet && featured.inDays <= 3));
 
   let agendaHeading: string | null = null;
   if (featured) {

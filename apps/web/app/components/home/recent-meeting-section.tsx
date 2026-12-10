@@ -4,8 +4,6 @@ import {
   PlayCircle,
   Calendar,
   Clock,
-  CheckCircle2,
-  XCircle,
   ArrowRight,
   Flag,
 } from "lucide-react";
@@ -15,7 +13,7 @@ import { MeetingSummary } from "../meeting/MeetingSummary";
 import { displaySummary, highlightPoints } from "../../lib/meeting-summary";
 import { formatDate } from "../../lib/utils";
 import { displayTitle } from "../../lib/display-text";
-import { normalizeMotionResult } from "../../lib/motion-utils";
+import { recordingOutcomeAnchor, type RecordingOutcome } from "../../lib/recording-recap";
 
 interface RecentMeetingSectionProps {
   meeting: any;
@@ -26,15 +24,14 @@ interface RecentMeetingSectionProps {
     dividedVotes: number;
     duration: number | null;
   };
-  decisions: Array<{ id: number; summary: string; result: string }>;
 }
 
 export function RecentMeetingSection({
   meeting,
   stats,
-  decisions,
 }: RecentMeetingSectionProps) {
   if (!meeting) return null;
+  const recordingOutcomes: RecordingOutcome[] = meeting.recordingOutcomes ?? [];
 
   return (
     <section>
@@ -68,6 +65,21 @@ export function RecentMeetingSection({
             </div>
           )}
         </div>
+
+        {recordingOutcomes.length > 0 && (
+          <div className="mb-5">
+            <p className="text-sm font-medium text-zinc-600">Awaiting official minutes · Based on the City’s recording</p>
+            <ul className="relative z-10 mt-3 space-y-2">
+              {recordingOutcomes.slice(0, 3).map((outcome) => (
+                <li key={outcome.itemId}>
+                  <Link to={meetingPath(meeting, `#${recordingOutcomeAnchor(outcome.itemId)}`)} className="text-[15px] font-medium text-brand-800 hover:underline">
+                    {outcome.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* AI Summary */}
         {displaySummary(meeting) && (
