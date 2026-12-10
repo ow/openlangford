@@ -1,4 +1,4 @@
-import { data } from "react-router";
+import { data, redirect } from "react-router";
 import { decidePropertySuggestion, findPropertyMissing, listPropertySuggestions, requestPropertyLead } from "../services/property-search.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Route } from "./+types/api.page-review";
@@ -258,6 +258,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       const ctx = (context as { cloudflare?: { ctx?: ExecutionContext } } | undefined)?.cloudflare?.ctx;
       ctx?.waitUntil?.(run);
       const outcome = await run;
+      if (outcome && typeof outcome === "object") return redirect(outcome.movedTo, { status: 303, headers: privateAdminHeaders() });
       message = outcome === "nothing_new"
         ? "Nothing new for the agent: every flag rated 👍 is already fixed. Rate an open flag 👍, or say what's still wrong, to send it more."
         : outcome === "refiling"

@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
-import { renderPage } from "../lib/page-render.server";
+import { PageMovedError, renderPage } from "../lib/page-render.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { judgeTopics, readPage, type TopicVerdict } from "./page-check.server";
 import { INTERACTIVE_JOB_PRIORITY, decideSuggestion, headingChildren, isHeadingOrder, listSuggestions, matterForPath, removableKey, removeEntry, repointMention, setTopicHidden, type Suggestion } from "./page-links.server";
@@ -332,7 +332,7 @@ async function containerMotions(supabase: SupabaseClient, ids: number[]): Promis
 /** The most model time one fix may use. Past it the agent stops and says what is left, rather than hang the request. */
 export const FIX_BUDGET_MS = 90_000;
 
-export async function fixPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | void> {
+export async function fixPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | { movedTo: string } | void> {
   // A meeting page has its own, smaller agent (its text is the highlights and the items' summaries).
   if (/^\/meetings\/[^/]+$/.test(path)) return fixMeetingPage(supabase, origin, path, requester);
   // A property page too: its lead and the entries linked to the address.
@@ -362,6 +362,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed);
     const matterId = await matterForPath(supabase, path);
     if (!matterId) return finish("needs_work", "The agent fixes topic and meeting pages so far. This one needs a person.");
+    // Read before accepting suggestions: a stale review can point at a topic merged since the browser loaded it.
+    // Never apply the old page's approved edits to the surviving page.
+    let page = readPage(await renderPage(origin, path));
     // Entries the search found that staff rated 👍: added first, so the plan (and the one summary rewrite) sees them.
     const agreedFound = (await listSuggestions(supabase, matterId).catch(() => [] as Suggestion[])).filter((x) => x.agreed);
     if (!agreed.length && !row?.note && !agreedFound.length) {
@@ -389,7 +392,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         + `If one is really this topic's own step (its adoption, a reading, its decision), file_here so the summary can rely on it.`
       : "";
 
-    const page = readPage(await renderPage(origin, path));
+    if (added.length) page = readPage(await renderPage(origin, path));
     const itemId = (key: string | null | undefined) => Number(key?.match(/^(?:agenda|mention|background)-(\d+)$/)?.[1] ?? NaN);
     // An item's entry key can change after it was flagged (a related topic's entry becomes a direct mention when the
     // topics are regrouped): follow the item to its current key, and map fixes back to the flag's own key.
@@ -1079,6 +1082,10 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // A fix the re-check found not holding sends the page back as needing work (its flag is open again).
     await finish(!recheckFailed && (done.length || ((waiting.length || answered.length) && !left.length)) ? "fixed" : "needs_work", note, finalFlags);
   } catch (error) {
+    if (error instanceof PageMovedError) {
+      await finish("needs_work", "This topic was merged into another page. Review the current timeline there before applying any fixes.");
+      return { movedTo: error.path };
+    }
     console.error("[page-fix]", error instanceof Error ? error.message : error);
     await finish("needs_work", budget.aborted
       ? "The agent ran out of time (about 90 seconds of model work) before it could plan the fix, and changed nothing. Press Fix again, or fix it by hand."
