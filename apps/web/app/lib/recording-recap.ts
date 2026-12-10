@@ -1,8 +1,11 @@
 /** A reviewed editorial note until the official minutes supersede it, not a structured vote. */
-export interface RecordingRecapEntry {
+export interface RecordingOutcome {
   itemId: number;
   title: string;
   text: string;
+}
+
+export interface RecordingRecapEntry extends RecordingOutcome {
   seconds: number;
 }
 
@@ -29,4 +32,8 @@ export function recordingRecap(meta: unknown, meeting: { has_minutes?: boolean |
 
 export function recordingTimestamp(recap: Pick<RecordingRecap, "recordingUrl">, seconds: number): string {
   return recap.recordingUrl + "#t=" + seconds;
+}
+
+export function recordingOutcomeAnchor(itemId: number) {
+  return `recording-outcome-${itemId}`;
 }
