@@ -92,6 +92,7 @@ app.post("/fix", async (c) => {
   const run = fixPage(supabase, new URL(c.req.url).origin, path, { id: userId, staffRole: c.get("staffRole")! });
   try { c.executionCtx.waitUntil(run); } catch { /* no execution context outside the Worker */ }
   const outcome = (await run) || "done";
+  if (typeof outcome === "object") return c.json({ outcome: "moved", movedTo: outcome.movedTo }, 409, noStore);
   return c.json({ outcome, review: await getPageReview(supabase, path) }, 200, noStore);
 });
 
