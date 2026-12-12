@@ -87,13 +87,13 @@ export function isoDuration(seconds: number): string {
 
 /**
  * The meeting recording, embedded on the meeting page from the City's eSCRIBE player. eSCRIBE
- * has no thumbnails, so the page's share card stands in. recordedAt ties it to the meeting Event.
+ * has no thumbnails, so the page's share card stands in. Only reference a meeting Event if its full node is on the same page.
  * Google wants uploadDate as a full datetime with a time zone, so it's the meeting day's local midnight.
  */
 export function meetingVideo(
   m: { title: string; meeting_date: string; video_url?: string | null },
   path: string,
-  opts: { description: string; thumbnailUrl: string; durationSeconds?: number | null; contentUrl?: string; recordedAtPath?: string },
+  opts: { description: string; thumbnailUrl: string; durationSeconds?: number | null; contentUrl?: string; samePageEventId?: string },
 ): Thing | null {
   if (!m.video_url || !/^https:\/\//.test(m.video_url)) return null;
   return compact({
@@ -108,7 +108,7 @@ export function meetingVideo(
     url: abs(path),
     inLanguage: "en-CA",
     publisher: CITY_OF_LANGFORD,
-    recordedAt: { "@id": `${abs(opts.recordedAtPath || path)}#event` },
+    recordedAt: opts.samePageEventId ? { "@id": opts.samePageEventId } : null,
   });
 }
 

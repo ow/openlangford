@@ -28,3 +28,24 @@ describe("meeting watch page eligibility", () => {
     }
   });
 });
+
+describe("meeting watch page structured data", () => {
+  it("keeps video markup and recap navigation without an orphan Event", async () => {
+    const { meta } = await import("../../app/routes/meeting-watch");
+    const recapPath = "/meetings/2025-12-01-regular-council";
+    const entries = meta({
+      data: {
+        title: "Regular Council Meeting", date: "December 1, 2025", meetingDate: "2025-12-01",
+        path: recapPath + "/watch", recapPath, officialUrl: official, mediaUrl: media,
+        poster: "https://openlangford.ca/api/og-image?title=meeting", durationSeconds: 3600,
+      },
+    } as Parameters<typeof meta>[0])!;
+    const markup = JSON.stringify(entries);
+    expect(markup).toContain("VideoObject");
+    expect(markup).toContain(media);
+    expect(markup).toContain("BreadcrumbList");
+    expect(markup).toContain(recapPath);
+    expect(markup).not.toContain("recordedAt");
+    expect(markup).not.toContain("#event");
+  });
+});
