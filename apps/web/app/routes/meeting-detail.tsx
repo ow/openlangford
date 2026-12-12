@@ -51,14 +51,16 @@ export const meta: Route.MetaFunction = ({ data }) => {
   const date = recordDate(m.meeting_date);
   // The meeting's own highlights or summary, not boilerplate (lib/meeting-description.ts).
   const description = meetingDescription(m);
+  const event = meetingEvent({ ...m, title: `${m.title} — ${date}` }, meetingPath(m), metaDescription(description));
   return [
     // Rendered share card (frame + highlights) when the pipeline has made one; else the generated card.
     ...pageMeta(`${m.title} — ${date}`, description, meetingPath(m, ""), "article", { image: rewriteImageUrl(m.meta?.share_card?.url) }),
     markdownAlternate(meetingPath(m, "/summary.md")),
     jsonLd(
-      meetingEvent({ ...m, title: `${m.title} — ${date}` }, meetingPath(m), metaDescription(description)),
+      event,
       ...[meetingVideo(m, meetingPath(m), {
         description: metaDescription(description),
+        samePageEventId: String(event["@id"]),
         thumbnailUrl: rewriteImageUrl(m.meta?.poster?.url) || ogImageUrl(`${m.title}`, { subtitle: date, type: "meeting" }),
         // Many recordings have no stored length; the transcript's last timestamp is close.
         durationSeconds: m.video_duration_seconds || (data?.transcript?.length ? data.transcript[data.transcript.length - 1].end_time : null),

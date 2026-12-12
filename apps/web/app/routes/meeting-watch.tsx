@@ -72,7 +72,7 @@ export const meta: Route.MetaFunction = ({ data: watch }) => {
     title: watch.title, meeting_date: watch.meetingDate, video_url: watch.officialUrl,
   }, watch.path, {
     description, thumbnailUrl: watch.poster, durationSeconds: watch.durationSeconds,
-    contentUrl: watch.mediaUrl, recordedAtPath: watch.recapPath,
+    contentUrl: watch.mediaUrl,
   });
   return [
     ...pageMeta(name, description, watch.path, "video.other"),
