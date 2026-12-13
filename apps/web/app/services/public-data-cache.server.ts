@@ -23,16 +23,16 @@ type Scope = {
   /** Optional global second tier (wrangler binding PUBLIC_CACHE). Absent: Cache API only. */
   kv?: KVNamespace;
   states: Set<CacheState>;
+  inFlight: Map<string, Promise<unknown>>;
 };
 type Entry<T> = { stamp: string; storedAt: number; value: T };
 
 const storage = new AsyncLocalStorage<Scope>();
-const inFlight = new Map<string, Promise<unknown>>();
 const TTL_SECONDS = 300;
 
 /** Request-scoped metadata only; user/session/root loader data never enter this cache. */
-export async function withPublicDataCache(scope: Omit<Scope, "states">, render: () => Promise<Response>): Promise<Response> {
-  const context: Scope = { ...scope, states: new Set() };
+export async function withPublicDataCache(scope: Omit<Scope, "states" | "inFlight">, render: () => Promise<Response>): Promise<Response> {
+  const context: Scope = { ...scope, states: new Set(), inFlight: new Map() };
   return storage.run(context, async () => {
     const response = await render();
     if (!context.states.size) return response;
@@ -109,10 +109,10 @@ export async function publicData<T>(key: string, compute: () => Promise<T>, cach
     try { await kv.put(await kvName(prefix, key), JSON.stringify(entry), { expirationTtl: Math.max(60, staleLimit) }); } catch { /* best effort */ }
   };
 
-  // Compute (or, in the background, first try KV) and store; one fill per key and stamp per isolate.
+  // Coalesce only within one request; another request must not await this request’s I/O.
   const refresh = (checkKv: boolean): Promise<T> => {
     const flightKey = `${request.url}@${stamp}`;
-    let pending = inFlight.get(flightKey) as Promise<T> | undefined;
+    let pending = scope.inFlight.get(flightKey) as Promise<T> | undefined;
     if (!pending) {
       pending = (async () => {
         if (checkKv) {
@@ -126,8 +126,8 @@ export async function publicData<T>(key: string, compute: () => Promise<T>, cach
           scope.waitUntil(writeKv(entry));
         }
         return value;
-      })().finally(() => inFlight.delete(flightKey));
-      inFlight.set(flightKey, pending);
+      })().finally(() => scope.inFlight.delete(flightKey));
+      scope.inFlight.set(flightKey, pending);
     }
     return pending;
   };

@@ -56,3 +56,31 @@ it("does not keep a failed video setting read, and keeps a good one", async () =
   await settle(); await within("1", () => getVideoSourceSetting(supabase, "langford"));
   expect(from).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [503, "PGRST002"],
+  [504, "PGRST003"],
+  [0, "NetworkError"],
+])("passes temporary municipality failure %s %s as a retryable 503 without caching", async (status, code) => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const query = { select: () => query, eq: () => query, single: async () => ({ data: null, error: { code, message: "private provider detail" }, status }) };
+    const response = await within("1", () => getMunicipality({ from: () => query } as any)).catch((error) => error);
+    expect(response).toBeInstanceOf(Response);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(await response.text()).toBe("Service Unavailable");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private provider detail");
+    await settle();
+    expect(entries.size).toBe(0);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("does not treat a missing municipality or a bad schema query as a temporary outage", async () => {
+  for (const code of ["PGRST116", "42703"]) {
+    const query = { select: () => query, eq: () => query, single: async () => ({ data: null, error: { code }, status: code === "PGRST116" ? 406 : 400 }) };
+    await expect(getMunicipality({ from: () => query } as any)).rejects.toThrow("Municipality not found");
+  }
+});

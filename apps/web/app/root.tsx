@@ -7,6 +7,7 @@ import { getSearchBudgetForDisplay } from "./services/search-budget.server";
 import { SITE_NAME } from "./lib/site-name";
 import { SITE_ORIGIN } from "./lib/og";
 import { canonicalUrl } from "./lib/canonical";
+import { NO_STORE } from "./lib/cache-policy";
 import { DEFAULT_MUNICIPALITY } from "./lib/site-config";
 import {
   isRouteErrorResponse,
@@ -85,7 +86,10 @@ export const meta: Route.MetaFunction = ({ matches, error }) => {
 export const headers: Route.HeadersFunction = ({ parentHeaders, errorHeaders }) => {
   const headers = new Headers(parentHeaders);
   const retryAfter = errorHeaders?.get("Retry-After");
-  if (retryAfter) headers.set("Retry-After", retryAfter);
+  if (retryAfter) {
+    headers.set("Retry-After", retryAfter);
+    headers.set("Cache-Control", NO_STORE);
+  }
   return headers;
 };
 
@@ -263,31 +267,40 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 
   const is404 = isRouteErrorResponse(error) && error.status === 404;
   const is403 = isRouteErrorResponse(error) && error.status === 403;
+  const is503 = isRouteErrorResponse(error) && error.status === 503;
   return (
     <div className="min-h-screen flex flex-col">
     <Navbar />
     <main className="flex-1 bg-zinc-50">
       <div className="container mx-auto max-w-xl px-4 py-24 text-center">
-        <p className="text-sm font-semibold text-brand-700">{is404 ? "404" : is403 ? "403" : "Something went wrong"}</p>
+        {!is503 && <p className="text-sm font-semibold text-brand-700">{is404 ? "404" : is403 ? "403" : "Something went wrong"}</p>}
         <h1 className="mt-2 text-3xl font-extrabold tracking-tight text-zinc-900 md:text-4xl">
-          {is404 ? "We couldn't find that page" : is403 ? "Access restricted" : "This page didn't load"}
+          {is404 ? "We couldn't find that page" : is403 ? "Access restricted" : is503 ? "Open Langford is temporarily down" : "This page didn't load"}
         </h1>
         <p className="mt-3 text-base text-zinc-600">
           {is404
             ? "It may have moved, or the link might be wrong."
             : is403 ? "Your account does not have permission to open this page. Admin access requires an explicitly authorized account."
-            : details}
+            : is503 ? "You can still find agendas, minutes and recordings in the City’s official meeting portal." : details}
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <a href="/" className="rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
-            Go home
-          </a>
-          <a href="/meetings" className="rounded-full border border-zinc-200 bg-surface px-4 py-2 text-sm font-semibold text-zinc-700 hover:border-brand-300 hover:text-brand-700">
-            Browse meetings
-          </a>
-          <a href="/search" className="rounded-full border border-zinc-200 bg-surface px-4 py-2 text-sm font-semibold text-zinc-700 hover:border-brand-300 hover:text-brand-700">
-            Search
-          </a>
+          {is503 ? (
+            <a href={DEFAULT_MUNICIPALITY.meetingPortalUrl} className="rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+              Open official meeting records
+            </a>
+          ) : (
+            <>
+              <a href="/" className="rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700">
+                Go home
+              </a>
+              <a href="/meetings" className="rounded-full border border-zinc-200 bg-surface px-4 py-2 text-sm font-semibold text-zinc-700 hover:border-brand-300 hover:text-brand-700">
+                Browse meetings
+              </a>
+              <a href="/search" className="rounded-full border border-zinc-200 bg-surface px-4 py-2 text-sm font-semibold text-zinc-700 hover:border-brand-300 hover:text-brand-700">
+                Search
+              </a>
+            </>
+          )}
         </div>
         {stack && (
           <pre className="mt-10 w-full overflow-x-auto rounded-xl border border-zinc-200 bg-surface p-4 text-left text-xs text-zinc-600">

@@ -77,6 +77,7 @@ export async function loader({ request, context }: { request: Request; context?:
       incomingCouncil,
     }, { headers });
   } catch (error) {
+    if (error instanceof Response && error.status === 503) throw error;
     console.error("Error loading home data:", error);
     throw new Response("Error loading dashboard", { status: 500 });
   }
