@@ -27,12 +27,17 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it("shares public summaries outside the origin, coalesces concurrent fills, and serves stale while refreshing after expiry", async () => {
+it("coalesces fills in the same request, shares resolved data, and serves stale while refreshing", async () => {
   let release!: (value: any) => void;
   const compute = vi.fn(() => new Promise(resolve => { release = resolve; }));
-  const first = run("council:1:2026", compute); const second = run("council:1:2026", compute);
+  const inOneRequest = withPublicDataCache({
+    request: new Request("https://openlangford.ca/meetings"), stamp: "1000", waitUntil: job => jobs.push(job),
+  }, async () => Response.json(await Promise.all([
+    publicData("council:1:2026", compute), publicData("council:1:2026", compute),
+  ])));
   await vi.waitFor(() => expect(compute).toHaveBeenCalledTimes(1)); release({ public: "A summary" });
-  await Promise.all([first, second]); await settle();
+  expect(await (await inOneRequest).json()).toEqual([{ public: "A summary" }, { public: "A summary" }]);
+  await settle();
   const hit = await run("council:1:2026", compute, { headers: { Cookie: "ph_phc_test_posthog=another-visitor" } });
   expect(state(hit)).toBe("HIT"); expect(await hit.json()).toEqual({ public: "A summary" });
   expect(compute).toHaveBeenCalledTimes(1);
@@ -43,6 +48,25 @@ it("shares public summaries outside the origin, coalesces concurrent fills, and 
   await settle(); expect(compute).toHaveBeenCalledTimes(2);
   const refreshed = await run("council:1:2026", compute);
   expect(state(refreshed)).toBe("HIT"); expect(await refreshed.json()).toEqual({ public: "Corrected summary" });
+});
+
+it("finishes a different request even when the original cold fill is still pending or aborts", async () => {
+  let abort!: (reason: Error) => void;
+  const owner = vi.fn(() => new Promise((_, reject) => { abort = reject; }));
+  const first = run("meetings:1", owner).catch((error) => error);
+  await vi.waitFor(() => expect(owner).toHaveBeenCalledTimes(1));
+
+  const follower = vi.fn(async () => ({ public: "independent fill" }));
+  const second = run("meetings:1", follower);
+  await vi.waitFor(() => expect(follower).toHaveBeenCalledTimes(1));
+  expect(await (await second).json()).toEqual({ public: "independent fill" });
+  abort(new Error("originating request disconnected"));
+  expect((await first).message).toBe("originating request disconnected");
+
+  await settle();
+  const hit = await run("meetings:1", follower);
+  expect(state(hit)).toBe("HIT");
+  expect(follower).toHaveBeenCalledTimes(1);
 });
 
 it("keys data by content stamp, not deployment: a newer stamp serves stale then refreshes; an older isolate's stamp reads newer data as fresh", async () => {

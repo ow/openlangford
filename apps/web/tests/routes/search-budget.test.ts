@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loader as search } from "~/routes/api.search";
+import { getSearchBudgetForDisplay } from "~/services/search-budget.server";
 import { loader as askGet, action as askPost } from "~/routes/api.ask";
 
 const mocks = vi.hoisted(() => ({
@@ -70,4 +71,21 @@ describe("public AI search budget", () => {
     expect(await response.text()).toContain('"type":"budget_exhausted"');
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
+});
+
+it("shares only a resolved root quota display, never a pending RPC", async () => {
+  let abort!: (reason: Error) => void;
+  const allowed = { allowed: true, remaining: 36, resets_at: "2026-10-20T07:00:00Z" };
+  mocks.rpc
+    .mockImplementationOnce(() => new Promise((_, reject) => { abort = reject; }))
+    .mockResolvedValueOnce({ data: [allowed], error: null });
+
+  const owner = getSearchBudgetForDisplay("37", 0);
+  const follower = getSearchBudgetForDisplay("37", 100);
+  expect(mocks.rpc).toHaveBeenCalledTimes(2);
+  abort(new Error("originating request disconnected"));
+  expect((await owner).available).toBe(false);
+  expect(await follower).toMatchObject({ available: true, remaining: 36 });
+  expect(await getSearchBudgetForDisplay("37", 900)).toMatchObject({ available: true, remaining: 36 });
+  expect(mocks.rpc).toHaveBeenCalledTimes(2);
 });
