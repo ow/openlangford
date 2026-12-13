@@ -100,6 +100,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       loadError: false,
     }, statsComplete && bounds ? undefined : { headers: DEGRADED_HEADERS });
   } catch (error) {
+    if (error instanceof Response && error.status === 503) throw error;
     console.error("Error loading meetings data:", error);
     return routeData({
       meetings: [],

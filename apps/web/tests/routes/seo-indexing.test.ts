@@ -150,6 +150,7 @@ describe("error responses", () => {
     expect(value(meta, "robots")).toBe("noindex");
     const headers = rootHeaders({ parentHeaders: new Headers(), errorHeaders: new Headers({ "Retry-After": "30" }), loaderHeaders: new Headers(), actionHeaders: new Headers() } as any) as Headers;
     expect(headers.get("Retry-After")).toBe("30");
+    expect(headers.get("Cache-Control")).toBe("no-store");
   });
   it("tells a failed query (503, Retry-After) from a missing row (404)", async () => {
     expect(loaderFailure({ code: "PGRST116", message: "0 rows" }, "Bylaw Not Found").status).toBe(404);
