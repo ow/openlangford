@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { discoverCalendarEvents, syncCalendar, CALENDAR_URL } from "../../app/services/calendar-sync";
 import schedule from "../../app/data/langford-schedule-2026.json";
+import schedule2027 from "../../app/data/langford-schedule-2027.json";
+const pdf2027 = readFileSync(new URL("../fixtures/langford-2027-calendar.pdf", import.meta.url));
 // Retained official PDF bytes verify the reviewed fallback's hash, not a reimplementation of discovery.
 const pdf = readFileSync(new URL("../fixtures/langford-2026-calendar.pdf", import.meta.url));
 const event = { ID: "11111111-1111-4111-a111-111111111111", StartDate: "2026/11/23 19:00:00", MeetingType: "Council Meeting", MeetingName: "Council Meeting" };
@@ -11,7 +13,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-20T16:00:00Z")); rows = []; pdfBytes = pdf;
   fetchMock = vi.fn(async (url: string) => url === CALENDAR_URL
-    ? Response.json({ d: rows }) : new Response(pdfBytes as BodyInit));
+    ? Response.json({ d: rows }) : new Response((url === schedule2027.sourceUrl ? pdf2027 : pdfBytes) as BodyInit));
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -79,4 +81,33 @@ it("does no network work when an earlier run holds the lease", async () => {
   const db = {rpc:vi.fn(async () => ({data:null,error:null}))};
   expect(await syncCalendar(db as any,"cron")).toEqual({skipped:"another calendar sync is active"});
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("publishes all 19 City regular council dates at six local time without widening eSCRIBE", async () => {
+  const now = new Date("2026-12-14T22:00:00Z");
+  rows = [{ ...event, StartDate: "2027/01/12 18:00:00" }, {
+    ...event, ID: "22222222-2222-4222-a222-222222222222", StartDate: "2027/12/07 18:00:00"
+  }];
+  const result = await discoverCalendarEvents(now);
+  expect(result.warnings).toEqual([]);
+  expect(result.events.map(e => e.meeting_date)).toEqual([
+    "2027-01-12", "2027-02-02", "2027-02-16", "2027-03-02",
+    "2027-04-06", "2027-04-20", "2027-05-04", "2027-05-18",
+    "2027-06-01", "2027-06-15", "2027-07-20", "2027-08-17",
+    "2027-09-07", "2027-09-28", "2027-10-05", "2027-10-19",
+    "2027-11-02", "2027-11-16", "2027-12-07",
+  ]);
+  expect(result.events.every(e => e.start_time === "18:00" && e.type === "Regular Council" && !e.cancelled)).toBe(true);
+  expect(result.events[0].source_type).toBe("escribe");
+  expect(result.events.at(-1)?.source_url).toBe(schedule2027.sourceUrl);
+  expect(fetchMock).not.toHaveBeenCalledWith(schedule.sourceUrl, expect.anything());
+});
+
+it("does not import 2027 fallback on changed bytes, but keeps published entries", async () => {
+  rows = [{ ...event, StartDate: "2027/01/12 18:00:00" }];
+  fetchMock.mockImplementation(async (url: string) => url === CALENDAR_URL
+    ? Response.json({d: rows}) : new Response("changed annual schedule"));
+  const result = await discoverCalendarEvents(new Date("2026-12-14T22:00:00Z"));
+  expect(result.events).toEqual([expect.objectContaining({source_type: "escribe", meeting_date: "2027-01-12"})]);
+  expect(result.warnings).toHaveLength(1);
 });
