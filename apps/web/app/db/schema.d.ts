@@ -1335,6 +1335,7 @@ export interface RagTraces {
 export interface RealtimeMessages {
   binary_payload: Buffer | null;
   event: string | null;
+  expires_at: Timestamp | null;
   extension: string;
   id: Generated<string>;
   inserted_at: Generated<Timestamp>;
