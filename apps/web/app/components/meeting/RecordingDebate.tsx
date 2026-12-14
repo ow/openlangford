@@ -9,10 +9,10 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
       <h3 id={`recording-heading-${context.itemId}`} className="text-xl font-semibold leading-snug tracking-tight text-zinc-900">
         {context.title}
       </h3>
-      {context.intro && <p className="mt-2 max-w-prose text-sm leading-relaxed text-zinc-700">{context.intro}</p>}
+      {context.intro && <p className="mt-2 text-sm leading-relaxed text-zinc-700">{context.intro}</p>}
 
       <h4 className="mt-6 text-xs font-semibold tracking-wide text-zinc-600 uppercase">Inside the debate</h4>
-      <ol className="mt-2 max-w-2xl list-none" role="list">
+      <ol className="mt-2 list-none" role="list">
         {context.points.map((point) => {
           const timestamp = [Math.floor(point.seconds / 3600), Math.floor((point.seconds % 3600) / 60), point.seconds % 60]
             .map((value, i) => i ? String(value).padStart(2, "0") : String(value)).join(":");
@@ -30,12 +30,12 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
                   } : undefined}
                   aria-label={`Watch "${point.title}" at ${timestamp}`}
                   className="group/watch inline-flex min-h-11 shrink-0 items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700">
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-brand-50 px-2 py-1 text-xs font-semibold tabular-nums text-brand-700 group-hover/watch:bg-brand-100">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-brand-50 px-2 py-1 text-xs font-semibold tabular-nums text-brand-700 group-hover/watch:bg-brand-100">
                     <Play className="size-3" aria-hidden="true" />{timestamp}
                   </span>
                 </a>
               </div>
-              <p className="-mt-0.5 max-w-prose text-sm leading-relaxed text-zinc-700">
+              <p className="-mt-0.5 text-sm leading-relaxed text-zinc-700">
                 {recordingPointText(point).map((part, index) => part.href ? (
                   <a key={index} href={part.href}
                     className="font-medium text-brand-700 underline underline-offset-2 hover:text-brand-800">
@@ -55,7 +55,7 @@ export function RecordingDebate({ context, watch }: { context: RecordingContext;
             {context.background.map((note) => (
               <li key={note.title}>
                 <h5 className="text-sm font-semibold text-zinc-900">{note.title}</h5>
-                <p className="mt-1 max-w-prose text-sm leading-relaxed text-zinc-700">{note.text}</p>
+                <p className="mt-1 text-sm leading-relaxed text-zinc-700">{note.text}</p>
                 <ul className="mt-1 flex list-none flex-wrap gap-x-3 text-xs">
                   {note.sources.map((source) => (
                     <li key={source.href}>
