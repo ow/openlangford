@@ -33,6 +33,7 @@ class CalendarSync(PostgresCase):
         self.sql((MIGRATION.parent / "20261020162205_47_16_calendar_document_reconciliation.sql").read_text())
         self.sql((Path(__file__).resolve().parents[2] / 'supabase/migrations/20261119150000_cancelled_calendar_placeholder.sql').read_text())
         self.sql((Path(__file__).resolve().parents[2] / 'supabase/migrations/20261123170000_reopen_same_source_calendar_agenda.sql').read_text())
+        self.sql((Path(__file__).resolve().parents[2] / 'supabase/migrations/20261214220300_accept_2027_regular_council_schedule.sql').read_text())
         self.date = self.sql("SELECT ((now() AT TIME ZONE 'America/Vancouver')::date+7)::text")[0]
         self.event = dict(source_type='official_schedule', source_id='reviewed-entry', meeting_date=self.date,
                           title='Regular Council', type='Regular Council', organization_name='Council',
@@ -235,3 +236,18 @@ class CalendarSync(PostgresCase):
                 self.assertIn('Possible calendar reschedule requires review before ingestion', error)
                 self.assertEqual(self.sql('SELECT count(*) FROM meetings')[0], '2')
                 self.assertEqual(self.sql("SELECT count(*) FROM source_meetings WHERE source_type='escribe' AND ingested_meeting_id IS NOT NULL")[0], '0')
+
+    def test_full_year_only_for_the_reviewed_regular_schedule(self):
+        far_date = self.sql("SELECT ((now() AT TIME ZONE 'America/Vancouver')::date+181)::text")[0]
+        if not far_date.startswith("2027-"):
+            self.skipTest("This time-relative 2027 publication check is outside its deployment window")
+        for changed in [{}, {'source_type':'escribe','source_url':'https://pub-langford.escribemeetings.com/meetingscalendarview.aspx'}]:
+            self.sql('TRUNCATE calendar_sync_state')
+            self.apply([{**self.event, 'meeting_date':far_date, **changed}], success=False)
+        self.sql('TRUNCATE calendar_sync_state')
+        official = {**self.event, 'meeting_date':far_date, 'start_time':'18:00',
+                    'source_url':'https://langford.ca/wp-content/uploads/2026/12/2027-Council-Year-Calendar.pdf'}
+        self.apply([{**official, 'start_time':'14:00'}], success=False)
+        self.sql('TRUNCATE calendar_sync_state')
+        self.assertEqual(json.loads(self.apply([official])[0])['created'], 1)
+        self.assertEqual(json.loads(self.apply([official])[0])['created'], 0)

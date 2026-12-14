@@ -1,0 +1,159 @@
+{
+  "sourceUrl": "https://langford.ca/wp-content/uploads/2026/12/2027-Council-Year-Calendar.pdf",
+  "sha256": "67efae3c8bc77da986b3b508f980800f59c0b647993659ab6c8f8f80f545c111",
+  "reviewedAt": "2026-12-14",
+  "events": [
+    {
+      "source_id": "2027-01-12:regular-council",
+      "meeting_date": "2027-01-12",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-02-02:regular-council",
+      "meeting_date": "2027-02-02",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-02-16:regular-council",
+      "meeting_date": "2027-02-16",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-03-02:regular-council",
+      "meeting_date": "2027-03-02",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-04-06:regular-council",
+      "meeting_date": "2027-04-06",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-04-20:regular-council",
+      "meeting_date": "2027-04-20",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-05-04:regular-council",
+      "meeting_date": "2027-05-04",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-05-18:regular-council",
+      "meeting_date": "2027-05-18",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-06-01:regular-council",
+      "meeting_date": "2027-06-01",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-06-15:regular-council",
+      "meeting_date": "2027-06-15",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-07-20:regular-council",
+      "meeting_date": "2027-07-20",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-08-17:regular-council",
+      "meeting_date": "2027-08-17",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-09-07:regular-council",
+      "meeting_date": "2027-09-07",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-09-28:regular-council",
+      "meeting_date": "2027-09-28",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-10-05:regular-council",
+      "meeting_date": "2027-10-05",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-10-19:regular-council",
+      "meeting_date": "2027-10-19",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-11-02:regular-council",
+      "meeting_date": "2027-11-02",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-11-16:regular-council",
+      "meeting_date": "2027-11-16",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    },
+    {
+      "source_id": "2027-12-07:regular-council",
+      "meeting_date": "2027-12-07",
+      "title": "Regular Council Meeting",
+      "type": "Regular Council",
+      "organization_name": "Council",
+      "start_time": "18:00"
+    }
+  ]
+}

@@ -11,12 +11,13 @@ required. Existing non-calendar scheduled-handler behavior is preserved.
   supplies event GUIDs and local calendar timestamps. Only known Langford council
   and committee categories are allowed. Initial publication is today through
   180 days ahead, using America/Vancouver civil dates.
-- The eSCRIBE response currently omits the remaining annual schedule. The
-  reviewed `apps/web/app/data/langford-schedule-2026.json` contains six remaining
-  dates from the City's official colour-coded annual PDF. Its SHA-256 must match
-  the freshly downloaded PDF before those entries are used. This is **not
-  automatic PDF parsing**. Changed bytes are held for human review. Review and
-  update the manifest/hash when the City publishes changes or a new year.
+- eSCRIBE can omit future dates in the annual schedule. The reviewed manifests
+  in `apps/web/app/data/langford-schedule-*.json` are pinned to the exact bytes of
+  the City's annual colour-coded calendars. The 2027 manifest covers the 19 blue
+  regular council dates at 6 p.m. only; conferences and the separate committee
+  dates aren't regular council meetings. Its reviewed dates can be published
+  up to 400 days ahead, with the other sources still bounded at 180 days. If a
+  PDF changes, the fallback for that year is held for human review.
 - There are at most 64 proposed events, 500 input records, 2 MB per response,
   three fetch attempts per source and 10-second request timeouts. Failed fetches
   never replace good schedule data with an empty/cancelled calendar.

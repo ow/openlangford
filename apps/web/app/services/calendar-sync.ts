@@ -1,6 +1,10 @@
-import schedule from "../data/langford-schedule-2026.json";
+import schedule2026 from "../data/langford-schedule-2026.json";
+import schedule2027 from "../data/langford-schedule-2027.json";
+
 import { civicToday } from "../lib/council-terms";
 import type { SupabaseClient } from "@supabase/supabase-js";
+
+const ANNUAL_SCHEDULES = [schedule2026, schedule2027];
 
 export const CALENDAR_CRON = "17 */12 * * *";
 export const CALENDAR_URL = "https://pub-langford.escribemeetings.com/MeetingsCalendarView.aspx/GetCalendarMeetings";
@@ -95,17 +99,26 @@ export async function discoverCalendarEvents(now = new Date()) {
   }
   // The PDF encodes meeting categories by colour. Use a human-reviewed, hash-pinned
   // manifest; a changed PDF is held for review, never interpreted by an LLM/OCR.
-  try {
-    const pdf = await fetchSource(schedule.sourceUrl, {});
-    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", pdf.buffer as ArrayBuffer))].map(b => b.toString(16).padStart(2, "0")).join("");
-    if (hash !== schedule.sha256) warnings.push("Annual calendar changed: reviewed schedule fallback held pending review");
-    else for (const event of schedule.events) {
-      if (event.meeting_date < today || event.meeting_date > until) continue;
-      // A published event takes precedence over the annual schedule for its date/type/org.
-      if (events.some(e => e.meeting_date === event.meeting_date && e.type === event.type && e.organization_name === event.organization_name)) continue;
-      events.push({ ...event, source_type: "official_schedule", source_url: schedule.sourceUrl, cancelled: false });
-    }
-  } catch { warnings.push("Annual calendar unavailable: retaining previously verified schedule"); }
+  // The live agenda feed stays bounded at 180 days. Reviewed annual schedules
+  // can publish the complete following year without speculative live-feed rows.
+  const annualEnd = new Date(`${today}T12:00:00Z`);
+  annualEnd.setUTCDate(annualEnd.getUTCDate() + 400);
+  const annualUntil = annualEnd.toISOString().slice(0, 10);
+  for (const schedule of ANNUAL_SCHEDULES) {
+    if (today < schedule.reviewedAt) continue;
+    const eligibleEvents = schedule.events.filter(e => e.meeting_date >= today && e.meeting_date <= (schedule === schedule2027 ? annualUntil : until));
+    if (!eligibleEvents.length) continue;
+    try {
+      const pdf = await fetchSource(schedule.sourceUrl, {});
+      const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", pdf.buffer as ArrayBuffer))].map(b => b.toString(16).padStart(2, "0")).join("");
+      if (hash !== schedule.sha256) warnings.push("Annual calendar changed: reviewed schedule fallback held pending review");
+      else for (const event of eligibleEvents) {
+        // Published eSCRIBE identity wins over a same-day annual placeholder.
+        if (events.some(e => e.meeting_date === event.meeting_date && e.type === event.type && e.organization_name === event.organization_name)) continue;
+        events.push({ ...event, source_type: "official_schedule", source_url: schedule.sourceUrl, cancelled: false });
+      }
+    } catch { warnings.push("Annual calendar unavailable: retaining previously verified schedule"); }
+  }
   if (events.length > 64) throw new Error("Calendar batch exceeds bounded import size");
   return { checked_at: now.toISOString(), events, warnings };
 }
