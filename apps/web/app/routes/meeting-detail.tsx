@@ -611,7 +611,7 @@ function MeetingDetailContent({ loaderData }: any) {
           }
           note={
             <>
-              {recap && <p className="mt-2 text-sm text-zinc-600"><strong className="text-amber-900">Awaiting official minutes.</strong>{" "}This recap is based on the City’s recording and transcript.</p>}
+              {recap && <p className="mt-2 text-sm text-zinc-600"><strong className="text-amber-900">{recap.draftMinutesUrl ? "Awaiting adoption of the minutes." : "Awaiting official minutes."}</strong>{" "}This recap is based on the City’s recording and transcript{recap.draftMinutesUrl && <>, and checked against the City’s{" "}<a className="underline underline-offset-2" href={recap.draftMinutesUrl}>draft minutes</a></>}.</p>}
               <CalendarProvenance meeting={meeting} />
             </>
           }

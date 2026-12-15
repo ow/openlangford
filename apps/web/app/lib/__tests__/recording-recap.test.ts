@@ -17,6 +17,16 @@ describe("recording recap", () => {
     expect(recordingRecap(meta, { status: "Cancelled", has_minutes: false })).toBeNull();
   });
 
+  it("allows a draft minutes citation without changing recap eligibility", () => {
+    const draftMinutesUrl = "https://pub-langford.escribemeetings.com/FileStream.ashx?DocumentId=19651";
+    const withDraft = (url: string) => ({ recording_recap: { ...meta.recording_recap, draftMinutesUrl: url } });
+    expect(recordingRecap(withDraft(draftMinutesUrl), {})?.draftMinutesUrl).toBe(draftMinutesUrl);
+    expect(recordingRecap(withDraft(draftMinutesUrl), { has_minutes: true })).toBeNull();
+    for (const unsafe of [draftMinutesUrl + "&next=other", "https://pub-langford.escribemeetings.com.evil.test/FileStream.ashx?DocumentId=19651", "javascript:alert(1)"]) {
+      expect(recordingRecap(withDraft(unsafe), {})?.draftMinutesUrl).toBeUndefined();
+    }
+  });
+
   it("does not render arbitrary URL schemes, new hosts or duplicate timeline IDs", () => {
     for (const url of ["javascript:alert(1)", "https://example.test/meeting.mp4", "https://video.isilive.ca.evil.test/langford/meeting.mp4"]) {
       expect(recordingRecap({ recording_recap: { recordingUrl: url, entries: [entry] } }, {})).toBeNull();
