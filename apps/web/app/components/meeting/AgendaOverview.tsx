@@ -369,12 +369,20 @@ function AgendaItemRow({
   const mentions = paragraphs.map((paragraph) => findAgendaTopicMention(paragraph, topicTitle));
   const inlineAt = mentions.findIndex(Boolean);
   const topicLinkClass = "font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current";
-  const topicFallback = topicHref && inlineAt === -1 && (
-    <Link to={topicHref} aria-label={`${topicTitle} timeline`} className={topicLinkClass}>
-      <History aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
-      {topicTitle}
-    </Link>
-  );
+  const renderTopicLink = (label: string, fallback = false) => {
+    const firstSpace = label.search(/\s/u);
+    const firstWordEnd = firstSpace < 0 ? label.length : firstSpace;
+    return topicHref && (
+      <Link to={topicHref} aria-label={fallback ? `${topicTitle} timeline` : undefined} className={topicLinkClass}>
+        <span className="whitespace-nowrap">
+          <History aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
+          {label.slice(0, firstWordEnd)}
+        </span>
+        {label.slice(firstWordEnd)}
+      </Link>
+    );
+  };
+  const topicFallback = inlineAt === -1 && renderTopicLink(topicTitle, true);
 
   return (
     <div className="relative scroll-mt-24" id={`item-${item.id}`} data-review-entry={`item-${item.id}`}>
@@ -506,7 +514,7 @@ function AgendaItemRow({
                       return (
                         <p key={i} className="whitespace-pre-line">
                           {mention && topicHref ? (
-                            <>{mention.before}<Link to={topicHref} className={topicLinkClass}>{mention.text}</Link>{mention.after}</>
+                            <>{mention.before}{renderTopicLink(mention.text)}{mention.after}</>
                           ) : paragraph}
                         </p>
                       );
