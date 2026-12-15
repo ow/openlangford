@@ -100,13 +100,13 @@ class AgendaItemRecord(BaseModel):
     )
     plain_english_summary: str | None = Field(
         None,
-        description="A single sentence summary of what this item IS for a layperson.",
+        description="One or two short sentences with the main verified takeaway of this item for a resident.",
     )
     related_address: list[str] | None = Field(
         None,
         description="Specific physical property addresses mentioned (e.g. ['123 Example Road']). Avoid highways, parks or whole neighbourhoods unless they are the primary specific subject.",
     )
-    description: str | None
+    description: str | None = Field(description="New source-backed context that adds to, rather than restates, the takeaway; null when there is none.")
     category: str = Field(
         description="The category of the item. Use 'Procedural' for routine meeting management (e.g., Approval of Agenda, Adjournment). Use substantive categories like 'Land Use', 'Finance', 'Engineering', 'Public Safety' etc. for items that involve policy decisions or community impact."
     )
@@ -150,6 +150,12 @@ class MeetingRefinement(BaseModel):
     items: list[AgendaItemRecord]
 
 
+# Shared by initial ingestion, agenda previews, and public summary writers.
+REPORT_TAKEAWAY_RULE = """For a substantive report, lead with its main verified finding or contrast, not that Council
+received it. Preserve the numbers, units, comparison and time periods when they are the finding. Attribute findings
+to the report; distinguish them from any proposal, decision or next step. Do not turn a guideline into a requirement.
+Apply this in any output language; localize wording and number formatting, not the underlying facts."""
+
 # --- Prompts ---
 
 SYSTEM_INSTRUCTION = f"""
@@ -165,7 +171,8 @@ You are a City Council Data Analyst. Your goal is to create a perfect, relationa
 2. **Meeting Summary**:
    - Return `summary` as 3-5 Markdown bullets ("- "), one decision or outcome per bullet. No heading, no intro or closing sentence, no JSON.
    - Order bullets by how much they matter to residents (money, land use, housing, taxes, services first).
-   - Keep each bullet under 18 words. Start with the outcome verb ("Approved", "Rejected", "Gave first reading to", "Directed staff to", "Deferred").
+   - {REPORT_TAKEAWAY_RULE}
+   - Keep each bullet under 18 words. For decisions, start with the outcome verb ("Approved", "Rejected", "Gave first reading to", "Directed staff to", "Deferred").
    - Write for residents, not insiders. Say what the decision does in everyday terms, then at most one short identifier in parentheses at the end, e.g. "Adopted new fees developers pay toward community amenities (Bylaw 2275)." or "Allowed reduced setbacks for the RCMP building expansion on Atkins Ave; Guiry opposed."
    - Leave out amendment numbers, policy codes (e.g. POL-0185-FIN), formal bylaw titles, quotation marks and ALL-CAPS labels like "(ADOPTION)". Spell out acronyms (say "development variance permit", not "DVP").
    - Name the street or neighbourhood when relevant and include dollar amounts.
@@ -186,6 +193,8 @@ You are a City Council Data Analyst. Your goal is to create a perfect, relationa
      * New Business, Question Period (even if empty)
      * Closed Meeting Resolution, Rising Report
      * Adjournment (MUST include the adjournment motion)
+   - Use the item summary for the takeaway; use its description only for additional evidence, explanation or next steps.
+     Do not repeat the summary verbatim or paraphrase it in the description.
    - Categorize items as "Procedural" if they are routine meeting management (e.g., Approval of Agenda, Adjournment). Use "Substantive" or specific categories (e.g., "Land Use", "Finance") for actual policy decisions.
 4. **Timestamps (CRITICAL)**:
    - `discussion_start_time`: The EXACT moment the chair *formally introduces* the item (e.g., "Moving on to item 8.1...").
@@ -353,16 +362,16 @@ def build_agenda_only_prompt(
        exact bylaw/application identifier, or unambiguous matching title.
        Read the matched material even if it is later in the packet. Do not
        borrow specifics from another item or guess which attachment belongs.
-    3. Lead the item's one-sentence plain_english_summary and any meeting
-       summary bullet with what is proposed or what it would change in everyday
-       language. Signal its provenance ("staff recommends", "the draft would")
+    3. Lead the item's plain_english_summary (one or two short sentences) and any meeting
+       summary bullet with what is proposed, what it would change, or what the matched report found.
+       {REPORT_TAKEAWAY_RULE} Signal its provenance ("staff recommends", "the draft would")
        when supported. For
        amendments, name the current-to-proposed change if supported; for other
        items, use concrete effects, places, amounts, or affected people when
        supported. A scheduled procedural stage (e.g., first three readings)
        is secondary; preserve it when relevant, not instead of the proposal.
-    4. Use description for additional, non-repetitive detail grounded in the
-       matching source. For major items with substantive reports, write two
+    4. Use description only for new detail grounded in the matching source. Do not repeat or
+       paraphrase the summary; leave description null when the source adds nothing. For major items with substantive reports, write two
        short paragraphs, roughly 60 to 130 words total when the evidence
        supports it. Explain the current situation, what would change, and who
        would notice. Then say what Council is being asked to do now, including

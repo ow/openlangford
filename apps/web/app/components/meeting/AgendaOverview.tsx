@@ -359,7 +359,7 @@ function AgendaItemRow({
   const isProcedural = item.category === "Procedural" && !item.is_controversial;
   const sources = isPlanned ? agendaSourceLinks(item.meta?.agenda_sources) : [];
   const copy = agendaItemCopy(item, isPlanned && !isProcedural, sources.length > 0);
-  const preview = copy.summary || (isPlanned && !isProcedural ? copy.description : null);
+  const preview = copy.summary || (isPlanned && !isProcedural ? copy.description?.split(/\n\s*\n/, 1)[0] : null);
   const matterLink = matter ? (
     <Link
       to={matterPath(matter)}
@@ -488,16 +488,24 @@ function AgendaItemRow({
               )}
               {!copy.summary && !copy.description && matterLink && <p className="text-sm">{matterLink}</p>}
 
-              {/* Plain English Summary */}
-              {copy.summary && (
+              {/* One continuous explanation: the takeaway, then supporting context. */}
+              {(copy.summary || copy.description) && (
                 <div className="space-y-1">
                   <h4 className="flex items-center gap-2 text-xs font-semibold text-zinc-500">
                     <Info className="w-3 h-3 text-brand-500" />
-                    {isPlanned ? "In plain language" : "Summary"}
+                    {isPlanned ? "In plain language" : copy.summary ? "Summary" : "Description"}
                   </h4>
-                  <p className="text-sm text-zinc-800 leading-relaxed pl-5">
-                    {copy.summary}{matterLink && <>{" "}{matterLink}</>}
-                  </p>
+                  <div className="space-y-2 pl-5 text-sm leading-relaxed text-zinc-800">
+                    {copy.summary && (
+                      <p>{copy.summary}{matterLink && <>{" "}{matterLink}</>}</p>
+                    )}
+                    {copy.description?.split(/\n\s*\n/).map((paragraph, i) => (
+                      <p key={i} className="whitespace-pre-line">
+                        {paragraph}{!copy.summary && i === 0 && matterLink && <>{" "}{matterLink}</>}
+                      </p>
+                    ))}
+                    {copy.stage && <p className="text-xs text-zinc-500">Scheduled: {copy.stage}.</p>}
+                  </div>
                 </div>
               )}
 
@@ -528,27 +536,6 @@ function AgendaItemRow({
                     note={notes?.letter}
                     className="pl-0.5"
                   />
-                </div>
-              )}
-
-              {/* Description fallback */}
-              {copy.description && (
-                <div className="space-y-1">
-                  <h4 className="text-xs font-semibold text-zinc-500">
-                    {isPlanned ? "More detail" : "Description"}
-                  </h4>
-                  <div className="space-y-2 pl-0.5 text-sm leading-relaxed text-zinc-600">
-                    {copy.description.split(/\n\s*\n/).map((paragraph, i) => (
-                      <p key={i} className="whitespace-pre-line">
-                        {paragraph}{!copy.summary && i === 0 && matterLink && <>{" "}{matterLink}</>}
-                      </p>
-                    ))}
-                  </div>
-                  {copy.stage && (
-                    <p className="text-xs text-zinc-500 pl-0.5">
-                      Scheduled: {copy.stage}.
-                    </p>
-                  )}
                 </div>
               )}
 

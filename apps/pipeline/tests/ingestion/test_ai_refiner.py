@@ -248,3 +248,16 @@ class TestPydanticModels:
             timestamp=1234.5,
         )
         assert ks.statement_type == "claim"
+
+
+def test_report_takeaway_rule_applies_to_initial_and_future_summary_paths():
+    from pipeline.ingestion.ai_refiner import REPORT_TAKEAWAY_RULE
+    from pipeline.ingestion.meeting_highlights import SYSTEM as HIGHLIGHTS_SYSTEM
+    from pipeline.ingestion.summary import build_summary_prompt
+
+    agenda_prompt = build_agenda_only_prompt("Staff progress report", None, None, None)
+    for prompt in (SYSTEM_INSTRUCTION, agenda_prompt, HIGHLIGHTS_SYSTEM,
+                   build_summary_prompt({}, "", "", "")):
+        assert REPORT_TAKEAWAY_RULE in prompt
+    assert "Do not repeat or" in agenda_prompt
+    assert "leave description null" in agenda_prompt

@@ -62,6 +62,13 @@ Each prompt appends the matching block from `shared/glossary.json` (`pipeline/ai
 
 When editing a prompt, decide which layer it is before changing its wording. Moving a record-layer prompt to plain language breaks the checks that read it; copying record-layer wording into a resident-layer prompt breaks the guide. When a glossary `we_write` line changes, bump `shared/glossary.json` `version` and the version of each resident-register stage, then run them with `--stale`.
 
+## Report findings and agenda detail
+
+- Use the same rule for a recording recap, a meeting summary or an agenda preview: lead with what the report found, not that it was received. For example, “1,535 net new homes in year one, but only six below-market rentals” tells residents something “Council received the report” does not.
+- Keep counts attached to the correct measure and period. A first-year requirement is not a five-year guideline. In any output language, translate the words, not the facts.
+- Write one explanation in two layers. The short item summary must carry the finding on its own. The supporting paragraphs add the comparison, method, implications or next step. If they only paraphrase the lead, cut them. A contents label is a short topic phrase, not a second summary.
+- For a recording recap, check the staff report or recording and keep the council action separate from the report's findings. If evidence is missing, don't fill in the gap.
+
 ## Quick check before shipping text
 
 - Would a neighbour understand it without opening another page?

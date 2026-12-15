@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from supabase import Client
 
 from pipeline import ai
+from pipeline.ingestion.ai_refiner import REPORT_TAKEAWAY_RULE
 from pipeline.ingestion.manual_edits import keep_manual_highlights
 from pipeline.ai import glossary
 from pipeline.ingestion.record_sources import CHECK_RULE, RECORD_RULE, meeting_transcript
@@ -73,6 +74,7 @@ Style rules (from the site's writing guide):
 - Style rule 2, "Most important first. Lead with the outcome and who it affects. Dates, counts, sources and caveats go last, if at all."
   Rank: budget and property taxes, housing and big developments, rezoning of named places, services, fees and fines, parks and roads.
   Procedural business (agenda, minutes, going in camera, adjournment, receiving reports) comes last or not at all. Combine closely related decisions (a budget and its tax rates) into one bullet.
+- """ + REPORT_TAKEAWAY_RULE + """
 - Style rule 3, "Everyday words. Write "garbage" not "solid waste", "passed" not "adopted", "rules" not "regulations". If a term can't be avoided, explain it in a few words the first time."
 - Style rule 4, "Explain process instead of naming it. "Moved the 2026 budget one step from final approval", not "gave first, second and third reading". "Made final", not "adopted at fourth reading"."
   - third reading (with or without first and second) -> "moved to [what the bylaw would do], one step from final approval" (a verb, as in

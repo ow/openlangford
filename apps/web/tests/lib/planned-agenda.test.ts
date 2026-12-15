@@ -35,3 +35,15 @@ describe("upcoming meeting summaries", () => {
       .toEqual({ agenda_sources: [valid] });
   });
 });
+
+it("drops a repeated lead without losing supporting context, in any script", () => {
+  const summary = "La ville a ajouté 1 535 logements.";
+  const details = "Le rapport compte aussi 63 démolitions.";
+  expect(agendaItemCopy({ title: "Logement", plain_english_summary: summary,
+    description: "La ville a ajoute\u0301 1 535 logements\n\n" + details }, true, true).description).toBe(details);
+  expect(agendaItemCopy({ title: "住房", plain_english_summary: "新建了六套住房。",
+    description: "新建了六套住房。\n\n市议会将公布报告。" }, true, true).description).toBe("市议会将公布报告。");
+  const different = "Le montant est de 1,25.";
+  expect(agendaItemCopy({ title: "Budget", plain_english_summary: "Le montant est de 1.25.",
+    description: different }, true, true).description).toBe(different);
+});
