@@ -370,15 +370,28 @@ function AgendaItemRow({
   const inlineAt = mentions.findIndex(Boolean);
   const topicLinkClass = "font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current";
   const renderTopicLink = (label: string, fallback = false) => {
-    const firstSpace = label.search(/\s/u);
-    const firstWordEnd = firstSpace < 0 ? label.length : firstSpace;
+    // Only group the word next to the icon, so long topic names can still wrap naturally.
+    const wordEdge = fallback
+      ? label.search(/\s/u)
+      : label.match(/\S+$/u)?.index ?? 0;
+    const icon = <History aria-hidden="true" className="size-3.5 shrink-0" />;
     return topicHref && (
       <Link to={topicHref} aria-label={fallback ? `${topicTitle} timeline` : undefined} className={topicLinkClass}>
-        <span className="whitespace-nowrap">
-          <History aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
-          {label.slice(0, firstWordEnd)}
-        </span>
-        {label.slice(firstWordEnd)}
+        {fallback ? (
+          <>
+            <span className="inline-flex items-center gap-1 align-baseline whitespace-nowrap">
+              {icon}<span className="underline decoration-inherit">{wordEdge < 0 ? label : label.slice(0, wordEdge)}</span>
+            </span>
+            {wordEdge < 0 ? null : label.slice(wordEdge)}
+          </>
+        ) : (
+          <>
+            {label.slice(0, wordEdge)}
+            <span className="inline-flex items-center gap-1 align-baseline whitespace-nowrap">
+              <span className="underline decoration-inherit">{label.slice(wordEdge)}</span>{icon}
+            </span>
+          </>
+        )}
       </Link>
     );
   };
