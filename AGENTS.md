@@ -107,3 +107,7 @@ The `vite.config.ts` `define` block inlines all env vars at build time since `pr
 - Pre-existing type error in `voice-fingerprints.tsx` line 404 — ignore it.
 - `wrangler deploy` overwrites dashboard-set vars with `wrangler.toml` — all public vars must be in `[vars]` section.
 - `separator.tsx` sourcemap warning during build is harmless.
+
+## Manual Council minutes intake
+
+When processing a City minutes document outside the normal importer (such as a direct link), a motions/votes-only write is not a completed intake. Use the [manual Council minutes checklist](docs/manual-council-minutes.md) and run its read-only source-to-database check before reporting completion. Verify the public roster and Decisions after writes; report unresolved names or missing source sections rather than guessing.
