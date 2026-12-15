@@ -24,6 +24,15 @@ function genericScheduledStage(text: string, title: string) {
   return changes && !/[.!?]/.test(changes[1]) && !concreteClause.test(changes[1]) ? stage : null;
 }
 
+/** Remove only an identical lead paragraph; keep every distinct supporting paragraph. */
+function supportingDetail(description: string, summary: string): string | null {
+  const normalize = (text: string) => text.normalize("NFC").trim()
+    .replace(/\s+/gu, " ").replace(/[.!?。！？]$/u, "").toLowerCase();
+  const paragraphs = description.split(/\n\s*\n/);
+  if (normalize(paragraphs[0]) === normalize(summary)) paragraphs.shift();
+  return paragraphs.join("\n\n") || null;
+}
+
 export function agendaItemCopy(
   item: Pick<AgendaItem, "title" | "description" | "plain_english_summary">,
   preferPlannedDetail: boolean,
@@ -48,8 +57,8 @@ export function agendaItemCopy(
   }
   return {
     summary,
-    description: preferPlannedDetail && showSupportingDetail && description && words(description).join(" ") !== words(summary).join(" ")
-      ? description
+    description: preferPlannedDetail && showSupportingDetail && description
+      ? supportingDetail(description, summary)
       : null,
     stage: null,
   };

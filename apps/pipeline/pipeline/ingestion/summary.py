@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from pipeline import ai
 from pipeline.ai import glossary
+from pipeline.ingestion.ai_refiner import REPORT_TAKEAWAY_RULE
 from pipeline.ingestion.ingester import MeetingIngester
 from pipeline.paths import BASE_DIR
 from pipeline.ingestion.summary_format import normalize_meeting_summary
@@ -42,7 +43,8 @@ Meeting:
 Output rules:
 - Return 3-5 Markdown bullets ("- "), one decision or outcome per bullet. No heading, no intro or closing sentence, no JSON.
 - Order bullets by how much they matter to residents (money, land use, housing, taxes, services first).
-- Keep each bullet under 18 words. Start with the outcome verb ("Approved", "Rejected", "Gave first reading to", "Directed staff to", "Deferred").
+- {REPORT_TAKEAWAY_RULE}
+- Keep each bullet under 18 words. For decisions, start with the outcome verb ("Approved", "Rejected", "Gave first reading to", "Directed staff to", "Deferred").
   A committee only recommends: start its bullets with "Recommended" ("Recommended rezoning 1029 Marwood Avenue for three
   lots"), never "Approved recommending".
 - Write for residents, not insiders. Say what the decision does in everyday terms, then at most one short identifier in parentheses at the end, e.g. "Adopted new fees developers pay toward community amenities (Bylaw 2275)." or "Allowed reduced setbacks for the RCMP building expansion on Atkins Ave; Guiry opposed."
