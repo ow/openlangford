@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agendaItemCopy } from "../../app/lib/agenda-item-copy";
+import { agendaItemCopy, findAgendaTopicMention } from "../../app/lib/agenda-item-copy";
 import { publicAgendaItemMeta } from "../../app/lib/meeting-payload";
 import { plannedAgendaPoints } from "../../app/lib/planned-agenda";
 import type { AgendaItem } from "../../app/lib/types";
@@ -46,4 +46,14 @@ it("drops a repeated lead without losing supporting context, in any script", () 
   const different = "Le montant est de 1,25.";
   expect(agendaItemCopy({ title: "Budget", plain_english_summary: "Le montant est de 1.25.",
     description: different }, true, true).description).toBe(different);
+});
+
+it("links the exact in-sentence phrase, preserving the writer's casing and punctuation", () => {
+  expect(findAgendaTopicMention("Council adopted the City of Langford's Housing Strategy as presented.", "Housing strategy")).toEqual({
+    before: "Council adopted the City of Langford's ", text: "Housing Strategy", after: " as presented.",
+  });
+  expect(findAgendaTopicMention("Council adopted Children’s Plan.", "Children's plan")?.text).toBe("Children’s Plan");
+  expect(findAgendaTopicMention("Council adopted Plan (A).", "Plan (A)")?.text).toBe("Plan (A)");
+  expect(findAgendaTopicMention("Council adopted the housing strategybook.", "Housing strategy")).toBeNull();
+  expect(findAgendaTopicMention("No related words", "Housing strategy")).toBeNull();
 });

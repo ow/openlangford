@@ -63,3 +63,19 @@ export function agendaItemCopy(
     stage: null,
   };
 }
+
+
+/** Link a whole, literal topic name without changing the wording or linking similar titles. */
+export function findAgendaTopicMention(paragraph: string, topicTitle: string) {
+  const name = topicTitle.trim();
+  if (!name) return null;
+  const literal = Array.from(name).map((character) => {
+    if (/['’]/u.test(character)) return "['’]";
+    if (/\s/u.test(character)) return "\\s+";
+    return /[.*+?^${}()|[\]\\]/u.test(character) ? "\\" + character : character;
+  }).join("");
+  const match = new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])(${literal})(?![\\p{L}\\p{M}\\p{N}])`, "iu").exec(paragraph);
+  if (!match) return null;
+  const start = match.index + match[1].length;
+  return { before: paragraph.slice(0, start), text: match[2], after: paragraph.slice(start + match[2].length) };
+}

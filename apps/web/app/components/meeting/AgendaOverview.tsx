@@ -25,7 +25,7 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { agendaSourceLinks } from "../../lib/planned-agenda";
-import { agendaItemCopy } from "../../lib/agenda-item-copy";
+import { agendaItemCopy, findAgendaTopicMention } from "../../lib/agenda-item-copy";
 import { displayTitle } from "../../lib/display-text";
 import { cn } from "../../lib/utils";
 import type { AgendaItem, Motion, Vote, DocumentSection, ExtractedDocument } from "../../lib/types";
@@ -360,16 +360,21 @@ function AgendaItemRow({
   const sources = isPlanned ? agendaSourceLinks(item.meta?.agenda_sources) : [];
   const copy = agendaItemCopy(item, isPlanned && !isProcedural, sources.length > 0);
   const preview = copy.summary || (isPlanned && !isProcedural ? copy.description?.split(/\n\s*\n/, 1)[0] : null);
-  const matterLink = matter ? (
-    <Link
-      to={matterPath(matter)}
-      aria-label={`${displayTitle(matter.title)} timeline`}
-      className="font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current"
-    >
+  const paragraphs = [
+    ...(copy.summary ? [copy.summary] : []),
+    ...(copy.description?.split(/\n\s*\n/) ?? []),
+  ];
+  const topicTitle = matter ? displayTitle(matter.title) : "";
+  const topicHref = matter ? matterPath(matter) : null;
+  const mentions = paragraphs.map((paragraph) => findAgendaTopicMention(paragraph, topicTitle));
+  const inlineAt = mentions.findIndex(Boolean);
+  const topicLinkClass = "font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current";
+  const topicFallback = topicHref && inlineAt === -1 && (
+    <Link to={topicHref} aria-label={`${topicTitle} timeline`} className={topicLinkClass}>
       <History aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
-      {displayTitle(matter.title)}
+      {topicTitle}
     </Link>
-  ) : null;
+  );
 
   return (
     <div className="relative scroll-mt-24" id={`item-${item.id}`} data-review-entry={`item-${item.id}`}>
@@ -486,7 +491,7 @@ function AgendaItemRow({
               {isPlanned && !copy.summary && !copy.description && (
                 <p className="text-sm text-zinc-600">No additional detail is available for this item.</p>
               )}
-              {!copy.summary && !copy.description && matterLink && <p className="text-sm">{matterLink}</p>}
+              {paragraphs.length === 0 && topicFallback && <p className="text-sm">{topicFallback}</p>}
 
               {/* One continuous explanation: the takeaway, then supporting context. */}
               {(copy.summary || copy.description) && (
@@ -496,14 +501,17 @@ function AgendaItemRow({
                     {isPlanned ? "In plain language" : copy.summary ? "Summary" : "Description"}
                   </h4>
                   <div className="space-y-2 pl-5 text-sm leading-relaxed text-zinc-800">
-                    {copy.summary && (
-                      <p>{copy.summary}{matterLink && <>{" "}{matterLink}</>}</p>
-                    )}
-                    {copy.description?.split(/\n\s*\n/).map((paragraph, i) => (
-                      <p key={i} className="whitespace-pre-line">
-                        {paragraph}{!copy.summary && i === 0 && matterLink && <>{" "}{matterLink}</>}
-                      </p>
-                    ))}
+                    {paragraphs.map((paragraph, i) => {
+                      const mention = i === inlineAt ? mentions[i] : null;
+                      return (
+                        <p key={i} className="whitespace-pre-line">
+                          {mention && topicHref ? (
+                            <>{mention.before}<Link to={topicHref} className={topicLinkClass}>{mention.text}</Link>{mention.after}</>
+                          ) : paragraph}
+                        </p>
+                      );
+                    })}
+                    {topicFallback && <p>{topicFallback}</p>}
                     {copy.stage && <p className="text-xs text-zinc-500">Scheduled: {copy.stage}.</p>}
                   </div>
                 </div>
