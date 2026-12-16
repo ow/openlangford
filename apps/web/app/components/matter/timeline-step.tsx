@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { ArrowUpRight } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { displayTitle } from "../../lib/display-text";
-import { isTranscribedMotion, TRANSCRIBED_NOTE, TRANSCRIBED_TITLE, withoutFoldedMotions } from "../../lib/motion-utils";
+import { isMeetingTimeExtension, isTranscribedMotion, TRANSCRIBED_NOTE, TRANSCRIBED_TITLE, withoutFoldedMotions } from "../../lib/motion-utils";
 import { formatDate, cn } from "../../lib/utils";
 import { ParticipationList, WrittenSubmissions } from "../meeting/participation-list";
 import { writtenLetters } from "../../lib/written";
@@ -131,7 +131,7 @@ export function isProceduralStep(item: any, extra: { hasParticipation: boolean; 
     !item.debate_summary &&
     !extra.hasParticipation &&
     !extra.hasImage &&
-    motions.every((m) => outcome(m).unanimous)
+    motions.every((m) => !isMeetingTimeExtension(m) && outcome(m).unanimous)
   );
 }
 
@@ -198,15 +198,15 @@ export function TimelineStep({
     </p>
   );
   const isFinal = /final approval/i.test(stage || "");
-  const decisions = motions.map((m) => ({ m, o: outcome(m) }));
+  const decisions = motions.map((m) => ({ m, o: outcome(m), meetingTimeExtension: isMeetingTimeExtension(m) }));
   // A badge like the topic's own status: "Adopted" for a final approval that passed.
-  const outcomeMark = (o: ReturnType<typeof outcome>) => (
+  const outcomeMark = (o: ReturnType<typeof outcome>, showAdoption = true) => (
     <Badge variant={o.variant} className="shrink-0 tabular-nums">
-      {isFinal && o.label === "Passed" ? "Adopted" : o.label}{o.count ? ` ${o.count}` : ""}
+      {showAdoption && isFinal && o.label === "Passed" ? "Adopted" : o.label}{o.count ? ` ${o.count}` : ""}
     </Badge>
   );
   // One decision: its outcome sits beside the step's title. Several: each decision line leads with its own.
-  const single = decisions.length === 1 && decisions[0].o.label ? decisions[0].o : null;
+  const single = decisions.length === 1 && !decisions[0].meetingTimeExtension && decisions[0].o.label ? decisions[0].o : null;
 
   if (procedural) {
     return (
@@ -271,11 +271,11 @@ export function TimelineStep({
 
       {decisions.length > 0 && (
         <div className="mt-4 space-y-2 border-t border-zinc-100 pt-4">
-          {decisions.map(({ m, o }) => (
+          {decisions.map(({ m, o, meetingTimeExtension }) => (
             <div key={m.id} className="text-sm">
               <p className="text-zinc-800">
-                {!single && o.label && <>{outcomeMark(o)}{" "}</>}
-                <span className="font-medium">Decision:</span> <TermText text={m.plain_english_summary || displayTitle(m.text_content || "")} only={termHints?.get(`motion-${m.id}`)} />
+                {!single && o.label && <>{outcomeMark(o, !meetingTimeExtension)}{" "}</>}
+                <span className="font-medium">{meetingTimeExtension ? "Procedural motion:" : "Decision:"}</span> <TermText text={m.plain_english_summary || displayTitle(m.text_content || "")} only={termHints?.get(`motion-${m.id}`)} />
               </p>
               {((o.label && o.against.length > 0) || isTranscribedMotion(m)) && (
                 <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-zinc-500">

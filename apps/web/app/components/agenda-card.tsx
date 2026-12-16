@@ -1,5 +1,6 @@
 import { ChevronDown } from "lucide-react";
 import { Badge } from "./ui/badge";
+import { isMeetingTimeExtension } from "../lib/motion-utils";
 import { MotionOutcomeBadge } from "./motion-outcome-badge";
 import { cn } from "../lib/utils";
 import { displayTitle } from "../lib/display-text";
@@ -40,7 +41,8 @@ export function AgendaCard({
 }: AgendaCardProps) {
   const motions = item.motions || [];
   const motionCount = motions.length;
-  const outcome = motionCount === 1 ? motions[0]?.result : undefined;
+  const itemDecisions = motions.filter((motion) => !isMeetingTimeExtension(motion));
+  const outcome = itemDecisions.length === 1 ? itemDecisions[0]?.result : undefined;
   const order = cleanOrder(item.item_order);
   const start = item.discussion_start_time;
   const panelId = `agenda-item-${item.id}`;

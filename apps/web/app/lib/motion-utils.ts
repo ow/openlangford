@@ -63,6 +63,22 @@ export const OUTCOME_LABELS: Record<MotionOutcome, string> = {
   withdrawn: "Withdrawn",
 };
 
+// Only an extension of this meeting's hours, not an extension of a permit or
+// a deadline, and not an extension combined with another action.
+const MEETING_HOURS_PREFIX = /^(?:that )?(?:the )?(?:council|(?:[a-z]+ ){0,6}committee(?: of the whole)?) extend (?:the |this |its )(?:(?:regular|special|current) )?meeting /i;
+const CLOCK_TIME = String.raw`(?:\d{1,2}(?::[0-5]\d)?\s*[ap]\.?m\.?|\d{1,2}:[0-5]\d|noon|midnight)`;
+const END_OF_BUSINESS = "end of (?:the )?(?:business|agenda)";
+const UNTIL_TIME = new RegExp(String.raw`^(?:to|until) (?:${CLOCK_TIME}(?:[,:;]? or ${END_OF_BUSINESS})?|${END_OF_BUSINESS})[.!;]?$`, "i");
+const BY_DURATION = /^by (?:\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|forty-five|sixty|an) (?:minutes?|hours?)[.!;]?$/i;
+
+export function isMeetingTimeExtension(motion: { text_content?: string | null }): boolean {
+  const text = (motion.text_content || "").replace(/\s+/g, " ").trim();
+  const prefix = text.match(MEETING_HOURS_PREFIX);
+  if (!prefix) return false;
+  const duration = text.slice(prefix[0].length);
+  return UNTIL_TIME.test(duration) || BY_DURATION.test(duration);
+}
+
 const ADJOURN_RE = /^\s*(that\s+)?(the\s+)?(council|meeting|committee)?\s*(be\s+)?adjourn/i;
 
 /** Call to order, adopt agenda, adjourn…: folded away on meeting pages and left out of vote analysis. */
