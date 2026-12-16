@@ -5,7 +5,7 @@ import { isInferredChoice, voteTally } from "../../lib/vote-coverage";
 import { useMemo, useState } from "react";
 import { CheckCircle2, ChevronDown, MinusCircle, PlayCircle, XCircle } from "lucide-react";
 import type { AgendaItem, Motion } from "../../lib/types";
-import { isProceduralMotion, isTranscribedMotion, normalizeMotionResult, TRANSCRIBED_NOTE, TRANSCRIBED_TITLE } from "../../lib/motion-utils";
+import { isMeetingTimeExtension, isProceduralMotion, isTranscribedMotion, normalizeMotionResult, TRANSCRIBED_NOTE, TRANSCRIBED_TITLE } from "../../lib/motion-utils";
 import { formatTimestamp } from "../../lib/timeline-utils";
 import { displayTitle, lastName } from "../../lib/display-text";
 import { cn } from "../../lib/utils";
@@ -118,7 +118,7 @@ function DecisionRow({ decision, onWatch, terms }: { decision: Decision; onWatch
 
 /**
  * Every motion from the meeting, substantive first. Procedural motions
- * (call to order, adopt agenda, adjourn…) are folded away by default.
+ * (call to order, adopt agenda, extend meeting hours, adjourn…) are folded away by default.
  */
 export function MeetingDecisions({ agendaItems, onWatch }: MeetingDecisionsProps) {
   const [showProcedural, setShowProcedural] = useState(false);
@@ -129,7 +129,7 @@ export function MeetingDecisions({ agendaItems, onWatch }: MeetingDecisionsProps
         (item.motions || []).map((motion) => ({
           motion,
           item,
-          procedural: isProceduralMotion(motion, item),
+          procedural: isProceduralMotion(motion, item) || isMeetingTimeExtension(motion),
         })),
       )
       .map((d, i) => ({ d, i, t: d.motion.time_offset_seconds ?? d.item.discussion_start_time ?? null }))
