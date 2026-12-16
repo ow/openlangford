@@ -91,7 +91,7 @@ export async function propertyTimeline(supabase: SupabaseClient, property: { id:
   const [steps, ownSources, topicSources, reports] = await Promise.all([
     matterIds.length
       ? supabase.from("agenda_items")
-          .select("id, title, matter_id, meeting_id, plain_english_summary, discussion_start_time, discussion_end_time, motions(result), meetings!inner(id, slug, title, meeting_date, type, closed_session:meta->closed_session)")
+          .select("id, title, matter_id, meeting_id, plain_english_summary, discussion_start_time, discussion_end_time, motions(result, text_content), meetings!inner(id, slug, title, meeting_date, type, closed_session:meta->closed_session)")
           .in("matter_id", matterIds).order("id").limit(400)
       : Promise.resolve({ data: [] as any[] }),
     sourcesFor(supabase, { propertyId }),

@@ -7,6 +7,7 @@
  * editor confirmed the link. Otherwise the related topic stays in the Background list, one click away.
  */
 
+import { isMeetingTimeExtension } from "./motion-utils";
 import type { Outcome } from "./timeline-entry";
 import { writtenLetters } from "./written";
 
@@ -94,8 +95,8 @@ const hasSpeakers = (item: any) => Boolean(item.meta?.participation?.speakers?.l
 
 /** How a night's decisions on an entry went, as one badge: defeated if any was, else postponed, else passed; null when
  * nothing was decided. Shared by every timeline, so a decision looks the same wherever it is shown. */
-export function outcomeOf(motions: { result?: string | null }[] | null | undefined): Outcome | null {
-  const results = (motions || []).map((m) => m.result || "");
+export function outcomeOf(motions: { result?: string | null; text_content?: string | null }[] | null | undefined): Outcome | null {
+  const results = (motions || []).filter((m) => !isMeetingTimeExtension(m)).map((m) => m.result || "");
   if (!results.length) return null;
   if (results.some((r) => /defeated|failed|lost/i.test(r))) return { label: "Defeated", variant: "danger" };
   if (results.some((r) => /defer|tabled|postpone|refer/i.test(r))) return { label: "Postponed", variant: "warning" };

@@ -31,7 +31,7 @@ import { cn } from "../../lib/utils";
 import type { AgendaItem, Motion, Vote, DocumentSection, ExtractedDocument } from "../../lib/types";
 import { Badge } from "../ui/badge";
 import { MotionOutcomeBadge } from "../motion-outcome-badge";
-import { normalizeMotionResult } from "../../lib/motion-utils";
+import { isMeetingTimeExtension, normalizeMotionResult } from "../../lib/motion-utils";
 import { formatTimestamp } from "../../lib/timeline-utils";
 import { DocumentSections } from "./DocumentSections";
 import { ItemCommitmentsList } from "./item-commitments";
@@ -740,8 +740,8 @@ function AgendaItemRow({
 // --- Helpers ---
 
 function MotionResultBadge({ motions }: { motions: Motion[] }) {
-  if (!motions || motions.length === 0) return null;
-  const outcomes = motions.map((m) => normalizeMotionResult(m.result));
+  const outcomes = motions.filter((m) => !isMeetingTimeExtension(m)).map((m) => normalizeMotionResult(m.result));
+  if (outcomes.length === 0) return null;
   if (outcomes.some((o) => o === "failed")) {
     return <Badge variant="danger">Defeated</Badge>;
   }
