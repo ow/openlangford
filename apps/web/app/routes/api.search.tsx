@@ -245,6 +245,10 @@ export async function loader({ request, context: loaderContext }: Route.LoaderAr
 
           // Stream all events except "done" (we add followups + cache_id before it)
           if (event.type === "done") {
+            if (!fullAnswer.trim()) {
+              enqueue({ type: "answer_unavailable" });
+              break;
+            }
             const cacheId = await saveSearchResultCache({
               query, answer: fullAnswer, sources: allSources,
               suggested_followups: [], source_count: allSources.length,
@@ -316,12 +320,8 @@ export async function loader({ request, context: loaderContext }: Route.LoaderAr
           $ai_error: error.message,
           ...usageProperties(),
         }, waitUntil);
-        const errorEvent: AgentEvent = {
-          type: "final_answer_chunk",
-          chunk: `\n\n**Error:** An unexpected error occurred. (${error.message})`,
-        };
-        enqueue(errorEvent);
-        enqueue({ type: "done" });
+        // Do not present a provider error as answer text or a completed answer.
+        enqueue({ type: "answer_unavailable" });
       } finally {
         controller.close();
       }

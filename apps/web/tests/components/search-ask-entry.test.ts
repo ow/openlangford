@@ -37,6 +37,7 @@ describe("Ask from the ⌘K palette", () => {
   let root: Root;
   let host: HTMLDivElement;
   let eventSources: string[];
+  let stream: { onmessage?: (event: { data: string }) => void; onerror?: () => void; close: () => void };
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,10 +46,10 @@ describe("Ask from the ⌘K palette", () => {
     root = createRoot(host);
     eventSources = [];
     vi.stubGlobal("EventSource", class {
-      onmessage: unknown = null;
-      onerror: unknown = null;
-      constructor(url: string) { eventSources.push(url); }
-      close() {}
+      onmessage?: (event: { data: string }) => void;
+      onerror?: () => void;
+      constructor(url: string) { eventSources.push(url); stream = this; }
+      close = vi.fn();
     });
     vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
       ok: true,
@@ -71,12 +72,12 @@ describe("Ask from the ⌘K palette", () => {
     return h(SearchRoute as any, { loaderData });
   }
 
-  async function render(initialPath: string) {
+  async function render(initialPath: string, aiSearchAvailable = true) {
     const router = createMemoryRouter(
       [{
         id: "root",
         path: "/",
-        loader: () => ({ aiSearchAvailable: true, municipality: { short_name: "Langford" } }),
+        loader: () => ({ aiSearchAvailable, municipality: { short_name: "Langford" } }),
         element: h("div", null, h(QuickJump), h(Outlet)),
         children: [
           { index: true, element: h("p", null, "home") },
@@ -133,6 +134,57 @@ describe("Ask from the ⌘K palette", () => {
     expect(streamParams.get("q")).toBe(QUESTION);
     expect(streamParams.get("mode")).toBe("ai");
     expect(document.body.textContent).not.toContain("Looking for an explanation?");
+  });
+
+  it.each(["answer_unavailable", "budget_exhausted", "disconnect", "done"])(
+    "reuses matching records without a second search after %s",
+    async (failure) => {
+      await render(askUrl(QUESTION, { type: "matter" }));
+      expect(document.querySelector('section[aria-label="Answer"]')).not.toBeNull();
+      await act(async () => {
+        if (failure === "disconnect") stream.onerror?.();
+        else stream.onmessage?.({ data: JSON.stringify({ type: failure }) });
+      });
+
+      expect(stream.close).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('section[aria-label="Answer"]')).toBeNull();
+      expect(document.body.textContent).toContain("Showing regular search results instead.");
+      expect(document.querySelector('section[aria-label="Results"]')).not.toBeNull();
+      const keywordRequests = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes("mode=keyword"));
+      expect(keywordRequests).toHaveLength(1);
+      const params = new URLSearchParams(keywordRequests[0].split("?")[1]);
+      expect(params.get("q")).toBe(QUESTION);
+      expect(params.get("type")).toBe("matter");
+    },
+  );
+
+  it("loads only regular search when AI is already unavailable", async () => {
+    await render(askUrl(QUESTION), false);
+    expect(eventSources).toHaveLength(0);
+    expect(document.body.textContent).toContain("Showing regular search results instead.");
+    expect(document.querySelector('section[aria-label="Results"]')).not.toBeNull();
+  });
+
+  it("discards a partial answer when the server reports failure", async () => {
+    await render(askUrl(QUESTION));
+    await act(async () => {
+      stream.onmessage?.({ data: JSON.stringify({ type: "final_answer_chunk", chunk: "Partial generated text" }) });
+    });
+    expect(document.body.textContent).toContain("Partial generated text");
+    await act(async () => {
+      stream.onmessage?.({ data: JSON.stringify({ type: "answer_unavailable" }) });
+    });
+    expect(document.body.textContent).not.toContain("Partial generated text");
+  });
+
+  it("retains a successful answer alongside records", async () => {
+    await render(askUrl(QUESTION));
+    await act(async () => {
+      stream.onmessage?.({ data: JSON.stringify({ type: "final_answer_chunk", chunk: "A complete answer." }) });
+      stream.onmessage?.({ data: JSON.stringify({ type: "done" }) });
+    });
+    expect(document.body.textContent).toContain("A complete answer.");
+    expect(document.body.textContent).not.toContain("Showing regular search results instead.");
   });
 
   it("keeps 'Search everything' as a plain records search", async () => {
