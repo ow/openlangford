@@ -4,18 +4,19 @@ import { getSearchBudgetForDisplay } from "~/services/search-budget.server";
 import { loader as askGet, action as askPost } from "~/routes/api.ask";
 
 const mocks = vi.hoisted(() => ({
-  rpc: vi.fn(), agent: vi.fn(), findCached: vi.fn(), getCached: vi.fn(),
+  rpc: vi.fn(), agent: vi.fn(), findCached: vi.fn(), getCached: vi.fn(), saveCache: vi.fn(),
 }));
 vi.mock("~/lib/supabase.server", () => ({
   getSupabaseAdminClient: () => ({ rpc: mocks.rpc }),
-  createSupabaseServerClient: vi.fn(() => { throw new Error("Unexpected generation setup"); }),
+  createSupabaseServerClient: vi.fn(() => ({ supabase: {} })),
 }));
 vi.mock("~/services/rag.server", () => ({ runQuestionAgent: mocks.agent }));
 vi.mock("~/services/hybrid-search.server", () => ({
   findCachedAnswer: mocks.findCached, getSearchResultCache: mocks.getCached,
-  saveSearchResultCache: vi.fn(), hybridSearchAll: vi.fn(),
+  saveSearchResultCache: mocks.saveCache, hybridSearchAll: vi.fn(),
 }));
 vi.mock("~/lib/analytics.server", () => ({ captureServerEvent: vi.fn() }));
+vi.mock("~/services/municipality", () => ({ getMunicipality: vi.fn(async () => ({ name: "Langford" })) }));
 
 const context = { cloudflare: { env: { AI_SEARCH_DAILY_LIMIT: "50" }, ctx: {} } };
 function args(request: Request): any { return { request, context, params: {} }; }
@@ -38,6 +39,21 @@ describe("public AI search budget", () => {
     expect(events).toEqual([{ type: "budget_exhausted", resetsAt: "2026-10-20T07:00:00Z" }, { type: "done" }]);
     expect(mocks.agent).not.toHaveBeenCalled();
     expect(mocks.rpc).toHaveBeenCalledWith("search_daily_budget", { p_limit: 50, p_reserve: true });
+  });
+
+  it("emits an unavailable event without exposing or caching provider errors", async () => {
+    mocks.rpc.mockResolvedValue({ data: [{ allowed: true, remaining: 49 }], error: null });
+    mocks.agent.mockImplementation(async function* () {
+      yield { type: "final_answer_chunk", chunk: "Partial answer" };
+      throw new Error("429 no credits remaining");
+    });
+    const response = await search(args(new Request("https://example.com/api/search?q=What+changed&mode=ai")));
+    const events = (await response.text()).split("\n\n").filter(Boolean).map((frame) => JSON.parse(frame.replace(/^data: /, "")));
+    expect(events).toEqual([
+      { type: "final_answer_chunk", chunk: "Partial answer" },
+      { type: "answer_unavailable" },
+    ]);
+    expect(mocks.saveCache).not.toHaveBeenCalled();
   });
 
   it("serves a cached answer without reserving daily capacity", async () => {

@@ -149,6 +149,8 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   const { query: initialQuery, cachedId, councilTerms } = loaderData;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const currentSearchParams = useRef(searchParams);
+  currentSearchParams.current = searchParams;
 
   const [localQuery, setLocalQuery] = useState(initialQuery || "");
   const activeQuery = initialQuery || "";
@@ -162,6 +164,10 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   const [copied, setCopied] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [suggestedFollowups, setSuggestedFollowups] = useState<string[]>([]);
+  const [fallbackQuery, setFallbackQuery] = useState<string | null>(() =>
+    !aiSearchAvailable && !cachedId && searchParams.get("mode") === "ai" ? activeQuery : null,
+  );
+  const recordsQuery = fallbackQuery ?? activeQuery;
   const eventSourceRef = useRef<EventSource | null>(null);
   const conversationRef = useRef<{ question: string; answer: string }[]>([]);
   const [conversation, setConversation] = useState<{ question: string; answer: string; sources: any[] }[]>([]);
@@ -173,7 +179,10 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   const [isLoadingResults, setIsLoadingResults] = useState(Boolean(initialQuery));
   const keywordRequest = useRef(0);
 
-  useEffect(() => () => eventSourceRef.current?.close(), []);
+  useEffect(() => () => {
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!activeQuery) return;
@@ -212,7 +221,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
     setIsLoadingResults(true);
     const requestId = ++keywordRequest.current;
     try {
-      const params = new URLSearchParams(searchParams);
+      const params = new URLSearchParams(currentSearchParams.current);
       params.set("q", query);
       params.set("mode", "keyword");
       params.delete("id");
@@ -252,6 +261,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
 
   function startAiStream(query: string, opts: { fresh?: boolean; followUp?: boolean } = {}) {
     eventSourceRef.current?.close();
+    setFallbackQuery(null);
     setShowAnswer(true);
     setIsStreaming(true);
     setAnswer("");
@@ -273,8 +283,35 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
     const eventSource = new EventSource(`/api/search?${params}`);
     eventSourceRef.current = eventSource;
 
+    function closeStream() {
+      eventSource.close();
+      eventSourceRef.current = null;
+      setIsStreaming(false);
+    }
+
+    function fallBackToRecords() {
+      closeStream();
+      setShowAnswer(false);
+      setFallbackQuery(query);
+      // The original question's keyword request is already running or complete.
+      // For a failed follow-up, fetch records for that question instead.
+      if (query !== recordsQuery) {
+        setLocalQuery(query);
+        setMatches([]);
+        setSearchResults([]);
+        fetchKeywordResults(query);
+      }
+    }
+
     eventSource.onmessage = (event) => {
-      const data = JSON.parse(event.data) as any;
+      if (eventSourceRef.current !== eventSource) return;
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        fallBackToRecords();
+        return;
+      }
       switch (data.type) {
         case "thought":
         case "tool_call":
@@ -301,7 +338,10 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
         case "budget_exhausted":
           revalidator.revalidate();
           setBudgetExhausted(true);
-          setShowAnswer(false);
+          fallBackToRecords();
+          break;
+        case "answer_unavailable":
+          fallBackToRecords();
           break;
         case "cache_id":
           answerCacheId = data.id;
@@ -315,6 +355,10 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
           }
           break;
         case "done":
+          if (!fullAnswer.trim()) {
+            fallBackToRecords();
+            break;
+          }
           if (opts.followUp && answerCacheId) {
             setSearchParams((prev) => {
               const next = new URLSearchParams(prev);
@@ -324,7 +368,6 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
               return next;
             }, { replace: true, preventScrollReset: true });
           }
-          setIsStreaming(false);
           trackEvent("ai answer completed", {
             query,
             duration_ms: Date.now() - started,
@@ -332,15 +375,12 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
             conversation_turn: conversationRef.current.length + 1,
           });
           conversationRef.current = [...conversationRef.current, { question: query, answer: fullAnswer }].slice(-5);
-          eventSource.close();
-          eventSourceRef.current = null;
+          closeStream();
           break;
       }
     };
     eventSource.onerror = () => {
-      setIsStreaming(false);
-      eventSource.close();
-      eventSourceRef.current = null;
+      if (eventSourceRef.current === eventSource) fallBackToRecords();
     };
   }
 
@@ -404,7 +444,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   useEffect(() => {
     if (prevFilterSignature.current !== filterSignature) {
       prevFilterSignature.current = filterSignature;
-      if (activeQuery) fetchKeywordResults(activeQuery);
+      if (recordsQuery) fetchKeywordResults(recordsQuery);
     }
   }, [filterSignature]);
 
@@ -468,7 +508,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   return (
     <div className="min-h-screen bg-zinc-50">
       <div className="container mx-auto max-w-3xl px-4 py-8">
-        <h1 className="sr-only">Results for {activeQuery}</h1>
+        <h1 className="sr-only">Results for {recordsQuery}</h1>
         <div className="flex items-center gap-2">
           <div className="flex-1">
             <SearchInput query={localQuery} onChange={setLocalQuery} onSubmit={handleSubmit} isStreaming={isStreaming} placeholder="Search or ask a question..." />
@@ -552,6 +592,10 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
               </form>
             )}
           </section>
+        ) : fallbackQuery ? (
+          <p role="status" className="mt-5 text-sm text-zinc-600">
+            An AI answer isn’t available right now. Showing regular search results instead.
+          </p>
         ) : aiSearchAvailable ? (
           <p className="mt-5 text-sm text-zinc-500">
             Looking for an explanation?{" "}
@@ -587,7 +631,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
             onSortChange={(v) => setParam("sort", v)}
             results={searchResults}
           />
-          <SearchResults results={searchResults} query={activeQuery} isLoading={isLoadingResults} activeTypes={filters.types} />
+          <SearchResults results={searchResults} query={recordsQuery} isLoading={isLoadingResults} activeTypes={filters.types} />
         </section>
       </div>
     </div>
