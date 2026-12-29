@@ -1,6 +1,7 @@
 import type { Meeting } from "../../lib/types";
 import { FileText, ClipboardList, Video, ExternalLink } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { officialScheduleUrl } from "../calendar-provenance";
 
 interface ProvenanceBadgesProps {
   meeting: Meeting;
@@ -43,6 +44,8 @@ export function ProvenanceBadges({ meeting, compact = false }: ProvenanceBadgesP
   const availableSources = sources.filter((s) => s.available);
 
   if (availableSources.length === 0) {
+    // The detail header renders the official calendar provenance separately.
+    if (officialScheduleUrl(meeting)) return null;
     return <span className="text-sm text-zinc-400">No sources available</span>;
   }
 

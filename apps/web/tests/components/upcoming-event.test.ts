@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { CalendarProvenance } from "../../app/components/calendar-provenance";
+import { ProvenanceBadges } from "../../app/components/meeting/ProvenanceBadges";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IncomingCouncilSection } from "../../app/components/home/incoming-council-section";
 import { MeetingYearHeatmap } from "../../app/components/meeting-year-heatmap";
@@ -174,4 +175,34 @@ it("keeps monthly chart stats accessible but excludes them from Google snippets"
   })));
   expect(html).toMatch(/<div class="sr-only" data-nosnippet="">[\s\S]*Meetings per month in/);
   expect(html).toContain("agenda item");
+});
+
+it.each([
+  "https://langford.ca/wp-content/uploads/2026/12/2027-Council-Year-Calendar.pdf",
+  "https://pub-langford.escribemeetings.com/meetingscalendarview.aspx",
+])("shows schedule-only detail provenance without claiming no sources (%s)", (source_url) => {
+  const meeting = {...calendarEvent, has_agenda: false, meta: {calendar: {...calendarEvent.meta.calendar, source_url, start_time: "18:00"}}};
+  const badges = renderToStaticMarkup(h(ProvenanceBadges, {meeting: meeting as any}));
+  const note = renderToStaticMarkup(h(CalendarProvenance, {meeting, detail: true}));
+  expect(badges).toBe("");
+  expect(note).toContain("Official schedule");
+  expect(note).toContain(`href="${source_url}"`);
+  expect(note).toContain("Scheduled");
+  expect(note).toContain("Agenda not yet published");
+});
+
+it("retains document badges and existing calendar note after agenda publication", () => {
+  const meeting = {...calendarEvent, has_agenda: true, agenda_url: "https://langford.ca/agenda.pdf"};
+  const badges = renderToStaticMarkup(h(ProvenanceBadges, {meeting: meeting as any}));
+  const note = renderToStaticMarkup(h(CalendarProvenance, {meeting, detail: true}));
+  expect(badges).toContain("Agenda");
+  expect(badges).toContain("https://langford.ca/agenda.pdf");
+  expect(note).toContain("Official calendar");
+  expect(note).not.toContain("Agenda not yet published");
+});
+
+it("does not hide missing provenance for an invalid schedule source", () => {
+  const meeting = {...calendarEvent, has_agenda: false, meta: {calendar: {...calendarEvent.meta.calendar, source_url: "https://example.invalid/agenda"}}};
+  expect(renderToStaticMarkup(h(ProvenanceBadges, {meeting: meeting as any}))).toContain("No sources available");
+  expect(renderToStaticMarkup(h(CalendarProvenance, {meeting, detail: true}))).toBe("");
 });

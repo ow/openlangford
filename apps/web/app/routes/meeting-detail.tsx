@@ -612,7 +612,7 @@ function MeetingDetailContent({ loaderData }: any) {
           note={
             <>
               {recap && <p className="mt-2 text-sm text-zinc-600"><strong className="text-amber-900">Awaiting official minutes.</strong>{" "}This recap is based on the City’s recording and transcript.</p>}
-              <CalendarProvenance meeting={meeting} />
+              <CalendarProvenance meeting={meeting} detail />
             </>
           }
         />
