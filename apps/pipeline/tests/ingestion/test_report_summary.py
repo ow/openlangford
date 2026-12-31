@@ -152,3 +152,31 @@ def test_respects_abstention(monkeypatch):
 def test_more_than_eight_valid_passages_are_allowed():
     report = REPORT + " supporting material" * 360
     assert writer.validate({**ANSWER, "evidence": list(range(1, 11))}, report) == SUMMARY
+
+
+def test_glimmer_only_and_no_implicit_remote(monkeypatch):
+    for name in ["mistral-5-nano:latest", "muse-glimmer-1.5:cloud", ""]:
+        monkeypatch.setenv("REPORT_SUMMARY_MODEL", name)
+        assert not writer.enabled()
+    monkeypatch.setenv("REPORT_SUMMARY_MODEL", "muse-glimmer-1.5:latest")
+    assert writer.enabled()
+    client = build(monkeypatch)
+    assert writer.draft("Officer staffing", REPORT) == SUMMARY
+    assert client.post.call_args.kwargs["json"]["model"] == "muse-glimmer-1.5:latest"
+
+
+def test_a_previous_bylaw_is_background_not_this_meetings_decision():
+    report = "Council acted to adopt the interim tree bylaw (Bylaw No. 2115) on December 21, 2022."
+    text = "Staff proposed consulting residents on a longer term tree protection plan to replace the temporary rules adopted in December 2022."
+    reply = {"summary": text, "evidence": [1]}
+    assert writer.validate(reply, report, meeting_date="2023-01-16") == text
+    assert writer.validate(reply, report, meeting_date="2022-12-19") is None
+    assert writer.validate(reply, report.replace("adopt", "discuss"), meeting_date="2023-01-16") is None
+    assert writer.validate({**reply, "summary": text + " Council adopted the plan."}, report,
+                           meeting_date="2023-01-16") is None
+
+
+def test_prefer_complete_sentences_when_chunking_comparisons():
+    lead = "A" * 455 + "."
+    comparison = "The estimate " + "includes these costs " * 12 + "of $500,000."
+    assert writer.passages(lead + " " + comparison) == {1: lead, 2: comparison}

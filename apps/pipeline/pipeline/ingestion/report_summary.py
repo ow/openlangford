@@ -15,8 +15,8 @@ from decimal import Decimal
 import requests
 
 LOG = logging.getLogger(__name__)
-MODEL = "mistral-5-nano:latest"
-VERSION = "3"
+MODEL = "muse-glimmer-1.5:latest"
+VERSION = "4"
 INSTRUCTION = """Explain this staff report for someone who lives in Langford. The vote appears separately below.
 Write 2 or 3 short, natural sentences, about 45–65 words. One idea per sentence. Start with the change
 people will notice or the choice they face. Explain why. Don't start with procedure or "the report".
@@ -64,7 +64,11 @@ def passages(report: str) -> dict[int, str]:
     chunks = []
     rest = _flat(report)
     while rest:
-        split = rest.rfind(" ", 400, 680) if len(rest) > 680 else len(rest)
+        split = len(rest)
+        if split > 680:
+            # Avoid separating a cost or condition from the rest of its sentence.
+            ends = [m.start() for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z#])", rest[:681]) if m.start() >= 320]
+            split = ends[-1] if ends else rest.rfind(" ", 400, 680)
         if split < 0:
             split = 680
         chunks.append(rest[:split])
@@ -72,7 +76,7 @@ def passages(report: str) -> dict[int, str]:
     return dict(enumerate(chunks, 1))
 
 
-def validate(reply: dict, report: str) -> str | None:
+def validate(reply: dict, report: str, *, meeting_date: str = "") -> str | None:
     text = reply.get("summary")
     refs = reply.get("evidence")
     if not isinstance(text, str) or not isinstance(refs, list) or not refs:
@@ -80,7 +84,15 @@ def validate(reply: dict, report: str) -> str | None:
     text = _flat(text)
     if not 20 <= len(text.split()) <= 80 or len(text) > 600 or not text.endswith("."):
         return None
-    if re.search(r"\b(?:you|your|we|our)\b|https?://|[<>]|\b(?:voted|approved|passed|carried|adopted|defeated|directed|resolved|awarded)\b", text, re.I):
+    # A dated prior adoption is background, not the current meeting's vote.
+    # Only allow that exception for past years with adoption language in the report.
+    check = text
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", meeting_date):
+        record = re.sub(r"\bNo\.", "No", _flat(report), flags=re.I)
+        for year in re.findall(r"\badopted in (?:[A-Z][a-z]+ )?(\d{4})\b", text):
+            if year < meeting_date[:4] and re.search(rf"\badopt(?:ed)?\b[^.!?]{{0,110}}\b{year}\b", record, re.I):
+                check = re.sub(rf"\badopted in (?:[A-Z][a-z]+ )?{year}\b", "", check)
+    if re.search(r"\b(?:you|your|we|our)\b|https?://|[<>]|\b(?:voted|approved|passed|carried|adopted|defeated|directed|resolved|awarded)\b", check, re.I):
         return None
     source = passages(report)
     if any(type(ref) is not int or ref not in source for ref in refs):
@@ -123,7 +135,7 @@ def draft(title: str, report: str, *, meeting_date: str = "") -> str | None:
                 reply = json.loads(data["message"]["content"])
                 if not reply.get("summary"):
                     return None
-                summary = validate(reply, report)
+                summary = validate(reply, report, meeting_date=meeting_date)
                 if summary:
                     return summary
             return None
