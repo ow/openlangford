@@ -147,3 +147,8 @@ def test_respects_abstention(monkeypatch):
     client = build(monkeypatch, {"summary": "", "evidence": []})
     assert writer.draft(ITEM["title"], REPORT) is None
     client.post.assert_called_once()
+
+
+def test_more_than_eight_valid_passages_are_allowed():
+    report = REPORT + " supporting material" * 360
+    assert writer.validate({**ANSWER, "evidence": list(range(1, 11))}, report) == SUMMARY

@@ -75,7 +75,7 @@ def passages(report: str) -> dict[int, str]:
 def validate(reply: dict, report: str) -> str | None:
     text = reply.get("summary")
     refs = reply.get("evidence")
-    if not isinstance(text, str) or not isinstance(refs, list) or not 1 <= len(refs) <= 8:
+    if not isinstance(text, str) or not isinstance(refs, list) or not refs:
         return None
     text = _flat(text)
     if not 20 <= len(text.split()) <= 80 or len(text) > 600 or not text.endswith("."):
