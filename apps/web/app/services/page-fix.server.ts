@@ -5,7 +5,7 @@ import { PageMovedError, renderPage } from "../lib/page-render.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { judgeTopics, readPage, type TopicVerdict } from "./page-check.server";
 import { INTERACTIVE_JOB_PRIORITY, decideSuggestion, headingChildren, isHeadingOrder, listSuggestions, matterForPath, removableKey, removeEntry, repointMention, setTopicHidden, type Suggestion } from "./page-links.server";
-import { fetchAll, itemRecords, recheckClaims, sentences, topicItemIds, type Claim } from "./page-verify.server";
+import { fetchAll, itemRecords, recheckClaims, sentences, topicItemIds, visibleAgendaClaims, visibleBadgeClaim, type Claim } from "./page-verify.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
 import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, FOLD_AMENDED_FIELDS, FOLD_AMENDED_PROMPT, FOLD_DUPLICATE_PROMPT, foldAmended, foldDuplicate, MERGE_ADDRESS_FIELDS, MERGE_ADDRESS_PROMPT, REWRITE_DECISION_FIELDS, REWRITE_DECISION_PROMPT, UNLINK_ADDRESS_FIELDS, UNLINK_ADDRESS_PROMPT, addressesBlock, capital,
@@ -194,6 +194,9 @@ ${movable || "(No flagged items to move.)"}
   140 characters saying what this step did for this topic, outcome first ("Council gave second and third reading to the
   rezoning for the 165-home Costin Avenue apartments"). Use only facts in the records below; no file numbers, bylaw
   numbers or jargon unless the record gives nothing else.
+  For an "agenda-" entry, rewrite_entry only changes its headline, not the description below it.
+  If that description itself is wrong and the available actions cannot correct it, use cannot_fix so the editor can
+  correct the description; don't mark a headline rewrite as a fix for a false description.
 - rewrite_heading: a new heading for a "mention-", "background-", "report-" or "evidence-" entry whose heading is wrong or misleading.
 - SOURCE lines are from outside Council's record (the City's own publication, or a news report; the line says who). They
   back only text that carries that attribution ("Victoria News reported…", "the City said in a news release…"); never
@@ -1031,9 +1034,16 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
           for (const [i, t] of sentences(fresh?.plain_english_summary || "").entries()) { claims.push({ id: `summary-${i}`, key: null, text: `Summary: ${t}` }); summaryIds.push(`summary-${i}`); }
           if (meta.status_line) { claims.push({ id: "status", key: null, text: `Where it stands: ${meta.status_line}` }); summaryIds.push("status"); }
         }
-        for (const id of Object.keys(rewrites)) {
-          const text = meta.timeline_headlines?.[id];
-          if (text && covered.covered.has(Number(id))) claims.push({ id: `line-${id}`, key: `agenda-${id}`, text: `Timeline line for item ${id}: ${text}` });
+        const agendaKeys = new Set(newlyFixed.map((i) => flags[i].key)
+          .filter((key): key is string => !!key && key.startsWith("agenda-")));
+        if (agendaKeys.size || summaryScope) {
+          const freshPage = readPage(await renderPage(origin, path));
+          claims.push(...visibleAgendaClaims(freshPage.entries, covered.covered, agendaKeys, { headlines: meta.timeline_headlines, descriptions: covered.descriptions }));
+          if (summaryScope && covered.covered.size > 0) {
+            const badges = visibleBadgeClaim(freshPage);
+            claims.push(...badges);
+            summaryIds.push(...badges.map(c => c.id));
+          }
         }
         for (const key of Object.keys(lines)) {
           const v = meta.entry_lines?.[key];
@@ -1049,7 +1059,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         const scopes = new Map<number, string[]>();
         for (const i of newlyFixed) {
           const key = flags[i].key;
-          const claimIds = !key ? summaryIds : [`line-${key.replace(/^agenda-/, "")}`, `entry-${key}`, `motion-${key}`, `stage-${key}`].filter((c) => claims.some((x) => x.id === c));
+          const claimIds = !key ? summaryIds : claims.filter(c => c.key === key).map(c => c.id);
           if (claimIds.length) scopes.set(i, claimIds);
         }
         const records = [covered.text, bylawText, sourceText, ...((reports || []) as any[]).map((r) => `REPORT ENTRY report-${r.id} (annual report page ${r.page}): ${r.quote}`),

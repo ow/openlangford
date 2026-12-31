@@ -4,13 +4,14 @@ import { getAiRequestContext } from "./ai/usage-sink.server";
 import { getAiClient } from "./ai/index.server";
 import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
+import type { PageEntry, ReadPage } from "./page-check.server";
 import { research } from "./record-research.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
 
 /**
  * The page check's second reading: the page's own statements against the records behind them. A topic page's
- * summary, "where it stands" line and timeline lines, or a meeting page's item summaries and highlights, go to the
+ * summary, "where it stands" line and visible timeline headlines and descriptions, or a meeting page's item summaries and highlights, go to the
  * review model with each item's motions (text, outcome, complete vote counts), the key facts of its attached
  * reports and its minutes text. One call per page; it answers per statement, and what isn't backed by the records
  * (or contradicts them) becomes an "unsupported" flag that quotes what the record does say.
@@ -76,15 +77,15 @@ export async function topicItemIds(supabase: SupabaseClient, matterId: number): 
  * Nothing is cut: motions, report text and minutes go in whole. (2026-11-06: item 973 had its staff report attached
  * but no motion, so the minutes saying "That Council approve Council Policy POL-0155-ADMIN … CARRIED" never reached
  * the fix agent, which wrote that the record doesn't say what Council decided.) */
-export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): Promise<{ text: string; covered: Set<number> }> {
+export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string> }> {
   const covered = new Set<number>();
-  if (!itemIds.length) return { text: "", covered };
+  if (!itemIds.length) return { text: "", covered, descriptions: new Map() };
   const chunks = Array.from({ length: Math.ceil(itemIds.length / 200) }, (_, i) => itemIds.slice(i * 200, i * 200 + 200));
   const each = async <T,>(build: (ids: number[], from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>) =>
     (await Promise.all(chunks.map((ids) => fetchAll<T>((from, to) => build(ids, from, to))))).flat();
   const [items, motions, docs, sections] = await Promise.all([
     each<any>((ids, from, to) => supabase.from("agenda_items").select("id, meeting_id, title, plain_english_summary, meetings(meeting_date)").in("id", ids).order("id").range(from, to)),
-    each<any>((ids, from, to) => supabase.from("motions").select("id, agenda_item_id, text_content, result, mover, seconder, meta, votes(person_id, vote)").in("agenda_item_id", ids).order("id").range(from, to)),
+    each<any>((ids, from, to) => supabase.from("motions").select("id, agenda_item_id, text_content, result, disposition, mover, seconder, meta, votes(person_id, vote)").in("agenda_item_id", ids).order("id").range(from, to)),
     each<any>((ids, from, to) => supabase.from("extracted_documents").select("agenda_item_id, title, key_facts").in("agenda_item_id", ids).order("id").range(from, to)),
     each<any>((ids, from, to) => supabase.from("document_sections").select("id, agenda_item_id, section_title, section_text, section_order").in("agenda_item_id", ids)
       .order("section_order").order("id").range(from, to)),
@@ -115,7 +116,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
       const opposed = (m.votes || []).filter((v: any) => v.vote === "No").length;
       lines.push(`  MOTION: ${String(m.text_content || "")} | RESULT: ${m.result || "not recorded"}` +
         `${counts ? ` | VOTE ${counts.yes}–${counts.no}` : opposed ? ` | ${opposed} named as opposed (full vote not recorded)` : ""}` +
-        `${m.mover ? ` | moved by ${m.mover}` : ""}${m.seconder ? `, seconded by ${m.seconder}` : ""}`);
+        `${m.mover ? ` | moved by ${m.mover}` : ""}${m.seconder ? `, seconded by ${m.seconder}` : ""} | MOTION ID: ${m.id}${m.disposition ? ` | DISPOSITION: ${m.disposition}` : ""}`);
     }
     for (const d of docs.filter((d) => d.agenda_item_id === item.id)) {
       const facts = Array.isArray(d.key_facts) ? d.key_facts.join("; ") : "";
@@ -142,11 +143,50 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
   }
   const text = out.join("\n\n");
   if (text.length > RECORD_LIMIT) throw new Error(`The records behind this page are ${text.length.toLocaleString()} characters, more than the review model can read at once.`);
-  return { text, covered };
+  return { text, covered, descriptions: new Map(items.filter(i => i.plain_english_summary).map(i => [i.id, i.plain_english_summary])) };
+}
+
+type LegacyAgendaText = { headlines?: Record<string, string>; descriptions?: Map<number, string> };
+
+/** The actual agenda text a resident sees. Keep the headline and body separate: a true headline
+ * ("Staff report on …") can sit above a false description ("no decision recorded"). The same helper
+ * is used for fix re-checks, so rewriting the headline alone cannot clear a wrong body. */
+export function visibleAgendaClaims(entries: PageEntry[], covered: Set<number>, keys?: Set<string>, legacy?: LegacyAgendaText): Claim[] {
+  const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!?]$/, "");
+  return entries.flatMap((entry) => {
+    const id = entry.key.match(/^agenda-(\d+)$/)?.[1];
+    if (!id || !covered.has(Number(id)) || (keys && !keys.has(entry.key))) return [];
+    // Older rendered snapshots don't have the markers. Only use their stored text when the actual
+    // entry contains it; never send a hidden/folded item's headline or a replaced description.
+    const shown = (text?: string) => {
+      const tidy = (s: string) => s.replace(/\s+([.,;:!?])/g, "$1").replace(/\s+/g, " ").trim();
+      return text && tidy(entry.text).includes(tidy(text)) ? text : undefined;
+    };
+    const headline = (entry.agendaHeadline ?? shown(legacy?.headlines?.[id]))?.trim();
+    const body = (entry.agendaDescription ?? shown(legacy?.descriptions?.get(Number(id))))?.trim();
+    return [
+      ...(headline ? [{ id: `line-${id}`, key: entry.key, text: `Timeline line for item ${id}: ${headline}` }] : []),
+      ...(body && (!headline || normalize(body) !== normalize(headline)) ?
+        [{ id: `body-${id}`, key: entry.key, text: `Timeline description for item ${id}: ${body}` }] : []),
+      ...(entry.agendaDecisions || []).flatMap((decision) => [
+        ...(decision.text ? [{ id: `decision-${decision.id}`, key: entry.key,
+          text: `Decision for item ${id}, motion ${decision.id}: ${decision.text}` }] : []),
+        ...(decision.outcome ? [{ id: `outcome-${decision.id}`, key: entry.key,
+          text: `Outcome badge for item ${id}, motion ${decision.id}: ${decision.outcome}` }] : []),
+      ]),
+    ];
+  });
+}
+
+export function visibleBadgeClaim(page: ReadPage): Claim[] {
+  // Older snapshots don't have a badge marker. Their badge, if present, is the first text before
+  // the report/follow controls. Never treat an absent Active badge as a claim.
+  const badge = page.matterBadge ?? page.body.match(/^([^·]+) · Report Follow(?: ·|$)/)?.[1]?.trim();
+  return badge ? [{ id: "badge", key: null, text: `Status badge: ${badge}` }] : [];
 }
 
 /** The statements a page makes and the records behind them, for a topic or a meeting page; null for others. */
-export async function claimsAndRecords(supabase: SupabaseClient, path: string): Promise<{ claims: Claim[]; records: string } | null> {
+export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   if (topic) {
@@ -157,13 +197,22 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string): 
     const claims: Claim[] = [
       ...sentences(m.plain_english_summary || "").map((t, i) => ({ id: `summary-${i}`, key: null, text: `Summary: ${t}` })),
       ...(meta.status_line ? [{ id: "status", key: null, text: `Where it stands: ${meta.status_line}` }] : []),
-      ...Object.entries((meta.timeline_headlines || {}) as Record<string, string>)
-        .filter(([id]) => ids.includes(Number(id))).map(([id, t]) => ({ id: `line-${id}`, key: `agenda-${id}`, text: `Timeline line for item ${id}: ${t}` })),
     ];
     const [records, bylaws, sources] = await Promise.all([itemRecords(supabase, ids), bylawRecords(supabase, m.id), sourcesFor(supabase, { matterId: m.id })]);
     // Only statements there's something to check against: a line about an item with no records is left alone,
     // and the summary and status only when at least one item has records.
-    const checkable = claims.filter((c) => c.id.startsWith("line-") ? records.covered.has(Number(c.id.slice(5))) : records.covered.size > 0);
+    const checkable = records.covered.size > 0 ? claims : [];
+    if (page) {
+      checkable.push(...visibleAgendaClaims(Array.isArray(page) ? page : page.entries, records.covered, undefined,
+        { headlines: meta.timeline_headlines, descriptions: records.descriptions }));
+      if (!Array.isArray(page) && records.covered.size > 0) checkable.push(...visibleBadgeClaim(page));
+    }
+    else {
+      // Records-only callers don't render the page (e.g. an assessment of a reader report).
+      checkable.push(...Object.entries((meta.timeline_headlines || {}) as Record<string, string>)
+        .filter(([id]) => records.covered.has(Number(id)))
+        .map(([id, t]) => ({ id: `line-${id}`, key: `agenda-${id}`, text: `Timeline line for item ${id}: ${t}` })));
+    }
     return { claims: checkable, records: [records.text, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
   if (meeting) {
@@ -194,7 +243,9 @@ a statement only a NOTES line backs is not_in_record ("only in a model-written s
 - cannot_check: the records given are too thin to judge it (only a title, or text that doesn't cover this
   part of the item). Missing records are not a problem with the page: use this, never not_in_record, when the
   records simply don't reach that far.
-Judge facts, not style. What follows from what something is, or from how a city council works, needs no record
+An outcome badge beside a motion refers to that particular motion, not the overall approval or completion of the project.
+The topic's status badge does refer to the topic as a whole. "No activity since" refers to the last recorded activity,
+not whether a project has been built or abandoned. Judge facts, not style. What follows from what something is, or from how a city council works, needs no record
 (development cost charges pay for growth's roads and parks; a public hearing is where residents speak; a bylaw
 adopted is in force): call it supported. Check what is specific to this item: its numbers, dates, places, steps,
 purpose and outcome. Quote the record's words in "source" whenever you can.
@@ -215,8 +266,8 @@ ${records}`;
 }
 
 /** Flags for the page's statements that its records don't back. Empty when the page has no checkable statements. */
-export async function verifyAgainstRecords(supabase: SupabaseClient, path: string): Promise<PageFlag[]> {
-  const input = await claimsAndRecords(supabase, path);
+export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<PageFlag[]> {
+  const input = await claimsAndRecords(supabase, path, page);
   if (!input || !input.claims.length || !input.records) return [];
   const prompt = verifyPrompt(input.claims, input.records);
   const result = await getAiClient().json({ stage: "verify", prompt, schema: VerifySchema, schemaName: "page_verify" });

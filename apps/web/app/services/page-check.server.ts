@@ -32,8 +32,9 @@ const CHECK_PROBLEMS = (Object.keys(FLAG_PROBLEMS) as FlagProblem[]).filter((p) 
 export type { FlagProblem, FlagVerdict, PageFlag };
 export type PageCheck = { path: string; flags: PageFlag[]; page_issue: string | null; summary: string; model: string; checked_at: string; entries: number };
 
-export type PageEntry = { key: string; text: string };
-export type ReadPage = { title: string; heading: string; description: string; entries: PageEntry[]; body: string };
+export type AgendaDecision = { id: number; text?: string; outcome?: string };
+export type PageEntry = { key: string; text: string; agendaHeadline?: string; agendaDescription?: string; agendaDecisions?: AgendaDecision[] };
+export type ReadPage = { title: string; heading: string; description: string; entries: PageEntry[]; body: string; matterBadge?: string };
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—" };
 
@@ -77,7 +78,27 @@ export function readPage(html: string): ReadPage {
     let slice = html.slice(from, next);
     const yearEnd = slice.indexOf("</ol></section>");
     if (yearEnd >= 0) slice = slice.slice(0, yearEnd);
-    return { key: m[1], text: plain(slice) };
+    // Mark only the actual rendered headline and description, on the elements that display them.
+    // Folded/hidden entries, stage explanations and cancelled/recording-only descriptions aren't claims.
+    const headline = m[1].startsWith("agenda-") && slice.match(/<h4\b[^>]*\bdata-review-agenda-headline="([^"]*)"/)?.[1];
+    const description = m[1].startsWith("agenda-") && slice.match(/<p\b[^>]*\bdata-review-agenda-description="([^"]*)"/)?.[1];
+    const decisions = new Map<number, AgendaDecision>();
+    if (m[1].startsWith("agenda-")) {
+      for (const field of ["decision", "outcome"] as const) {
+        const pattern = new RegExp(`data-review-agenda-${field}-id="(\\d+)"[^>]*data-review-agenda-${field}="([^"]*)"`, "g");
+        for (const match of slice.matchAll(pattern)) {
+          const id = Number(match[1]);
+          const value = decisions.get(id) ?? { id };
+          if (match[2]) value[field === "decision" ? "text" : "outcome"] = plain(match[2]);
+          decisions.set(id, value);
+        }
+      }
+    }
+    return { key: m[1], text: plain(slice),
+      ...(decisions.size ? { agendaDecisions: [...decisions.values()] } : {}),
+      ...(headline ? { agendaHeadline: plain(headline) } : {}),
+      ...(description ? { agendaDescription: plain(description) } : {}),
+    };
   }).filter(e => e.text);
   const mainStart = html.search(/<main\b/i);
   const main = html.match(/<main\b[^>]*>([\s\S]*)<\/main>/i)?.[1] || html;
@@ -87,7 +108,9 @@ export function readPage(html: string): ReadPage {
   const body = entries.length ? plain(html.slice(mainStart >= 0 ? mainStart : 0, starts[0].index)) : plain(main);
   // Never cut: a page too large for the review model fails openly instead.
   if (body.length + entries.reduce((n, e) => n + e.text.length, 0) > PAGE_CAP) throw new Error("This page is too large for the review model to read at once.");
-  return { title, heading, description, entries, body };
+  const badge = (entries.length ? html.slice(mainStart >= 0 ? mainStart : 0, starts[0].index) : main)
+    .match(/data-review-matter-badge="([^"]*)"/)?.[1];
+  return { title, heading, description, entries, body, ...(badge ? { matterBadge: plain(badge) } : {}) };
 }
 
 const CheckSchema = z.object({
@@ -286,7 +309,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
-  const verifying = verifyAgainstRecords(supabase, path).catch((error) => {
+  const verifying = verifyAgainstRecords(supabase, path, page).catch((error) => {
     if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
