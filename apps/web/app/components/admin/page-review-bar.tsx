@@ -652,14 +652,12 @@ export function PageReviewBar() {
         "[&_button]:disabled:opacity-50 [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-brand-600",
       )}>
         {inQueue || checking ? (
-          <>
-            <span role="status" className="flex h-11 shrink-0 items-center gap-1.5 pl-2 pr-2.5 text-brand-800">
-              {checkStatus === "running" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <Clock3 className="size-4" />}
+          <span role="status" className="flex h-11 shrink-0 items-center gap-1.5 px-2 text-brand-800">
+            {checkStatus === "running" ? <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
+            <span className="[text-box:trim-both_cap_alphabetic]">
               {checkStatus === "running" ? "Checking…" : inQueue ? "Queued" : "Queueing…"}
             </span>
-            <span aria-hidden="true" className="h-4 w-px bg-zinc-200" />
-            <a href="/admin/reviews" className="flex h-11 items-center rounded-full pl-2.5 pr-1.5 hover:text-brand-700 focus-visible:outline-brand-600">Reviews</a>
-          </>
+          </span>
         ) : (
           <>
             <Tip label={checkHint}>
@@ -670,7 +668,7 @@ export function PageReviewBar() {
                 {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
                   : count ? null : <Sparkles className="size-4 shrink-0" />}
-                <span className="truncate">{checkLabel}</span>
+                <span className="[text-box:trim-both_cap_alphabetic]">{checkLabel}</span>
                 {!!count && !failedCheck && <span className="rounded-full bg-brand-700 px-1.5 text-xs font-semibold leading-5 text-white">{count > 99 ? "99+" : count}</span>}
               </button>
             </Tip>

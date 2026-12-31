@@ -93,7 +93,8 @@ it.each([null, "queued", "running", "succeeded", "failed"])("keeps an icon-only 
   expect(next[0].querySelector("svg")).not.toBeNull();
   expect(next[0].disabled).toBe(false);
   if (checkStatus === "queued" || checkStatus === "running") {
-    expect(host.querySelector('a[href="/admin/reviews"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/admin/reviews"]')).toBeNull();
+    expect(host.querySelector('[role="group"]')?.querySelectorAll("button")).toHaveLength(1);
     expect(host.querySelector('[role="status"]')).not.toBeNull();
   } else {
     expect(buttons("More actions")).toHaveLength(1);
