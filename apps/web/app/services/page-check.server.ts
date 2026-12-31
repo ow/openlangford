@@ -32,8 +32,9 @@ const CHECK_PROBLEMS = (Object.keys(FLAG_PROBLEMS) as FlagProblem[]).filter((p) 
 export type { FlagProblem, FlagVerdict, PageFlag };
 export type PageCheck = { path: string; flags: PageFlag[]; page_issue: string | null; summary: string; model: string; checked_at: string; entries: number };
 
-export type PageEntry = { key: string; text: string };
-export type ReadPage = { title: string; heading: string; description: string; entries: PageEntry[]; body: string };
+export type AgendaDecision = { id: number; text?: string; outcome?: string };
+export type PageEntry = { key: string; text: string; agendaHeadline?: string; agendaDescription?: string; agendaDecisions?: AgendaDecision[] };
+export type ReadPage = { title: string; heading: string; description: string; entries: PageEntry[]; body: string; matterBadge?: string };
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—" };
 
@@ -77,7 +78,27 @@ export function readPage(html: string): ReadPage {
     let slice = html.slice(from, next);
     const yearEnd = slice.indexOf("</ol></section>");
     if (yearEnd >= 0) slice = slice.slice(0, yearEnd);
-    return { key: m[1], text: plain(slice) };
+    // Mark only the actual rendered headline and description, on the elements that display them.
+    // Folded/hidden entries, stage explanations and cancelled/recording-only descriptions aren't claims.
+    const headline = m[1].startsWith("agenda-") && slice.match(/<h4\b[^>]*\bdata-review-agenda-headline="([^"]*)"/)?.[1];
+    const description = m[1].startsWith("agenda-") && slice.match(/<p\b[^>]*\bdata-review-agenda-description="([^"]*)"/)?.[1];
+    const decisions = new Map<number, AgendaDecision>();
+    if (m[1].startsWith("agenda-")) {
+      for (const field of ["decision", "outcome"] as const) {
+        const pattern = new RegExp(`data-review-agenda-${field}-id="(\\d+)"[^>]*data-review-agenda-${field}="([^"]*)"`, "g");
+        for (const match of slice.matchAll(pattern)) {
+          const id = Number(match[1]);
+          const value = decisions.get(id) ?? { id };
+          if (match[2]) value[field === "decision" ? "text" : "outcome"] = plain(match[2]);
+          decisions.set(id, value);
+        }
+      }
+    }
+    return { key: m[1], text: plain(slice),
+      ...(decisions.size ? { agendaDecisions: [...decisions.values()] } : {}),
+      ...(headline ? { agendaHeadline: plain(headline) } : {}),
+      ...(description ? { agendaDescription: plain(description) } : {}),
+    };
   }).filter(e => e.text);
   const mainStart = html.search(/<main\b/i);
   const main = html.match(/<main\b[^>]*>([\s\S]*)<\/main>/i)?.[1] || html;
@@ -87,7 +108,9 @@ export function readPage(html: string): ReadPage {
   const body = entries.length ? plain(html.slice(mainStart >= 0 ? mainStart : 0, starts[0].index)) : plain(main);
   // Never cut: a page too large for the review model fails openly instead.
   if (body.length + entries.reduce((n, e) => n + e.text.length, 0) > PAGE_CAP) throw new Error("This page is too large for the review model to read at once.");
-  return { title, heading, description, entries, body };
+  const badge = (entries.length ? html.slice(mainStart >= 0 ? mainStart : 0, starts[0].index) : main)
+    .match(/data-review-matter-badge="([^"]*)"/)?.[1];
+  return { title, heading, description, entries, body, ...(badge ? { matterBadge: plain(badge) } : {}) };
 }
 
 const CheckSchema = z.object({
@@ -269,7 +292,7 @@ async function pendingSuggestions(supabase: SupabaseClient, matterId: number | n
 /** The check itself, without saving: what `checkPage` would store. The gold-set runner (scripts/gold-checks.ts)
  * scores it against staff's ratings without touching the page's review. */
 export async function runCheck(supabase: SupabaseClient, origin: string, path: string): Promise<{
-  page: ReadPage; flags: PageFlag[]; history: PageFlag[]; summary: string; page_issue: string | null; model: string; guidanceVersion: number | null;
+  coverage: string | null; page: ReadPage; flags: PageFlag[]; history: PageFlag[]; summary: string; page_issue: string | null; model: string; guidanceVersion: number | null;
 }> {
   const page = readPage(await renderPage(origin, path));
   const kind = reviewKind(path);
@@ -286,7 +309,8 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
-  const verifying = verifyAgainstRecords(supabase, path).catch((error) => {
+  const coverage = { warning: null as string | null };
+  const verifying = verifyAgainstRecords(supabase, path, page, coverage).catch((error) => {
     if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
@@ -334,7 +358,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
         return { key: f.key, problem: f.problem, reason: f.reason, fix: f.fix, excerpt: (f.key && byKey.get(f.key)) || page.heading,
           verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
       }),
-    ...unsupported.filter(f => !result.data.flags.some(c => c.key === f.key && (f.key !== null || c.problem === "wrong_detail"))).map(f => {
+    ...unsupported.filter(f => !result.data.flags.some(c => c.key === f.key && c.problem === f.problem)).map(f => {
       const before = priorFlags.find(p => decidedFlag(p) && same(p, f));
       return { ...f, verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
     }),
@@ -357,15 +381,18 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   flags.push(...agreedStillOpen(priorFlags, flags, (key) => byKey.get(key)));
   const dropped = priorFlags.filter(p => decidedFlag(p) && p.problem !== "editor_issue" && !flags.some(f => same(f, p)));
   const history = [...((prior?.ai_rated_history || []) as PageFlag[]), ...dropped].slice(-50);
-  return { page, flags, history, summary: result.data.summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
+  const summary = coverage.warning && !flags.length
+    ? coverage.warning.split(". ").slice(1).join(". ") || "Some statements lack supporting records. Check them against the original documents."
+    : unsupported.length ? "The source check found discrepancies. See the records below." : result.data.summary;
+  return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
 }
 
 export async function checkPage(supabase: SupabaseClient, origin: string, path: string): Promise<PageCheck> {
-  const { page, flags, history, summary, page_issue, model, guidanceVersion } = await runCheck(supabase, origin, path);
+  const { page, flags, history, summary, page_issue, model, guidanceVersion, coverage } = await runCheck(supabase, origin, path);
   const checked_at = new Date().toISOString();
   const { error } = await supabase.from("page_reviews").upsert({
     path, kind: reviewKind(path), title: page.heading || page.title || null,
-    ai_flags: flags, ai_rated_history: history, ai_page_issue: null, ai_summary: summary,
+    ai_flags: flags, ai_rated_history: history, ai_page_issue: coverage, ai_summary: summary,
     ai_guidance_version: guidanceVersion,
     ai_entries: page.entries.length, ai_model: model, ai_checked_at: checked_at,
   }, { onConflict: "path" });

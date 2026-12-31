@@ -200,11 +200,11 @@ export function TimelineStep({
   const isFinal = /final approval/i.test(stage || "");
   const decisions = motions.map((m) => ({ m, o: outcome(m), meetingTimeExtension: isMeetingTimeExtension(m) }));
   // A badge like the topic's own status: "Adopted" for a final approval that passed.
-  const outcomeMark = (o: ReturnType<typeof outcome>, showAdoption = true) => (
-    <Badge variant={o.variant} className="shrink-0 tabular-nums">
-      {showAdoption && isFinal && o.label === "Passed" ? "Adopted" : o.label}{o.count ? ` ${o.count}` : ""}
-    </Badge>
-  );
+  const outcomeMark = (id: number, o: ReturnType<typeof outcome>, showAdoption = true) => {
+    const text = (showAdoption && isFinal && o.label === "Passed" ? "Adopted" : o.label) + (o.count ? ` ${o.count}` : "");
+    return <Badge variant={o.variant} className="shrink-0 tabular-nums"
+      data-review-agenda-outcome-id={id} data-review-agenda-outcome={text}>{text}</Badge>;
+  };
   // One decision: its outcome sits beside the step's title. Several: each decision line leads with its own.
   const single = decisions.length === 1 && !decisions[0].meetingTimeExtension && decisions[0].o.label ? decisions[0].o : null;
 
@@ -213,11 +213,11 @@ export function TimelineStep({
       <div className={FADED_CARD}>
         {meetingLine}
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h4 className="font-semibold leading-snug text-zinc-900">{title}</h4>
-          {decisions[0]?.o.label && outcomeMark(decisions[0].o)}
+          <h4 data-review-agenda-headline={title} className="font-semibold leading-snug text-zinc-900">{title}</h4>
+          {decisions[0]?.o.label && outcomeMark(decisions[0].m.id, decisions[0].o)}
         </div>
         {note && (
-          <p className="mt-0.5 text-sm text-zinc-600">
+          <p data-review-agenda-description={note.kind === "summary" ? note.text : undefined} className="mt-0.5 text-sm text-zinc-600">
             {note.kind === "summary" ? <TermText text={note.text} only={termHints?.get(`item-${item.id}`)} /> : note.text}
           </p>
         )}
@@ -229,10 +229,10 @@ export function TimelineStep({
     <div className="rounded-2xl border border-zinc-200 bg-surface p-5 shadow-sm sm:p-6">
       {meetingLine}
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h4 className="text-lg font-semibold leading-snug text-zinc-900">{title}</h4>
-        {single && outcomeMark(single)}
+        <h4 data-review-agenda-headline={title} className="text-lg font-semibold leading-snug text-zinc-900">{title}</h4>
+        {single && outcomeMark(decisions[0].m.id, single)}
       </div>
-      {item.plain_english_summary && <p className="mt-1.5 text-sm leading-relaxed text-zinc-600"><TermText text={item.plain_english_summary} only={termHints?.get(`item-${item.id}`)} /></p>}
+      {item.plain_english_summary && <p data-review-agenda-description={item.plain_english_summary} className="mt-1.5 text-sm leading-relaxed text-zinc-600"><TermText text={item.plain_english_summary} only={termHints?.get(`item-${item.id}`)} /></p>}
       {!item.plain_english_summary && stageLineFor(stage, title) && <p className="mt-1.5 text-sm text-zinc-600">{stageLineFor(stage, title)}</p>}
 
       {layoutImage && (
@@ -273,8 +273,8 @@ export function TimelineStep({
         <div className="mt-4 space-y-2 border-t border-zinc-100 pt-4">
           {decisions.map(({ m, o, meetingTimeExtension }) => (
             <div key={m.id} className="text-sm">
-              <p className="text-zinc-800">
-                {!single && o.label && <>{outcomeMark(o, !meetingTimeExtension)}{" "}</>}
+              <p data-review-agenda-decision-id={m.id} data-review-agenda-decision={m.plain_english_summary || displayTitle(m.text_content || "")} className="text-zinc-800">
+                {!single && o.label && <>{outcomeMark(m.id, o, !meetingTimeExtension)}{" "}</>}
                 <span className="font-medium">{meetingTimeExtension ? "Procedural motion:" : "Decision:"}</span> <TermText text={m.plain_english_summary || displayTitle(m.text_content || "")} only={termHints?.get(`motion-${m.id}`)} />
               </p>
               {((o.label && o.against.length > 0) || isTranscribedMotion(m)) && (

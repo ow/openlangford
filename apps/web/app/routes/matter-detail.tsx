@@ -635,9 +635,9 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
           <div className="mb-1.5 flex items-center justify-between gap-3">
             <div className="min-w-0">
               {statusVariant ? (
-                <Badge variant={statusVariant}>{matter.status}</Badge>
+                <Badge data-review-matter-badge={matter.status} variant={statusVariant}>{matter.status}</Badge>
               ) : quietSince(matter.status, lastSeen || matter.last_seen) ? (
-                <Badge variant="muted">No activity since {quietSince(matter.status, lastSeen || matter.last_seen)}</Badge>
+                <Badge data-review-matter-badge={`No activity since ${quietSince(matter.status, lastSeen || matter.last_seen)}`} variant="muted">No activity since {quietSince(matter.status, lastSeen || matter.last_seen)}</Badge>
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -1000,7 +1000,7 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                               <time dateTime={entry.date}>{formatDate(entry.date)}</time>
                               <Badge variant="muted">{label}</Badge>
                             </div>
-                            <h4 className="font-semibold leading-snug text-zinc-900">
+                            <h4 data-review-agenda-headline={recorded ? undefined : displayTitle(item.title)} className="font-semibold leading-snug text-zinc-900">
                               <Link to={href} className="text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current">
                                 {recorded?.title ?? displayTitle(item.title)}
                               </Link>
@@ -1014,7 +1014,7 @@ export default function MatterDetail({ loaderData }: Route.ComponentProps) {
                                 </div>
                               </>
                             ) : label !== "Cancelled" && item.plain_english_summary ? (
-                              <p className="mt-1 text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
+                              <p data-review-agenda-description={item.plain_english_summary} className="mt-1 text-sm leading-relaxed text-zinc-600">{item.plain_english_summary}</p>
                             ) : null}
                           </article>
                         </RailItem>

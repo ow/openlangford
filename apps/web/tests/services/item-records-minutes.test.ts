@@ -1,4 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+import { TimelineStep } from "../../app/components/matter/timeline-step";
+import { readPage } from "../../app/services/page-check.server";
+import { claimsAndRecords, verifyAgainstRecords, visibleAgendaClaims, visibleBadgeClaim } from "../../app/services/page-verify.server";
+import { applyRecheck } from "../../app/lib/page-recheck";
+
+const { json } = vi.hoisted(() => ({ json: vi.fn() }));
+vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({ json }) }));
+vi.mock("../../app/services/record-research.server", () => ({ research: vi.fn(async () => null) }));
 import { itemRecords } from "../../app/services/page-verify.server";
 
 /** A read-only fake of the Supabase query builder over in-memory tables: select, in, eq, is, order and range, enough
@@ -15,6 +26,7 @@ function fakeSupabase(tables: Record<string, Record<string, unknown>[]>) {
         is: (col: string, val: unknown) => { rows = rows.filter((r) => (r[col] ?? null) === val); return q; },
         order: () => q,
         range: (a: number, b: number) => { from = a; to = b; return q; },
+        maybeSingle: () => Promise.resolve({ data: rows[0] || null, error: null }),
         then: (resolve: (v: unknown) => void) => resolve({ data: rows.slice(from, to + 1), error: null }),
       };
       return q;
@@ -63,4 +75,123 @@ describe("itemRecords and the meeting's minutes", () => {
     expect(text.match(/That Council approve Council Policy/g)).toHaveLength(1);
     expect(text).toContain("MINUTES OR REPORT TEXT FROM THIS MEETING: the same text as given under ITEM 973.");
   });
+});
+
+// The public Jan 18, 2016 Penwood Road minutes record conditional approval; the old topic's
+// agenda description incorrectly said the minutes did not record a decision.
+describe("visible matter agenda claims", () => {
+  const headline = "Staff report on Penwood Road duplex strata conversion";
+  const description = "Staff report for a strata-title conversion application for a detached duplex at 1092 and 1096 Penwood Road (no decision recorded in provided minutes).";
+  const item = {
+    id: 1674, matter_id: 679, meeting_id: 111,
+    title: "REPORTS — SUB15-0032 — Strata-Title Conversion of a Detached Duplex — 1092 and 1096 Penwood Road (Land Development)",
+    plain_english_summary: description,
+    meetings: { slug: "2016-01-18-regular-council", meeting_date: "2016-01-18", organizations: { name: "Council" } }, motions: [],
+  };
+  const path = "/matters/penwood-road";
+  const tables = {
+    matters: [{ id: 679, slug: "penwood-road", plain_english_summary: "A proposed strata-title conversion of a detached duplex at 1092 and 1096 Penwood Road.",
+      meta: { status_line: "Land Development staff report presented Jan 18, 2016.", timeline_headlines: { "1674": headline, "1675": "Hidden headline" } } }],
+    agenda_items: [item, { ...item, id: 1675 }],
+    documents: [{ id: 352, meeting_id: 111 }],
+    document_sections: [{ id: 1, document_id: 352, agenda_item_id: null, section_order: 1,
+      section_text: "c) SUB15-0032 — Strata-Title Conversion of a Detached Duplex — 1092 and 1096 Penwood Road — Staff Report (Land Development). That Council: 1. Approved the proposed strata titling of 1092 and 1096 Penwood Road; 2. Direct staff to ensure any outstanding payments with Westshore Environmental Services (WSES) have been settled; 3. Direct staff to obtain an acceptable architecture's report. CARRIED." }],
+  };
+  const rendered = (title = headline, text = description) => readPage(renderToStaticMarkup(h(MemoryRouter, null,
+    h("main", null, h("h1", null, "Penwood Road"), h("ol", null, h("li", { id: "timeline-agenda-1674" },
+      h(TimelineStep, { item: { ...item, plain_english_summary: text }, headline: title, docs: [] })))))));
+
+  it("checks both the headline and the visible false description with the minutes, but not a hidden item", async () => {
+    const page = rendered();
+    const input = await claimsAndRecords(fakeSupabase(tables), path, page.entries);
+    expect(input?.claims).toEqual([
+      expect.objectContaining({ id: "summary-0" }),
+      expect.objectContaining({ id: "status" }),
+      { id: "line-1674", key: "agenda-1674", text: "Timeline line for item 1674: " + headline },
+      { id: "body-1674", key: "agenda-1674", text: "Timeline description for item 1674: " + description },
+    ]);
+    expect(input?.records).toContain("Approved the proposed strata titling");
+    expect(input?.records).toContain("CARRIED.");
+    json.mockReset().mockImplementation(async ({ prompt }) => {
+      expect(prompt).toContain("[body-1674] Timeline description for item 1674: " + description);
+      expect(prompt).toContain("Approved the proposed strata titling");
+      expect(prompt).not.toContain("Hidden headline");
+      return { data: { verdicts: [
+        { id: "summary-0", verdict: "supported" }, { id: "status", verdict: "supported" }, { id: "line-1674", verdict: "supported" },
+        { id: "body-1674", verdict: "contradicted", reason: "The minutes record a carried decision.", source: "Approved the proposed strata titling", fix: "Correct the description." },
+      ] } };
+    });
+    const flags = await verifyAgainstRecords(fakeSupabase(tables), path, page.entries);
+    expect(json).toHaveBeenCalledTimes(1);
+    expect(flags).toEqual([expect.objectContaining({ key: "agenda-1674", problem: "unsupported",
+      excerpt: "Timeline description for item 1674: " + description, reason: expect.stringContaining("Contradicted by the record") })]);
+  });
+
+  it("rechecks the remaining description even if the fix only changed the headline", () => {
+    const page = rendered("Council approved the conversion with conditions");
+    const claims = visibleAgendaClaims(page.entries, new Set([1674]), new Set(["agenda-1674"]));
+    expect(claims.map(c => c.id)).toEqual(["line-1674", "body-1674"]);
+    const result = applyRecheck([{ key: "agenda-1674", problem: "unsupported", reason: "wrong", fix: "fix", excerpt: description, verdict: "agree", fixed: true }],
+      [0], new Map([[0, claims.map(c => c.id)]]),
+      new Map([["line-1674", { verdict: "supported", reason: "" }], ["body-1674", { verdict: "contradicted", reason: "The recorded approval still contradicts the description." }]]), "now");
+    expect(result.flags[0]).toMatchObject({ fixed: false, recheck: { holds: false } });
+  });
+
+  it("checks the displayed topic badge and motion-specific badges and decisions, not folded motions", async () => {
+    const motions = [
+      { id: 11, result: "CARRIED", text_content: "That Council direct staff to prepare a bylaw.", plain_english_summary: "Council adopted the bylaw." },
+    ];
+    const raw = renderToStaticMarkup(h(MemoryRouter, null, h("main", null,
+      h("span", { "data-review-matter-badge": "Adopted" }, "Adopted"),
+      h("ol", null, h("li", { id: "timeline-agenda-1674" }, h(TimelineStep, {
+        item: { ...item, motions }, headline: "Council requested a bylaw", docs: [],
+      }))))));
+    const page = readPage(raw);
+    expect(page.matterBadge).toBe("Adopted");
+    expect(page.entries[0].agendaDecisions).toEqual([{ id: 11, text: "Council adopted the bylaw.", outcome: "Passed" }]);
+    expect(visibleBadgeClaim(page)).toEqual([{ id: "badge", key: null, text: "Status badge: Adopted" }]);
+    const input = await claimsAndRecords(fakeSupabase({ ...tables, motions: [{ ...motions[0], agenda_item_id: 1674, votes: [] }] }), path, page);
+    expect(input?.claims).toEqual(expect.arrayContaining([
+      { id: "badge", key: null, text: "Status badge: Adopted" },
+      { id: "decision-11", key: "agenda-1674", text: "Decision for item 1674, motion 11: Council adopted the bylaw." },
+      { id: "outcome-11", key: "agenda-1674", text: "Outcome badge for item 1674, motion 11: Passed" },
+    ]));
+    expect(input?.records).toContain("MOTION ID: 11");
+    const faded = readPage(renderToStaticMarkup(h(MemoryRouter, null, h("main", null, h("li", { id: "timeline-agenda-1674" },
+      h(TimelineStep, { item: { ...item, motions: [{ ...motions[0], text_content: "That Council adopt Bylaw No. 100." }], plain_english_summary: null },
+        headline: "Bylaw adopted", docs: [] }))))));
+    expect(faded.entries[0].agendaDecisions).toEqual([{ id: 11, outcome: "Adopted" }]); // no visible decision body
+    expect(visibleAgendaClaims(faded.entries, new Set([1674])).map(c => c.id)).toEqual(["line-1674", "outcome-11"]);
+  });
+
+  it("avoids duplicate headline/body text, uncovered claims, and non-rendered stage explanations", () => {
+    expect(visibleAgendaClaims(rendered(headline, headline + ".").entries, new Set([1674])).map(c => c.id)).toEqual(["line-1674"]);
+    expect(visibleAgendaClaims(rendered("Charge 5", "Charge 5%").entries, new Set([1674])).map(c => c.id)).toEqual(["line-1674", "body-1674"]);
+    expect(visibleAgendaClaims(rendered().entries, new Set())).toEqual([]);
+    const oldPage = readPage('<main><li id="timeline-agenda-1674"><h4>' + headline + '</h4><p>' + description + '</p></li></main>');
+    expect(visibleAgendaClaims(oldPage.entries, new Set([1674, 1675]), undefined, {
+      headlines: { "1674": headline, "1675": "Hidden" }, descriptions: new Map([[1674, description], [1675, "Hidden"]]),
+    }).map(c => c.id)).toEqual(["line-1674", "body-1674"]);
+    expect(visibleAgendaClaims(oldPage.entries, new Set([1674]), undefined, {
+      descriptions: new Map([[1674, "This wasn't rendered."]]),
+    })).toEqual([]);
+    expect(visibleBadgeClaim({ ...oldPage, body: "No activity since 2016 · Report Follow · Topic" })).toEqual([
+      { id: "badge", key: null, text: "Status badge: No activity since 2016" },
+    ]);
+    const stage = rendered("First reading", "");
+    expect(visibleAgendaClaims(stage.entries, new Set([1674])).map(c => c.id)).toEqual(["line-1674"]);
+    const cancelled = readPage('<main><li id="timeline-agenda-1674"><h4 data-review-agenda-headline="Cancelled">Cancelled</h4><p>Not a claim</p></li></main>');
+    expect(visibleAgendaClaims(cancelled.entries, new Set([1674])).map(c => c.id)).toEqual(["line-1674"]);
+    const special = rendered("A & B", 'Council approved "A" & B.');
+    expect(visibleAgendaClaims(special.entries, new Set([1674]))[1].text).toContain('Council approved "A" & B.');
+  });
+});
+
+it("distinguishes a topic with no linked records from a clean review", async () => {
+  const review = {warning: null as string | null};
+  const page = readPage('<main><h1>Community services</h1><ol><li id="timeline-mention-9">Presentation</li></ol></main>');
+  const db = fakeSupabase({matters:[{id:4000,slug:"services",plain_english_summary:"The committee heard a presentation.",meta:{}}]});
+  const flags = await verifyAgainstRecords(db,"/matters/services",page,review);
+  expect(flags).toEqual([]);
+  expect(review.warning).toContain("Couldn’t verify");
 });

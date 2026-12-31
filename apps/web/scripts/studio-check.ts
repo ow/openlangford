@@ -36,11 +36,11 @@ async function main() {
     return fetch(url, { redirect: "error", signal: AbortSignal.timeout(30000), headers: { Accept: "text/html" } });
   });
   const db = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SECRET_KEY!, { auth: { persistSession: false } });
-  const { page, flags, history, summary, model, guidanceVersion } = await runWithAiRequestContext(
+  const { page, flags, history, summary, model, guidanceVersion, coverage } = await runWithAiRequestContext(
     { job: "worker:check_page", staffStudio: { local } }, () => runCheck(db, origin, path));
   if (model !== STUDIO_MODEL || !page.heading) throw new Error("Unrecognized review");
   process.stdout.write(JSON.stringify({
-    kind: reviewKind(path), title: page.heading, ai_flags: flags, ai_rated_history: history, ai_page_issue: null,
+    kind: reviewKind(path), title: page.heading, ai_flags: flags, ai_rated_history: history, ai_page_issue: coverage,
     ai_summary: summary, ai_guidance_version: guidanceVersion, ai_entries: page.entries.length, ai_model: model,
   }));
 }
