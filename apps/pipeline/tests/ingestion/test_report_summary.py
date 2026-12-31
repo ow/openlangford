@@ -128,3 +128,22 @@ def test_money_scale_is_significant():
     assert writer._numbers("$5.88 million") == writer._numbers("$5,880,000")
     assert writer._numbers("$82.4M") == writer._numbers("$82,400,000")
     assert writer._numbers("$82.4 million") != writer._numbers("$82.4")
+
+
+def test_rewrite_once_without_weakening_the_checks(monkeypatch):
+    client = build(monkeypatch)
+    response = client.post.return_value
+    ok = response.json.return_value
+    bad = {**ok, "message": {"content": json.dumps({**ANSWER, "summary": "You can decide. " + SUMMARY})}}
+    response.json.side_effect = [bad, ok]
+    assert writer.draft(ITEM["title"], REPORT) == SUMMARY
+    assert client.post.call_count == 2
+    response.json.side_effect = [bad, bad]
+    assert writer.draft(ITEM["title"], REPORT) is None
+    assert client.post.call_count == 4
+
+
+def test_respects_abstention(monkeypatch):
+    client = build(monkeypatch, {"summary": "", "evidence": []})
+    assert writer.draft(ITEM["title"], REPORT) is None
+    client.post.assert_called_once()

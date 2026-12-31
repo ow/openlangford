@@ -1,7 +1,7 @@
 """Optional local writer for agenda items with a directly linked staff report.
 
 Only the report is an input. Decisions live in the separate, recorded motions.
-No tools, remote endpoint, automatic retries or paid model fallback.
+One local rewrite for a rejected draft; no transport retries or paid fallback.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import requests
 
 LOG = logging.getLogger(__name__)
 MODEL = "mistral-5-nano:latest"
-VERSION = "2"
+VERSION = "3"
 INSTRUCTION = """Explain this staff report for someone who lives in Langford. The vote appears separately below.
 Write 2 or 3 short, natural sentences, about 45–65 words. One idea per sentence. Start with the change
 people will notice or the choice they face. Explain why. Don't start with procedure or "the report".
@@ -80,7 +80,7 @@ def validate(reply: dict, report: str) -> str | None:
     text = _flat(text)
     if not 20 <= len(text.split()) <= 80 or len(text) > 600 or not text.endswith("."):
         return None
-    if re.search(r"https?://|[<>]|\b(?:voted|approved|passed|carried|adopted|defeated|directed|resolved|awarded)\b", text, re.I):
+    if re.search(r"\b(?:you|your|we|our)\b|https?://|[<>]|\b(?:voted|approved|passed|carried|adopted|defeated|directed|resolved|awarded)\b", text, re.I):
         return None
     source = passages(report)
     if any(type(ref) is not int or ref not in source for ref in refs):
@@ -99,18 +99,34 @@ def draft(title: str, report: str, *, meeting_date: str = "") -> str | None:
     try:
         with requests.Session() as client:
             client.trust_env = False
-            response = client.post(
-                "http://127.0.0.1:11434/api/chat", allow_redirects=False, timeout=(3, 90),
-                json={"model": MODEL, "stream": False, "think": "low", "format": "json",
-                      "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 2800},
-                      "messages": [{"role": "system", "content": INSTRUCTION},
-                                   {"role": "user", "content": json.dumps({"meeting_date": meeting_date, "title": title, "report": passages(report)}, ensure_ascii=False)}]},
-            )
-            response.raise_for_status()
-            data = response.json()
-            if data.get("done_reason") != "stop" or data.get("model") != MODEL:
-                return None
-            return validate(json.loads(data["message"]["content"]), report)
+            for attempt in range(2):
+                instruction = INSTRUCTION
+                if attempt:
+                    instruction += (
+                        "\nTry a shorter third-person version. Never address the reader as you. "
+                        "Use only the strongest facts. Copy figures from the passages you cite. "
+                        "Do not list procedural choices or say a project went ahead."
+                    )
+                response = client.post(
+                    "http://127.0.0.1:11434/api/chat", allow_redirects=False, timeout=(3, 90),
+                    json={"model": MODEL, "stream": False, "think": "low", "format": "json",
+                          "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 2800},
+                          "messages": [{"role": "system", "content": instruction},
+                                       {"role": "user", "content": json.dumps({
+                                           "meeting_date": meeting_date, "title": title, "report": passages(report),
+                                       }, ensure_ascii=False)}]},
+                )
+                response.raise_for_status()
+                data = response.json()
+                if data.get("done_reason") != "stop" or data.get("model") != MODEL:
+                    return None
+                reply = json.loads(data["message"]["content"])
+                if not reply.get("summary"):
+                    return None
+                summary = validate(reply, report)
+                if summary:
+                    return summary
+            return None
     except (KeyError, AttributeError, TypeError, ValueError):
         LOG.warning("Local report writer unavailable or invalid response; keeping existing text")
         return None
