@@ -19,7 +19,8 @@ import {
 } from "./retry";
 import { toStrictJsonSchema, type JsonSchema } from "./schema";
 import { consoleUsageHook, type AiUsageEvent, type AiUsageHook } from "./usage";
-import { getPersistUsageHook } from "./usage-sink.server";
+import { STUDIO_MODEL, studioGenerate } from "./providers/studio.server";
+import { getAiRequestContext, getPersistUsageHook } from "./usage-sink.server";
 import { gatewayFetch } from "./gateway.server";
 
 export interface AiCallOptions {
@@ -144,29 +145,38 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
     throw lastError!;
   }
 
+  function studioFor(stage: AiStage) {
+    return ["review", "writing", "verify", "summary_check", "related_check", "note_check"].includes(stage)
+      ? getAiRequestContext()?.staffStudio : undefined;
+  }
+
   async function generate(opts: AiCallOptions, jsonSchema?: ProviderRequest["jsonSchema"]) {
     const stage = config.stages[opts.stage];
-    const model = stage.model;
+    const studio = studioFor(opts.stage);
+    const model = studio ? STUDIO_MODEL : stage.model;
+    const backend = studio ? "ollama" : provider.name;
     const started = now();
     let attempts = 0;
     try {
-      assertConfigured(opts.stage, model);
+      if (!studio) assertConfigured(opts.stage, model);
       const system = withHouseRules(opts.system);
       const { value, attempts: used } = await withPolicy(
-        { stage: opts.stage, model, timeoutMs: opts.timeoutMs ?? stage.timeoutMs, signal: opts.signal, maxAttempts: stage.maxAttempts },
+        { stage: opts.stage, model, timeoutMs: opts.timeoutMs ?? (studio ? 110_000 : stage.timeoutMs),
+          signal: opts.signal, maxAttempts: studio ? 1 : stage.maxAttempts },
         (signal) => {
           attempts++;
-          return provider.generate({ model, system, prompt: opts.prompt, signal, jsonSchema });
+          const request = { model, system, prompt: opts.prompt, signal, jsonSchema };
+          return studio ? studioGenerate(studio, request) : provider.generate(request);
         },
       );
       attempts = used;
-      return { value, model, started, attempts };
+      return { value, model, backend, started, attempts };
     } catch (err) {
       const e = err as AiError;
       report(
         {
           stage: opts.stage,
-          provider: provider.name,
+          provider: backend,
           model,
           inputTokens: 0,
           outputTokens: 0,
@@ -186,14 +196,14 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
 
     isConfigured: () => isAiConfigured(config),
 
-    modelFor: (stage) => config.stages[stage].model,
+    modelFor: (stage) => studioFor(stage) ? STUDIO_MODEL : config.stages[stage].model,
 
     async text(opts) {
-      const { value, model, started, attempts } = await generate(opts);
+      const { value, model, backend, started, attempts } = await generate(opts);
       report(
         {
           stage: opts.stage,
-          provider: provider.name,
+          provider: backend,
           model,
           inputTokens: value.inputTokens,
           outputTokens: value.outputTokens,
@@ -208,13 +218,13 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
 
     async json(opts) {
       const schema = jsonSchemaFor(opts.schema);
-      const { value, model, started, attempts } = await generate(opts, {
+      const { value, model, backend, started, attempts } = await generate(opts, {
         name: opts.schemaName,
         schema,
       });
       const usageBase = {
         stage: opts.stage,
-        provider: provider.name,
+        provider: backend,
         model,
         inputTokens: value.inputTokens,
         outputTokens: value.outputTokens,
@@ -262,6 +272,7 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
       const stage = config.stages[opts.stage];
       const model = stage.model;
       const started = now();
+      if (studioFor(opts.stage)) throw new AiError("config", "Studio staff calls do not support streaming");
       let inputTokens = 0;
       let outputTokens = 0;
       let attempts = 0;

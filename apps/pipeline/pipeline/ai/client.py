@@ -91,7 +91,8 @@ class AIClient:
         sleep: Callable[[float], None] = time.sleep,
         progress: bool = True,
     ):
-        self._provider = provider
+        self._provider = provider  # explicit override for tests
+        self._adapters: dict[str, Provider] = {}
         self.retry = retry or RetryPolicy()
         self._sleep = sleep
         self._progress = progress
@@ -101,11 +102,16 @@ class AIClient:
     def provider_for(self, cfg: ai_config.StageConfig) -> Provider:
         if self._provider is not None:
             return self._provider
+        if cfg.provider in self._adapters:
+            return self._adapters[cfg.provider]
+        if cfg.provider == "ollama":
+            from pipeline.ai.providers.glimmer import GlimmerProvider
+
+            return self._adapters.setdefault(cfg.provider, GlimmerProvider())
         if cfg.provider == "openai":
             from pipeline.ai.providers.openai import OpenAIProvider
 
-            self._provider = OpenAIProvider()
-            return self._provider
+            return self._adapters.setdefault(cfg.provider, OpenAIProvider())
         raise AIConfigError(f"No provider adapter for '{cfg.provider}'", stage=cfg.stage)
 
     def _call(

@@ -11,8 +11,7 @@ Embeddings use EMBEDDING_MODEL / EMBEDDING_DIMENSIONS (the stored vectors are
 text-embedding-3-small @ 384 dims, so those are the defaults). The Decisions
 API uses DECISIONS_MODEL.
 
-Only the OpenAI provider is implemented. Asking for anything else is a
-configuration error rather than a silent fallback.
+Ollama is opt-in per text stage. An invalid configuration never falls back.
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ DEFAULT_TIMEOUT = 600.0
 DEFAULT_EMBEDDING_TIMEOUT = 60.0
 DEFAULT_DECISIONS_TIMEOUT = 120.0
 
-SUPPORTED_PROVIDERS = {"openai"}
+LOCAL_STAGES = {"extraction", "writing", "review", "profile"}
 
 # Stage name -> env var prefix.
 STAGE_PREFIX = {
@@ -92,12 +91,11 @@ def _provider_for(stage: str) -> str:
         or _env("AI_PROVIDER")
         or DEFAULT_PROVIDER
     ).lower()
-    if provider not in SUPPORTED_PROVIDERS:
-        raise AIConfigError(
-            f"Stage '{stage}' is configured for provider '{provider}', but only "
-            f"{sorted(SUPPORTED_PROVIDERS)} is supported. Unset or change "
-            f"{prefix}_AI_PROVIDER / AI_PROVIDER."
-        )
+    if provider == "ollama":
+        if stage not in LOCAL_STAGES or not _env(f"{prefix}_AI_PROVIDER"):
+            raise AIConfigError(f"Select ollama explicitly for one of {sorted(LOCAL_STAGES)}, not {stage} globally")
+    elif provider != "openai":
+        raise AIConfigError(f"Unsupported provider '{provider}' for stage '{stage}'")
     return provider
 
 
@@ -105,6 +103,13 @@ def resolve(stage: str) -> StageConfig:
     """Resolve provider, model and timeout for a stage."""
     provider = _provider_for(stage)
     timeout = _float_env("AI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT)
+
+    if provider == "ollama":
+        from pipeline.ai.providers.glimmer import MODEL
+        model = _env(f"{STAGE_PREFIX[stage]}_AI_MODEL") or MODEL
+        if model != MODEL:
+            raise AIConfigError(f"Expected {MODEL} for local {stage}")
+        return StageConfig(stage=stage, provider=provider, model=model, timeout=timeout)
 
     if stage == "embedding":
         raw_dims = _env("EMBEDDING_DIMENSIONS")
@@ -146,9 +151,9 @@ def resolve(stage: str) -> StageConfig:
 
 
 def is_configured(stage: str = "extraction") -> bool:
-    """True when the stage's provider resolves and has an API key."""
+    """True when the stage's provider resolves and has any required credentials."""
     try:
-        resolve(stage)
+        cfg = resolve(stage)
     except AIConfigError:
         return False
-    return bool(_env("OPENAI_API_KEY"))
+    return cfg.provider == "ollama" or bool(_env("OPENAI_API_KEY"))

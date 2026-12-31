@@ -154,6 +154,8 @@ class MeetingRefinement(BaseModel):
 REPORT_TAKEAWAY_RULE = """For a substantive report, lead with its main verified finding or contrast, not that Council
 received it. Preserve the numbers, units, comparison and time periods when they are the finding. Attribute findings
 to the report; distinguish them from any proposal, decision or next step. Do not turn a guideline into a requirement.
+Preserve recurring quantities literally in every summary: "per year for three years" must never become
+"over three years". Keep the exact period even in short bullets. Never infer a total.
 Apply this in any output language; localize wording and number formatting, not the underlying facts."""
 
 # --- Prompts ---

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { getAiRequestContext } from "./ai/usage-sink.server";
 import { getAiClient } from "./ai/index.server";
 import { renderPage } from "../lib/page-render.server";
 import { reviewKind } from "./page-reviews.server";
@@ -234,6 +235,9 @@ The same land had other applications, shown on the page under "Also at": ${sameS
 Entries marked "Part of" one of them are there on purpose, as this land's history: don't flag them as different_story or
 duplicate for being a different application, only when the entry itself is about other land.` : ""}
 
+A label like "7 Votes" is the total number cast, not seven in favour. A 4–3 split is consistent with
+that label. Only flag a vote contradiction if the totals do not add up or the stated result or names differ.
+
 Problems:
 ${problems}${KIND_GUIDANCE[kind] ? `\n\n${KIND_GUIDANCE[kind]}` : ""}${calibration}
 
@@ -271,12 +275,14 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   const sameSite = matterId ? await sameSiteTopics(supabase, matterId).catch(() => []) : [];
   const relatedMatterId = page.entries.some((e) => e.key.startsWith("related-")) ? matterId : null;
   const relating = relatedMatterId ? checkRelatedTopics(supabase, relatedMatterId, page.entries, new Set(sameSite.map((m) => m.id))).catch((error) => {
+    if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] checking related topics failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
   const verifying = verifyAgainstRecords(supabase, path).catch((error) => {
+    if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
   });
@@ -295,7 +301,9 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
     schemaName: "page_check",
   });
   const [readings, unsupported, relatedFlags] = await Promise.all([
-    Promise.allSettled([read(), read()]),
+    // Glimmer decodes deterministically. Repeating an identical local read
+    // doubles the work without adding a second opinion.
+    Promise.allSettled(getAiRequestContext()?.staffStudio ? [read()] : [read(), read()]),
     verifying,
     relating,
   ]);

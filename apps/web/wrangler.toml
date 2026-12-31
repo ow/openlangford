@@ -33,6 +33,8 @@ id = "723e71f9a2b249aab101970d0be104e1"
 
 [vars]
 AI_GATEWAY_ID = "langford-open-a-i"
+# Moderator page reviews only. The Studio reads private requests over Postgres.
+STAFF_GLIMMER_MODEL = "muse-glimmer-1.5:latest"
 # Shared daily generation attempts; resets at midnight America/Vancouver. 0 disables AI search.
 AI_SEARCH_DAILY_LIMIT = "1000"
 # Signup kill switch; Supabase restrictions still apply.

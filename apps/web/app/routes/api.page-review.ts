@@ -2,6 +2,8 @@ import { data, redirect } from "react-router";
 import { decidePropertySuggestion, findPropertyMissing, listPropertySuggestions, requestPropertyLead } from "../services/property-search.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Route } from "./+types/api.page-review";
+import { getAiRequestContext, runWithAiRequestContext } from "../services/ai/usage-sink.server";
+import { STUDIO_MODEL } from "../services/ai/providers/studio.server";
 import { requireModerator } from "../lib/auth.server";
 import { adminRead, privateAdminHeaders } from "../lib/admin-read.server";
 import { getSupabaseAdminClient } from "../lib/supabase.server";
@@ -86,6 +88,27 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 export async function action({ request, context }: Route.ActionArgs) {
   try {
     const user = await requireModerator(request);
+    const env = context?.cloudflare?.env;
+    // Only moderator actions can enqueue local generation. Do not store request
+    // credentials on the module-level client or pass them to the Studio.
+    const config = env?.STAFF_GLIMMER_MODEL;
+    if (config && config !== STUDIO_MODEL) throw new Error("Unsupported staff generation model");
+    const staffStudio = config && env ? { DATABASE_URL: env.DATABASE_URL, HYPERDRIVE: env.HYPERDRIVE } : undefined;
+    return await runWithAiRequestContext({ ...getAiRequestContext(), staffStudio },
+      () => handleAction(request, context, user));
+  } catch (error) {
+    if (error instanceof Response) {
+      const headers = new Headers(error.headers);
+      privateAdminHeaders().forEach((value, key) => headers.set(key, value));
+      throw new Response(error.body, { status: error.status, statusText: error.statusText, headers });
+    }
+    console.error("[page-review]", error instanceof Error ? error.message : error);
+    const message = error instanceof Error && /^(Could not|That entry)/.test(error.message) ? error.message : "Could not save the review. Please try again.";
+    return data({ error: message }, { status: 503, headers: privateAdminHeaders() });
+  }
+}
+
+async function handleAction(request: Request, context: Route.ActionArgs["context"], user: Awaited<ReturnType<typeof requireModerator>>) {
     const form = await request.formData();
     const path = reviewPath(String(form.get("path") || ""));
     const intent = String(form.get("intent") || "");
@@ -267,14 +290,4 @@ export async function action({ request, context }: Route.ActionArgs) {
     }
     return data({ ok: true as const, message, review: await getPageReview(supabase, path), ...(await pageState(supabase, path)) },
       { headers: privateAdminHeaders() });
-  } catch (error) {
-    if (error instanceof Response) {
-      const headers = new Headers(error.headers);
-      privateAdminHeaders().forEach((value, key) => headers.set(key, value));
-      throw new Response(error.body, { status: error.status, statusText: error.statusText, headers });
-    }
-    console.error("[page-review]", error instanceof Error ? error.message : error);
-    const message = error instanceof Error && /^(Could not|That entry)/.test(error.message) ? error.message : "Could not save the review. Please try again.";
-    return data({ error: message }, { status: 503, headers: privateAdminHeaders() });
-  }
 }

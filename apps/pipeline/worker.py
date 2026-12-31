@@ -827,6 +827,10 @@ def main():
 
     from pipeline.ai.usage_sink import install_usage_logging
 
+    if job_types and "fix_page" in job_types and not args.once:
+        from pipeline.ai import staff_worker
+        staff_worker.start()
+
     usage_sink = install_usage_logging()
     scope = ",".join(job_types) if job_types else "all"
     print(f"[worker] started {args.worker_id} job_types={scope}")
