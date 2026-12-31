@@ -1,7 +1,7 @@
 import { ParticipationList, WrittenSubmissions } from "./participation-list";
 import { crossNotes, writtenLetters } from "../../lib/written";
 import { documentPath, matterPath } from "../../lib/paths";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   ChevronRight,
@@ -770,9 +770,30 @@ function MotionCardInline({
   const [showVotes, setShowVotes] = useState(false);
   const votes = motion.votes || [];
 
+  // A long motion opens under the pointer. A line clamp cannot be animated, so the height is: the clamp comes
+  // off as the text opens to its measured height, and goes back on (with its ellipsis) once it has closed.
+  const text = useRef<HTMLParagraphElement>(null);
+  const [fullHeight, setFullHeight] = useState<number | null>(null);
+  const [clamped, setClamped] = useState(true);
+  const openText = () => {
+    const el = text.current;
+    if (!el) return;
+    // Clamped, scrollHeight is still the whole text. Mid-close the clamp is off and the text is known to be long.
+    if (clamped && el.scrollHeight <= el.clientHeight + 1) return;
+    setFullHeight(el.scrollHeight);
+    setClamped(false);
+  };
+  const closeText = () => {
+    setFullHeight(null);
+    // Without a transition there is no transitionend to wait for.
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setClamped(true);
+  };
+
   return (
     <div
       onClick={onClick}
+      onMouseEnter={openText}
+      onMouseLeave={closeText}
       className={cn(
         "group relative p-3 rounded-xl border border-zinc-200 bg-surface hover:border-brand-300 transition-all",
         onClick && "cursor-pointer hover:shadow-sm",
@@ -803,7 +824,16 @@ function MotionCardInline({
             )}
           </div>
 
-          <p className="text-sm text-zinc-800 font-medium leading-relaxed line-clamp-2 group-hover:line-clamp-none transition-all">
+          <p
+            ref={text}
+            // max-h-[3.25em] is the clamp's two lines of leading-relaxed (1.625), so the height animates from and to it.
+            className={cn(
+              "max-h-[3.25em] overflow-hidden text-sm font-medium leading-relaxed text-zinc-800 transition-[max-height] duration-200 ease-out motion-reduce:transition-none",
+              clamped && "line-clamp-2",
+            )}
+            style={fullHeight == null ? undefined : { maxHeight: fullHeight }}
+            onTransitionEnd={() => { if (fullHeight == null) setClamped(true); }}
+          >
             {motion.text_content}
           </p>
 
