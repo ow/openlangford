@@ -143,7 +143,7 @@ export async function recentMotions(supabase: SupabaseClient, municipalityId: nu
   const full = await supabase
     .from("motions")
     .select(
-      "id, plain_english_summary, text_content, result, disposition, financial_cost, meeting_id, vote_coverage:meta->>individual_vote_coverage, headline:meta->>headline, meetings!inner(slug, id, meeting_date, title), votes(vote)",
+      "id, plain_english_summary, text_content, result, disposition, financial_cost, meeting_id, vote_coverage:meta->>individual_vote_coverage, headline:meta->>headline, meetings!inner(slug, id, meeting_date, title), agenda_items(title), votes(vote)",
     )
     .in("id", ids);
   if (full.error) return { data: null, error: full.error };
@@ -431,7 +431,10 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
     return {
       id: m.id,
       summary: m.plain_english_summary || m.text_content,
+      // False while `summary` is still the minutes' own wording ("THAT Council…").
+      plainLanguage: !!m.plain_english_summary,
       headline: m.headline ?? null,
+      subject: m.agenda_items?.title ?? null,
       result: m.result,
       financialCost: m.financial_cost,
       meetingId: m.meeting_id,

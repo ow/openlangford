@@ -14,12 +14,14 @@ describe.skipIf(!url)("typed SQL path on a throwaway Postgres", () => {
   const db = url ? getDb({ DATABASE_URL: url }) : (undefined as never);
   beforeAll(async () => {
     await admin.unsafe(`
-      DROP TABLE IF EXISTS votes, motions, meetings, memberships, people, organizations CASCADE;
+      DROP TABLE IF EXISTS votes, motions, agenda_items, meetings, memberships, people, organizations CASCADE;
       CREATE TABLE organizations(id bigint, municipality_id bigint, classification text);
       CREATE TABLE people(id bigint, name text, image_url text, is_councillor boolean);
       CREATE TABLE memberships(id bigint, person_id bigint, organization_id bigint, start_date date, end_date date);
       CREATE TABLE meetings(id bigint, municipality_id bigint, slug text, title text, meeting_date timestamp);
-      CREATE TABLE motions(id bigint, meeting_id bigint, result text, disposition text, text_content text, plain_english_summary text, financial_cost numeric, meta jsonb);
+      CREATE TABLE agenda_items(id bigint, title text);
+      CREATE TABLE motions(id bigint, meeting_id bigint, result text, disposition text, text_content text, plain_english_summary text, financial_cost numeric, meta jsonb, agenda_item_id bigint);
+      INSERT INTO agenda_items VALUES (7,'Waste Service');
       CREATE TABLE votes(id bigint, motion_id bigint, person_id bigint, vote text);
       INSERT INTO organizations VALUES (10,1,'Council'),(20,2,'Council');
       INSERT INTO people VALUES (1,'A',null,true),(2,'B',null,true);
@@ -27,12 +29,12 @@ describe.skipIf(!url)("typed SQL path on a throwaway Postgres", () => {
       INSERT INTO meetings VALUES (1,1,'m1','One','2026-01-05'),(2,1,'m2','Two','2026-02-02'),(3,2,'other','Other','2026-03-02');
       -- 1 complete roll call, 2 named-dissent-only (excluded from alignment), 3 other municipality, 4 procedural, 5 no result, 6 no disposition
       INSERT INTO motions VALUES
-        (1,1,'CARRIED','Passed','x','s',12.5,null),
-        (2,2,'CARRIED','Passed','x',null,null,'{"individual_vote_coverage":"named_only","headline":"H"}'),
-        (3,3,'CARRIED','Passed','x',null,null,null),
-        (4,2,'CARRIED','Procedural','x',null,null,null),
-        (5,2,null,'Passed','x',null,null,null),
-        (6,2,'CARRIED',null,'x',null,null,null);
+        (1,1,'CARRIED','Passed','x','s',12.5,null,7),
+        (2,2,'CARRIED','Passed','x',null,null,'{"individual_vote_coverage":"named_only","headline":"H"}',null),
+        (3,3,'CARRIED','Passed','x',null,null,null,null),
+        (4,2,'CARRIED','Procedural','x',null,null,null,null),
+        (5,2,null,'Passed','x',null,null,null,null),
+        (6,2,'CARRIED',null,'x',null,null,null,null);
       INSERT INTO votes VALUES (1,1,1,'Yes'),(2,1,2,'No'),(3,2,1,'Yes'),(4,2,2,'Yes'),(5,3,1,'Yes'),(6,1,1,'Abstain');
     `);
   });
@@ -64,6 +66,7 @@ describe.skipIf(!url)("typed SQL path on a throwaway Postgres", () => {
     expect(rows[0].headline).toBe("H");
     expect(rows[0].vote_coverage).toBe("named_only");
     expect(rows[1].financial_cost).toBe(12.5);
+    expect(rows.map((m) => m.agenda_items)).toEqual([null, { title: "Waste Service" }]);
     expect(rows[1].votes.map((v) => v.vote).sort()).toEqual(["Abstain", "No", "Yes"]);
     expect(await recentMotionsSql(db, 1, 1)).toHaveLength(1);
   });

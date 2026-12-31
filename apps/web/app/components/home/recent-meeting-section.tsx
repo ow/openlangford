@@ -5,6 +5,7 @@ import {
   Calendar,
   Clock,
   ArrowRight,
+  ChevronRight,
   Flag,
 } from "lucide-react";
 import { Badge } from "../ui/badge";
@@ -38,14 +39,16 @@ export function RecentMeetingSection({
       <SectionHeading title="Latest meeting" icon={PlayCircle} href="/meetings" />
 
       {/* The title's link stretches over the whole card (after:inset-0), so highlight phrases can be their own links. */}
-      <article className="relative block bg-surface rounded-2xl border border-zinc-200 shadow-sm overflow-hidden p-6 hover:border-brand-200 hover:shadow-md transition-all group">
+      <article className="relative block bg-surface rounded-2xl border border-zinc-200 shadow-sm overflow-hidden p-6 hover:border-brand-200 hover:shadow-md transition-all group [&>*:last-child]:mb-0">
+        {/* The whole card opens the meeting; the chevron says so, as on the rows beside it. */}
+        <ChevronRight className="absolute right-5 top-6 h-5 w-5 text-zinc-300 group-hover:text-brand-600" aria-hidden="true" />
         {/* Header — only show the type when the title doesn't already say it */}
         {meeting.type && meeting.type !== meeting.title && (
           <Badge variant="brand" className="mb-2 text-[11px]">
             {meeting.type}
           </Badge>
         )}
-        <h3 className="text-xl font-bold tracking-tight text-zinc-900 mb-1 group-hover:text-brand-700 transition-colors">
+        <h3 className="text-xl font-bold tracking-tight text-zinc-900 mb-1 pr-8 group-hover:text-brand-700 transition-colors">
           <Link
             to={meetingPath(meeting)}
             className="after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-brand-600"
@@ -120,7 +123,7 @@ export function RecentMeetingSection({
 
         {/* Stats Row */}
         {(stats.agendaItems > 0 || stats.totalMotions > 0) && (
-          <div className="flex gap-6 mb-4 pb-4 border-b border-zinc-100">
+          <div className="flex gap-6 border-t border-zinc-100 pt-4">
             {stats.agendaItems > 0 && (
               <div>
                 <div className="text-2xl font-bold text-zinc-900">
@@ -150,11 +153,6 @@ export function RecentMeetingSection({
             )}
           </div>
         )}
-
-        {/* CTA */}
-        <div aria-hidden="true" className="inline-flex items-center gap-2 text-sm text-brand-700 font-semibold group-hover:text-brand-700 transition-colors">
-          Open meeting
-        </div>
       </article>
     </section>
   );

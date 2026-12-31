@@ -19,6 +19,7 @@ export interface RecentMotionRow {
   vote_coverage: string | null;
   headline: string | null;
   meetings: { slug: string; id: number; meeting_date: string; title: string };
+  agenda_items: { title: string } | null;
   votes: { vote: string }[];
 }
 
@@ -52,6 +53,8 @@ export async function recentMotionsSql(db: Db, municipalityId: number, limit = 1
       sql<string | null>`m.meta->>'headline'`.as("headline"),
       sql<RecentMotionRow["meetings"]>`jsonb_build_object(
         'slug', mt.slug, 'id', mt.id, 'meeting_date', mt.meeting_date, 'title', mt.title)`.as("meetings"),
+      sql<RecentMotionRow["agenda_items"]>`(select jsonb_build_object('title', ai.title)
+        from agenda_items ai where ai.id = m.agenda_item_id)`.as("agenda_items"),
       sql<RecentMotionRow["votes"]>`coalesce((select jsonb_agg(jsonb_build_object('vote', v.vote))
         from votes v where v.motion_id = m.id), '[]'::jsonb)`.as("votes"),
     ])

@@ -17,18 +17,7 @@ export function PublicNoticesSection({
       <SectionHeading
         title="Public notices"
         icon={Megaphone}
-        action={
-          websiteUrl && (
-            <a
-              href={`${websiteUrl}/EN/main/town/public.html`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm font-semibold text-brand-700 hover:text-brand-800"
-            >
-              View all
-            </a>
-          )
-        }
+        href={websiteUrl ? `${websiteUrl}/EN/main/town/public.html` : undefined}
       />
 
       <ul className="bg-surface rounded-2xl border border-zinc-200 shadow-sm overflow-hidden divide-y divide-zinc-100">

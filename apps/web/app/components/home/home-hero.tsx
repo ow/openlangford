@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { Link } from "react-router";
 import { DEFAULT_MUNICIPALITY } from "../../lib/site-config";
 import { cn, formatDate } from "../../lib/utils";
@@ -67,7 +68,7 @@ function AwaitingMinutes() {
 function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortName: string }) {
   if (lately.stories.length === 0) {
     return (
-      <p className="max-w-2xl text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">
+      <p className="mt-4 max-w-2xl text-3xl font-extrabold leading-[1.05] tracking-tight md:text-5xl">
         {shortName} council meetings and decisions in plain language
       </p>
     );
@@ -75,11 +76,11 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
   const [lead, ...rest] = lately.stories;
   return (
     <section>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h2 className="text-sm font-semibold text-brand-200">{lately.label}</h2>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 className="text-sm font-medium text-brand-200">{lately.label}</h2>
         {lately.awaitingMinutes && <AwaitingMinutes />}
       </div>
-      <Link to={lead.href} className="group mt-4 block">
+      <Link to={lead.href} className="group mt-6 block">
         <span className="block text-sm font-bold tabular-nums text-brand-300">01</span>
         <span
           className={cn(
@@ -107,7 +108,7 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
                 >
                   {story.text}
                 </span>
-                {lately.awaitingMinutes && story.deck && <span className="mt-2 block text-sm leading-snug text-brand-100">{story.deck}</span>}
+                {story.deck && <span className="mt-2 block text-sm leading-snug text-brand-100">{story.deck}</span>}
                 <StoryMeta story={story} />
               </Link>
             </li>
@@ -115,7 +116,10 @@ function LatelyLead({ lately, shortName }: { lately: HeroState["lately"]; shortN
         </ol>
       )}
       {lately.more && (
-        <Link to={lately.more.href} className="mt-6 inline-flex min-h-11 items-center text-sm font-semibold text-brand-100 hover:text-white">
+        <Link
+          to={lately.more.href}
+          className="mt-8 inline-flex min-h-12 items-center rounded-xl bg-surface px-5 text-sm font-bold text-brand-900 hover:bg-brand-50"
+        >
           {lately.more.label}
         </Link>
       )}
@@ -128,7 +132,13 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
   const { upcoming, featured } = state;
   return (
     <aside className="rounded-2xl bg-surface p-5 text-zinc-900 shadow-xl ring-1 ring-black/5 md:p-6">
-      <h2 className={cn(eyebrow, "text-brand-700")}>Up next</h2>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className={cn(eyebrow, "text-brand-700")}>Up next</h2>
+        <Link to="/meetings" className="-my-3 -mr-1 inline-flex min-h-11 items-center gap-0.5 text-sm font-bold text-brand-700 hover:text-brand-800">
+          Full calendar
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </Link>
+      </div>
       {upcoming.length === 0 ? (
         <p className="mt-3 text-sm text-zinc-600">No upcoming meeting listings yet.</p>
       ) : (
@@ -179,11 +189,8 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
           Get agenda alerts by email
         </Link>
       )}
-      <Link to="/meetings" className="mt-2 inline-flex min-h-11 items-center text-sm font-bold text-brand-700 hover:text-brand-800">
-        Full calendar
-      </Link>
       {upcoming.length === 0 && (
-        <a href={DEFAULT_MUNICIPALITY.meetingPortalUrl} className="ml-4 inline-flex min-h-11 items-center text-sm font-medium text-brand-700 underline underline-offset-4">
+        <a href={DEFAULT_MUNICIPALITY.meetingPortalUrl} className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-brand-700 underline underline-offset-4">
           City meeting portal
         </a>
       )}
@@ -195,7 +202,7 @@ function UpNextPanel({ state, alertsHref }: { state: HeroState; alertsHref?: str
 function AgendaLead({ meeting, heading, alertsHref }: { meeting: HeroUpcoming; heading: string; alertsHref?: string | null }) {
   return (
     <section>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {/* The heading names the day ("tonight", "for Tuesday"), so the badge gives the date and time. */}
         <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-bold text-amber-950">{meeting.dateAndTime}</span>
         <span className="text-sm font-semibold text-brand-100">{meeting.title}</span>
@@ -304,19 +311,15 @@ export function HomeHero({ shortName, today, decisions, latestMeeting, upcoming,
   return (
     <div className="light-scope relative overflow-hidden bg-gradient-to-b from-brand-600 to-brand-800 text-white">
       <div className="container mx-auto max-w-6xl px-4 pt-10 pb-12 md:pt-14 md:pb-16">
-        <h1 className="text-sm font-semibold text-brand-200">What's happening in {shortName}</h1>
-        <div className="mt-5 grid gap-10 lg:grid-cols-[minmax(0,1fr)_23rem] lg:items-start lg:gap-14">
-          {agendaLeads ? (
-            <>
-              <AgendaLead meeting={state.featured!} heading={state.agendaHeading!} alertsHref={alertsHref} />
-              <LatelyPanel state={state} />
-            </>
-          ) : (
-            <>
-              <LatelyLead lately={state.lately} shortName={shortName} />
-              <UpNextPanel state={state} alertsHref={alertsHref} />
-            </>
-          )}
+        <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_23rem] lg:items-start lg:gap-14">
+          {/* The page title heads the lead column, with the lead's own dateline directly under it. */}
+          <div>
+            <h1 className="text-xl font-extrabold tracking-tight text-white md:text-2xl">What's happening in {shortName}</h1>
+            {agendaLeads
+              ? <AgendaLead meeting={state.featured!} heading={state.agendaHeading!} alertsHref={alertsHref} />
+              : <LatelyLead lately={state.lately} shortName={shortName} />}
+          </div>
+          {agendaLeads ? <LatelyPanel state={state} /> : <UpNextPanel state={state} alertsHref={alertsHref} />}
         </div>
       </div>
     </div>
