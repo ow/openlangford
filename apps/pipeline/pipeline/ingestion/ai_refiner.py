@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from pipeline import ai
 from pipeline.ai import glossary
+from pipeline.ai.config import meeting_stage
 from pipeline.ingestion.summary_format import normalize_meeting_summary
 
 # --- Schemas ---
@@ -30,7 +31,7 @@ class MotionRecord(BaseModel):
             "One plain-language sentence (max ~15 words) saying what the decision DOES for residents, "
             "starting with the outcome verb, e.g. 'Exempted listed non-profits from property tax for 2027.' "
             "No bylaw/permit numbers, policy codes or formal titles (those are shown separately), "
-            "no 'Council' subject, no procedural wording like 'gave readings to'."
+            "no 'Council' subject, retain the stage of a decision. Use conditional wording for unsuccessful motions."
         ),
     )
     disposition: str | None = Field(
@@ -183,6 +184,11 @@ You are a City Council Data Analyst. Your goal is to create a perfect, relationa
    - Do not repeat the meeting title, type or date — they are shown beside the summary.
    - Skip attendance, chair names, call to order, agenda adoption, consent-agenda housekeeping, closed-session motions and adjournment unless that was the only business (then one bullet saying so).
    - Never present an agenda proposal or discussion as a decision.
+   - In meeting, item and motion summaries, preserve the exact action authorized even if that costs extra words.
+     A direction to draft or bring back a bylaw for a future vote is not authority to carry it out.
+     Say "Asked staff to bring back a bylaw to repeal the fee", not "Directed staff to repeal the fee".
+     Preserve that distinction for every clause of a motion. For withdrawn, defeated or unseconded motions,
+     describe the proposal ("Would have ..."), not a completed action.
 3. **Item Extraction**:
    - Use MINUTES as the source of truth for what happened.
    - Use AGENDA for full titles and numbering (e.g. "6.1").
@@ -408,7 +414,7 @@ def build_agenda_only_prompt(
     {agenda_text}
     """
 
-def _check_local_draft(result, agenda, minutes, transcript, agenda_only):
+def _check_local_draft(result, agenda, minutes, transcript, agenda_only, *, stage="extraction"):
     """Do not persist an unchecked summary or let a rewrite touch the vote record."""
     from pipeline.ingestion.summary import check_summary
 
@@ -421,7 +427,7 @@ def _check_local_draft(result, agenda, minutes, transcript, agenda_only):
         if not result.summary.strip():
             raise ai.AIResponseError("Empty local meeting summary")
         # Use the selected LOCAL stage for both calls even if writing/review are paid.
-        problems = check_summary(result.summary, agenda, minutes, transcript, stage="extraction")
+        problems = check_summary(result.summary, agenda, minutes, transcript, stage=stage)
         if not problems:
             return result
         if attempt:
@@ -430,7 +436,7 @@ def _check_local_draft(result, agenda, minutes, transcript, agenda_only):
                   "Drop claims that cannot be fixed. Return only the corrected Markdown bullet list. "
                   "Do not invent facts. " + ("Use prospective language; no decisions have been made. " if agenda_only else "")
                   + "\nDraft:\n" + result.summary + "\nCheck:\n" + "\n".join(problems))
-        result.summary = normalize_meeting_summary(ai.text(prompt, stage="extraction"))
+        result.summary = normalize_meeting_summary(ai.text(prompt, stage=stage))
 
 
 def refine_meeting_data(
@@ -477,16 +483,17 @@ def refine_meeting_data(
         )
 
     try:
+        stage = meeting_stage()
         result = ai.json(
             prompt,
-            stage="extraction",
+            stage=stage,
             schema=MeetingRefinement,
             system=AGENDA_ONLY_SYSTEM_INSTRUCTION
             if agenda_only
             else SYSTEM_INSTRUCTION,
         )
-        if ai.resolve("extraction").provider == "ollama":
-            return _check_local_draft(result, agenda_text or "", minutes_text or "", transcript_text or "", agenda_only)
+        if ai.resolve(stage).provider == "ollama":
+            return _check_local_draft(result, agenda_text or "", minutes_text or "", transcript_text or "", agenda_only, stage=stage)
         return result
     except ai.AIError as exc:
         print(f"  [!] AI refinement failed: {exc}")

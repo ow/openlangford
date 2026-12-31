@@ -96,6 +96,10 @@ contradict or don't contain: a figure, name, place, outcome or bylaw stage that 
 named as voting against or opposed unless the minutes name them or the chair names them in the transcript (arguing
 against a motion is not voting against it). Wording and simplification are fine; judge facts only. Return no problems
 when it is right.
+Read the operative clauses of each motion separately. A direction to prepare, bring back or consider
+a proposal is not permission to implement it. Flag a lost intermediate step even when the action verb
+is the same: "bring back a bylaw to repeal" is not "directed repeal". State the supported action
+in the correction. A failed amendment is not part of the carried motion.
 Separately, under "dissents", list every person the summary names as voting against or opposed, with where the records
 name them doing so: "minutes" (the minutes record them as opposed), "chair_on_video" (the chair names them in the
 transcript, e.g. "opposed, Councillor X"), or "nowhere" (you'd have to infer it, e.g. from who argued against). Quote

@@ -42,13 +42,14 @@ DEFAULT_TIMEOUT = 600.0
 DEFAULT_EMBEDDING_TIMEOUT = 60.0
 DEFAULT_DECISIONS_TIMEOUT = 120.0
 
-LOCAL_STAGES = {"extraction", "writing", "review", "profile"}
+LOCAL_STAGES = {"meeting_extraction", "extraction", "writing", "review", "profile"}
 
 # Stage name -> env var prefix.
 STAGE_PREFIX = {
     "rag": "RAG",
     "rerank": "RERANK",
     "extraction": "EXTRACTION",
+    "meeting_extraction": "MEETING_EXTRACTION",
     "document": "DOCUMENT",
     "profile": "PROFILE",
     "embedding": "EMBEDDING",
@@ -62,6 +63,11 @@ STAGE_PREFIX = {
 def _env(name: str) -> str | None:
     value = os.environ.get(name)
     return value.strip() if value and value.strip() else None
+
+
+def meeting_stage() -> str:
+    """Opt into a separate meeting provider without changing unrelated extraction jobs."""
+    return "meeting_extraction" if _env("MEETING_EXTRACTION_AI_PROVIDER") else "extraction"
 
 
 def _float_env(name: str, default: float) -> float:
