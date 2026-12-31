@@ -222,3 +222,11 @@ apps/pipeline/
   tests/                     pytest test suite
   scripts/                   One-off maintenance scripts (gitignored)
 ```
+
+### Local report summary trial (off by default)
+
+The meeting ingester can give a matched staff report its own short, resident-facing explanation. This trial only writes the agenda item summary. It does not generate votes or change the recorded motions. It is **not** a replacement for the existing full-meeting extraction request or a way to run the entire pipeline offline.
+
+For isolated evaluation with Ollama on the same host, call `pipeline.ingestion.report_summary.draft(title, report_text)` with public report text. It returns a string or None and makes no database writes. Compare the draft against both the report and the signed minutes. Passage IDs and numeric checks are filters, not fact checking: pay special attention to amendments, alternatives, conflicting attachments and tentative dates.
+
+Only in a disposable pipeline environment, `REPORT_SUMMARY_MODEL=muse-glimmer-1.5:latest` enables the writer during ingestion. This flag allows the normal ingest to save accepted drafts; leave it unset on the production worker pending editorial sign-off. It does not run on dry runs or documentary repair passes. When no single report matches, a validation check fails or Ollama is unavailable, the normal pipeline text is used without a second paid request. Unset the variable to stop future local generations; no archive backfill is implied.

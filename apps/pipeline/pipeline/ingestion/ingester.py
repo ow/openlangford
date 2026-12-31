@@ -17,6 +17,7 @@ import pipeline.parser as parser
 from pipeline import utils
 from pipeline.alignment import align_meeting_items
 from pipeline.speaker_evidence import label_key
+from pipeline.ingestion import report_summary
 from pipeline.ingestion.ai_refiner import refine_meeting_data
 from pipeline.ingestion.roster_attendance import find_original_minutes_pdf, minutes_source_url, roster_attendance
 from pipeline.ingestion.summary_format import normalize_meeting_summary
@@ -2270,7 +2271,7 @@ class MeetingIngester:
         existing_motions = []
         old_votes = []
         if self.supabase:
-            existing_items = list(self.supabase.table("agenda_items").select("id,item_order,title,matter_id,meta,updated_at").eq("meeting_id", meeting_id).execute().data)
+            existing_items = list(self.supabase.table("agenda_items").select("id,item_order,title,matter_id,meta,updated_at,plain_english_summary").eq("meeting_id", meeting_id).execute().data)
             existing_motions_result = self.supabase.table("motions").select("id,meeting_id,mover_id,seconder_id,agenda_item_id,text_content,result,meta,updated_at,plain_english_summary,disposition,time_offset_seconds,financial_cost,funding_source", count="exact").eq("meeting_id", meeting_id).execute()
             existing_motions = existing_motions_result.data
             if existing_motions_result.count and existing_motions_result.count > len(existing_motions):
@@ -2347,6 +2348,13 @@ class MeetingIngester:
         key_statement_context = None
         key_statement_validation = Counter()
         key_statement_evidence = []
+        report_writer = None
+        if not dry_run and not canonical_cached_refresh and report_summary.enabled():
+            report_writer = report_summary.for_meeting(
+                self.supabase, folder_path, published=agenda_sources, excerpts=agenda_excerpts,
+                meeting_date=meeting_data.get("meeting_date"),
+            )
+
         # Rows already bound to an earlier refined item of this run.
         claimed_item_ids = set()
         for item in refined["items"]:
@@ -2468,6 +2476,8 @@ class MeetingIngester:
             agenda_item_id = 200  # Placeholder for dry run
             if not dry_run:
                 old_item = retained_item or matched_item
+                if report_writer is not None and not retained_item:
+                    report_writer.apply(item, old_item, item_data)
                 if retained_item:
                     agenda_item_id = retained_item["id"]
                 elif old_item:
