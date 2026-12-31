@@ -20,8 +20,8 @@ const UNLIKELY = 0.1;
 const FOUND_IN = { item: "In the item's text", document: "In a document attached to the item", spoken: "Said at the meeting", report: "In the annual report", topic: "Shares a name with this topic", similar: "Similar in meaning (doesn't name this topic)" };
 type FindJob = { status: string; requested_at: string; finished_at: string | null; suggested: number | null };
 type Links = { suggestions: Suggestion[]; findJob: FindJob | null; edited?: { locked: string[]; newEntries: number; photos?: number; what?: string }; sources?: Source[] } | null;
-type Loaded = { path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
-type Saved = { ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
+type Loaded = { checkStatus?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
+type Saved = { path?: string; checkStatus?: string; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
 
 /** Entries found for this topic can be removed here; items filed under the topic itself can't. */
 const removable = (key: string | null) => !!key && /^(mention|background|report)-\d+$/.test(key);
@@ -92,6 +92,7 @@ export function PageReviewBar() {
   const [showUnlikely, setShowUnlikely] = useState(false);  // found entries the model itself rates under 10%
 
   useEffect(() => {
+    checkSent.current = false;
     setEditing(null);
     setBlocked(false);
     setOpen(false);
@@ -119,7 +120,7 @@ export function PageReviewBar() {
   useEffect(() => {
     if (!checkSent.current || save.state !== "idle" || !save.data) return;
     checkSent.current = false;
-    setOpen(true);
+    if (!save.data.checkStatus) setOpen(true);
   }, [save.state, save.data]);
 
   // Hiding saves the reason as the internal note: the banner shows it straight away.
@@ -197,7 +198,16 @@ export function PageReviewBar() {
     lastStatus.current = review?.status;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [review?.status]);
-  const waiting = fixing || searching;
+  const checkStatus = latest === "save" && save.data?.path === pathname && save.data.checkStatus
+    ? save.data.checkStatus : loaded?.checkStatus;
+  const inQueue = checkStatus === "queued" || checkStatus === "running";
+  const failedCheck = checkStatus === "failed" || checkStatus === "cancelled";
+  const watchedPath = useRef<string | null>(null);
+  useEffect(() => {
+    if (watchedPath.current === pathname && checkStatus === "succeeded") setOpen(true);
+    watchedPath.current = inQueue ? pathname : null;
+  }, [pathname, inQueue, checkStatus]);
+  const waiting = fixing || searching || inQueue;
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`), 3000);
@@ -207,7 +217,7 @@ export function PageReviewBar() {
   if (!loaded?.path) return null;
 
   const pending = savingHere ? save.formData?.get("intent") : undefined;
-  const checking = pending === "check";
+  const checking = pending === "check" || inQueue;
   const busy = savingHere;
   const submit = (intent: string, extra: Record<string, string> = {}) => {
     // Plain "Reviewed" moves on to the next page. Sending fixes to the agent, or confirming its fixes, stays here so
@@ -633,7 +643,18 @@ export function PageReviewBar() {
         <TopicEditDialog open={editOpen} onOpenChange={setEditOpen} path={pathname}
           onSaved={() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`)} />
       )}
-      {(
+      {inQueue ? (
+        <div className="flex max-w-full items-center gap-2 rounded-full border border-dashed border-amber-400 bg-amber-50 py-1 pl-3 pr-1 text-sm shadow-lg">
+          <span role="status" className="flex items-center gap-1.5 font-medium text-brand-700">
+            <Loader2 className="h-4 w-4 animate-spin" />{checkStatus === "queued" ? "Queued" : "Checking…"}
+          </span>
+          <a className="px-2 text-zinc-700 underline underline-offset-2" href="/admin/reviews">Reviews</a>
+          <button type="button" aria-label="Next page" onClick={() => navigate(`/admin/reviews/next?${fixedRun ? "status=fixed&" : ""}from=${encodeURIComponent(pathname)}`)}
+            className="flex items-center gap-1 whitespace-nowrap rounded-full bg-white px-3 py-1.5 font-medium text-zinc-900 shadow-sm">
+            Next page <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      ) : (
         <div className={cn(
           // The admin-only treatment (components/ui/admin-only.tsx): a dashed amber frame.
           "flex max-w-full items-center gap-0.5 rounded-full border border-dashed border-amber-400 bg-amber-50 py-1 pl-3 pr-1 text-sm shadow-lg",
@@ -694,11 +715,11 @@ export function PageReviewBar() {
               suggestions.length ? `${suggestions.length} possibly missing ${suggestions.length === 1 ? "entry" : "entries"}` : "",
             ].filter(Boolean).join(" · ") || (review?.ai_checked_at ? "Checked: nothing open. Show what the check found" : "Have the model read this page and flag problems")}>
             <button type="button" disabled={busy}
-              onClick={() => (review?.ai_checked_at || suggestions.length ? setOpen(!open) : submit("check"))}
+              onClick={() => (!failedCheck && (review?.ai_checked_at || suggestions.length) ? setOpen(!open) : submit("check"))}
               className={cn(button, "flex items-center gap-1 text-brand-700 hover:bg-brand-100")}>
               {/* Checked with nothing open reads "Checked", so a clean page doesn't look unchecked. */}
               {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : review?.ai_checked_at && !open_ && !suggestions.length ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-              {checking ? "AI checking…" : review?.ai_checked_at && !open_ && !suggestions.length ? "Checked" : "Check"}
+              {checking ? "Queueing…" : failedCheck ? "Retry check" : review?.ai_checked_at && !open_ && !suggestions.length ? "Checked" : "Check"}
               {/* One count, like an unread count: open flags plus entries the search found that need a decision. */}
               {!checking && open_ + suggestions.length > 0 && (
                 <span className="rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">{open_ + suggestions.length}</span>
@@ -750,7 +771,7 @@ export function PageReviewBar() {
           )}
           {/* Always there, so a page that can't be reviewed yet can be skipped (it stays as it is). */}
           <Tip label={fixedRun ? "Next fixed page" : "Next page"}>
-            <button type="button" disabled={busy && !fixing}
+            <button type="button" disabled={savingHere && !fixing}
               onClick={() => navigate(`/admin/reviews/next?${fixedRun ? "status=fixed&" : ""}from=${encodeURIComponent(pathname)}`)}
               aria-label="Next page"
              
@@ -758,6 +779,9 @@ export function PageReviewBar() {
           </Tip>
         </div>
       )}
+      {failedCheck && !checking && <p role="status" className="rounded-lg bg-surface px-3 py-2 text-xs shadow">
+        The check didn’t finish. Your previous review is unchanged.
+      </p>}
       {save.data?.error && savedHere && <p className="rounded-lg bg-surface px-2 py-1 text-xs text-red-700 shadow">{save.data.error}</p>}
     </div>
   );

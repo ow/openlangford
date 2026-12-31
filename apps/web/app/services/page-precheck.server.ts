@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { PRECHECK_MAX, UNREVIEWED_SECTIONS, isReviewable } from "../lib/page-review-types";
 import { SITEMAP_SECTIONS, sitemapEntries, type SitemapSection } from "./sitemap.server";
 import { reviewKind, reviewPath, sectionOf } from "./page-reviews.server";
+import { enqueueStudioCheck } from "./studio-check.server";
 import { checkPage } from "./page-check.server";
 
 /**
@@ -78,7 +79,7 @@ export async function nextCheckedPath(supabase: SupabaseClient, from: string | n
 }
 
 /** The cron's share of the queue: checks the oldest queued pages, a few at once, and clears each one's mark. */
-export async function runPrecheckQueue(supabase: SupabaseClient, origin: string) {
+export async function runPrecheckQueue(supabase: SupabaseClient, origin: string, studio = false) {
   const { data } = await supabase.from("page_reviews").select("path").not("check_requested_at", "is", null)
     .order("check_requested_at", { ascending: true }).limit(PER_RUN);
   const paths = (data || []).map((r: { path: string }) => r.path);
@@ -86,6 +87,12 @@ export async function runPrecheckQueue(supabase: SupabaseClient, origin: string)
   const work = async () => {
     for (let path = paths.shift(); path; path = paths.shift()) {
       try {
+        if (studio) {
+          // The persistent job owns retries after successful dispatch.
+          await enqueueStudioCheck(supabase, path, null, 0);
+          await supabase.from("page_reviews").update({ check_requested_at: null }).eq("path", path);
+          continue;
+        }
         await checkPage(supabase, origin, path);
         checked++;
       } catch (error) {
@@ -93,6 +100,7 @@ export async function runPrecheckQueue(supabase: SupabaseClient, origin: string)
         failed++;
         console.error("[Pre-check]", path, error instanceof Error ? error.message : error);
       }
+      if (studio) continue;
       await supabase.from("page_reviews").update({ check_requested_at: null }).eq("path", path);
     }
   };

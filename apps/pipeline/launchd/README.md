@@ -71,3 +71,15 @@ work on its next check. A stopped worker fails the review rather than billing
 a second provider. Check the quick worker log and the Ollama model before
 retrying. To revert, remove the web switch first, then the local switches and
 restart the idle quick worker. No data migration or backfill is needed.
+
+**Check is asynchronous.** Install the web dependencies and run
+`./launchd/install_check_worker.sh` on the Studio. This dedicated worker
+takes durable `check_page` jobs, including bulk Pre-check jobs. A tap only queues
+the public path. The worker fetches the page without cookies from the fixed site
+origin and runs the shared TypeScript check and source verification locally.
+It calls the loopback model through the Python adapter, without a paid API key.
+It saves only a completed review, guarded by the original row version and job
+lease. Reloading the page reads its latest job state. A failed check is retryable;
+prior flags, notes and staff decisions are preserved. Restart the check worker
+after updating its checkout to rebuild its local bundle. The transient relay
+above remains for interactive edit tools, not these background checks.

@@ -15,3 +15,9 @@ create unlogged table langford_inference.requests (
 );
 alter table langford_inference.requests enable row level security;
 revoke all on langford_inference.requests from public, anon, authenticated, service_role;
+
+-- The page itself is durable work. No duplicate checks for a given page.
+create unique index pipeline_one_live_page_check on public.pipeline_jobs ((args->>'path'))
+  where job_type = 'check_page' and status in ('queued','running');
+create index pipeline_page_check_history on public.pipeline_jobs ((args->>'path'), requested_at desc)
+  where job_type = 'check_page';

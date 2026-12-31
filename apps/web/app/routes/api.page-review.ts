@@ -1,3 +1,4 @@
+import { enqueueStudioCheck, latestStudioCheck } from "../services/studio-check.server";
 import { data, redirect } from "react-router";
 import { decidePropertySuggestion, findPropertyMissing, listPropertySuggestions, requestPropertyLead } from "../services/property-search.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -74,6 +75,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       const matterId = await matterForPath(supabase, path);
       return { path, edit: matterId ? await topicEditState(supabase, matterId, { withImages: true }) : null };
     }
+    const checkStatus = path && context?.cloudflare?.env?.STAFF_GLIMMER_MODEL
+      ? await latestStudioCheck(supabase, path) : null;
     const state = path ? await pageState(supabase, path) : { links: null, hidden: false };
     // A source still without an archived copy (the Wayback save timed out when it was added) asks again, after the
     // response, each time the bar loads it.
@@ -81,7 +84,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     for (const s of (state.links as any)?.sources || []) {
       if (s.url && !s.archive_url) { const work = archiveSource(supabase, s.id, s.url); work.catch(() => {}); cf?.waitUntil?.(work); }
     }
-    return { path, review: path ? await getPageReview(supabase, path) : null, ...state };
+    return { path, checkStatus, review: path ? await getPageReview(supabase, path) : null, ...state };
   });
 }
 
@@ -128,6 +131,10 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
       const running = matterId ? await latestFindJob(supabase, matterId) : null;
       if (matterId && !(running && (running.status === "queued" || running.status === "running"))) {
         await requestFindMissing(supabase, matterId, user.id);
+      }
+      if (context?.cloudflare?.env?.STAFF_GLIMMER_MODEL) {
+        await enqueueStudioCheck(supabase, path, user.id);
+        return data({ ok: true as const, path, checkStatus: "queued" }, { status: 202, headers: privateAdminHeaders() });
       }
       await checkPage(supabase, new URL(request.url).origin, path);
     }

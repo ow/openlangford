@@ -9,7 +9,14 @@ it.skipIf(!container)("keeps staff prompts out of API roles and consumes an answ
   const worker = readFileSync("../pipeline/pipeline/ai/staff_worker.py", "utf8");
   const claim = worker.split('CLAIM = """')[1].split('"""')[0].replace("%s", "4");
   const input = `begin;
-    ${migration.replaceAll("langford_inference", "glimmer_test")}
+    create temporary table mock_jobs (args jsonb, job_type text, status text, requested_at timestamptz);
+    ${migration.replaceAll("langford_inference", "glimmer_test").replaceAll("public.pipeline_jobs", "mock_jobs")}
+    insert into mock_jobs values ('{"path":"/meetings/test"}','check_page','running',now());
+    insert into mock_jobs values ('{"path":"/meetings/test"}','check_page','queued',now()) on conflict do nothing;
+    select count(*) from mock_jobs;
+    update mock_jobs set status='succeeded';
+    insert into mock_jobs values ('{"path":"/meetings/test"}','check_page','queued',now()) on conflict do nothing;
+    select count(*) from mock_jobs;
     select has_schema_privilege('anon','glimmer_test','USAGE'),
            has_schema_privilege('authenticated','glimmer_test','USAGE'),
            has_schema_privilege('service_role','glimmer_test','USAGE');
@@ -26,5 +33,5 @@ it.skipIf(!container)("keeps staff prompts out of API roles and consumes an answ
     rollback;`;
   const result = execFileSync("docker", ["exec", "-i", container!, "psql", "-U", "postgres", "-Atq", "-v", "ON_ERROR_STOP=1"],
     { input, encoding: "utf8", timeout: 10000 });
-  expect(result.trim().split("\n")).toEqual(["f|f|f", "1", "0", "1", "ok", "0"]);
+  expect(result.trim().split("\n")).toEqual(["1", "2", "f|f|f", "1", "0", "1", "ok", "0"]);
 });

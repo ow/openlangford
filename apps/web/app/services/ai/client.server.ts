@@ -166,6 +166,7 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
         (signal) => {
           attempts++;
           const request = { model, system, prompt: opts.prompt, signal, jsonSchema };
+          if (studio?.local) return studio.local(request);
           return studio ? studioGenerate(studio, request) : provider.generate(request);
         },
       );

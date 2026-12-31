@@ -101,3 +101,8 @@ def run():
 def start():
     if os.getenv("STAFF_GLIMMER_MODEL") == MODEL:
         threading.Thread(target=run, daemon=True, name="staff-glimmer").start()
+
+
+if __name__ == "__main__":
+    import sys
+    print(json.dumps(infer(json.load(sys.stdin), 570)))
