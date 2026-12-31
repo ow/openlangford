@@ -281,7 +281,7 @@ export function PageReviewBar() {
     await load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`);
     setDeciding(null);
   })().finally(() => setDeciding(null)));
-  const tool = "grid size-11 shrink-0 place-items-center rounded-full transition-colors hover:bg-zinc-100 active:bg-zinc-200";
+  const tool = "grid h-11 w-10 shrink-0 place-items-center rounded-full transition-colors hover:bg-zinc-100 active:bg-zinc-200";
   const count = open_ + suggestions.length;
   const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
   const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
@@ -644,26 +644,28 @@ export function PageReviewBar() {
         <TopicEditDialog open={editOpen} onOpenChange={setEditOpen} path={pathname}
           onSaved={() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`)} />
       )}
+      {/* Size to content while keeping the arrow anchored as the status changes. */}
+      <div className="pointer-events-none flex w-[268px] max-w-full justify-end">
       <div role="group" aria-label="Page review controls" className={cn(
-        "flex w-72 max-w-full items-center rounded-full bg-surface p-1 text-sm font-medium text-zinc-700 ring-1 ring-black/10",
+        "pointer-events-auto flex max-w-full items-center rounded-full bg-surface pl-1 text-sm font-medium text-zinc-700 ring-1 ring-black/10",
         "shadow-[0_3px_14px_rgba(15,36,40,0.12),0_12px_36px_rgba(15,36,40,0.08)]",
         "[&_button]:disabled:opacity-50 [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-brand-600",
       )}>
         {inQueue || checking ? (
           <>
-            <span role="status" className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 pl-1 text-brand-800">
+            <span role="status" className="flex h-11 shrink-0 items-center gap-1.5 pl-2 pr-2.5 text-brand-800">
               {checkStatus === "running" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <Clock3 className="size-4" />}
               {checkStatus === "running" ? "Checking…" : inQueue ? "Queued" : "Queueing…"}
             </span>
-            <span aria-hidden="true" className="h-5 w-px bg-zinc-200" />
-            <a href="/admin/reviews" className="flex h-11 items-center rounded-full px-4 hover:text-brand-700 focus-visible:outline-brand-600">Reviews</a>
+            <span aria-hidden="true" className="h-4 w-px bg-zinc-200" />
+            <a href="/admin/reviews" className="flex h-11 items-center rounded-full pl-2.5 pr-1.5 hover:text-brand-700 focus-visible:outline-brand-600">Reviews</a>
           </>
         ) : (
           <>
             <Tip label={checkHint}>
               <button type="button" disabled={busy} aria-expanded={canExpand ? open : undefined}
                 onClick={() => canExpand ? setOpen(!open) : submit("check")}
-                className={cn("flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1.5 hover:bg-brand-50",
+                className={cn("flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50",
                   failedCheck ? "text-red-700" : "text-brand-800")}>
                 {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
@@ -672,7 +674,7 @@ export function PageReviewBar() {
                 {!!count && !failedCheck && <span className="rounded-full bg-brand-700 px-1.5 text-xs font-semibold leading-5 text-white">{count > 99 ? "99+" : count}</span>}
               </button>
             </Tip>
-            <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-zinc-200" />
+            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-zinc-200" />
             {!fixing && review?.status !== "fixed" && (
               <Tip label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}>
                 <button type="button" disabled={busy} aria-label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}
@@ -728,10 +730,13 @@ export function PageReviewBar() {
           <button type="button" disabled={savingHere && !fixing}
             onClick={() => navigate(`/admin/reviews/next?${fixedRun ? "status=fixed&" : ""}from=${encodeURIComponent(pathname)}`)}
             aria-label="Next page"
-            className="ml-0.5 grid size-11 shrink-0 place-items-center rounded-full bg-brand-700 text-white transition-colors hover:bg-brand-800 active:bg-brand-900">
-            <ArrowRight aria-hidden="true" className="size-5" />
+            className="group grid size-11 shrink-0 place-items-center rounded-full text-white">
+            <span className="grid size-9 place-items-center rounded-full bg-brand-700 transition-colors group-hover:bg-brand-800 group-active:bg-brand-900">
+              <ArrowRight aria-hidden="true" className="size-[18px]" />
+            </span>
           </button>
         </Tip>
+      </div>
       </div>
       {failedCheck && !checking && <p role="status" className="order-first rounded-xl bg-surface px-3 py-2 text-xs shadow">
         Check failed.{review?.ai_checked_at ? " Previous review kept." : ""}
