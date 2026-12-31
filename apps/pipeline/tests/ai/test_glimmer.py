@@ -86,3 +86,39 @@ def test_staff_worker_is_fixed_destination_and_deadline(local):
     args, kwargs = local.post.call_args
     assert args[0] == "http://127.0.0.1:11434/api/chat"
     assert kwargs["timeout"] == (5, 60)
+
+
+def test_local_summary_correction_does_not_change_the_record(monkeypatch):
+    from types import SimpleNamespace
+    from pipeline.ingestion.ai_refiner import _check_local_draft
+    from pipeline.ingestion import summary
+
+    item = SimpleNamespace(motions=["original"])
+    draft = SimpleNamespace(items=[item], summary="- An annual grant.")
+    check = MagicMock(side_effect=[["No recurring grant"], []])
+    monkeypatch.setattr(summary, "check_summary", check)
+    rewrite = MagicMock(return_value="- A one-time grant.")
+    monkeypatch.setattr(ai, "text", rewrite)
+    result = _check_local_draft(draft, "", "minutes", "", False)
+    assert result.summary == "- A one-time grant."
+    assert item.motions == ["original"]
+    assert rewrite.call_args.kwargs["stage"] == "extraction"
+    assert [c.kwargs["stage"] for c in check.call_args_list] == ["extraction", "extraction"]
+
+
+def test_bad_rewrite_or_invented_agenda_vote_is_held(monkeypatch):
+    from types import SimpleNamespace
+    from pipeline.ingestion.ai_refiner import _check_local_draft
+    from pipeline.ingestion import summary
+
+    draft = SimpleNamespace(items=[SimpleNamespace(motions=["voted"])], summary="unsupported",
+                            status="Planned", attendees=[], chair_person_name=None)
+    monkeypatch.setattr(summary, "check_summary", lambda *a, **kw: ["not in the minutes"])
+    rewrite = MagicMock(return_value="still wrong")
+    monkeypatch.setattr(ai, "text", rewrite)
+    with pytest.raises(ai.AIResponseError):
+        _check_local_draft(draft, "agenda", "", "", True)
+    rewrite.assert_not_called()
+    with pytest.raises(ai.AIResponseError):
+        _check_local_draft(draft, "", "minutes", "", False)
+    rewrite.assert_called_once()

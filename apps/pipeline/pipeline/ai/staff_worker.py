@@ -5,6 +5,7 @@ access. Take the prompt out of the row at claim time and never log the content.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import select
@@ -37,8 +38,13 @@ def infer(payload, seconds):
         if payload["model"] != MODEL or seconds <= 0:
             raise ValueError("Invalid or expired request")
         schema = payload.get("jsonSchema")
+        # The grammar constrains the shape but the model also needs to see
+        # the field descriptions (especially suggested fixes and evidence).
+        system = payload["system"]
+        if schema:
+            system += "\nFollow the field descriptions in this output schema:\n" + json.dumps(schema["schema"])
         result = GlimmerProvider().generate(
-            model=MODEL, system=payload["system"], content=[TextPart(payload["prompt"])],
+            model=MODEL, system=system, content=[TextPart(payload["prompt"])],
             timeout=min(110, float(seconds)),
             schema=ResponseSchema(schema["name"], schema["schema"], True) if schema else None,
         )
