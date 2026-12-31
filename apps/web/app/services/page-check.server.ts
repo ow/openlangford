@@ -222,6 +222,11 @@ export function checkPrompt(page: ReadPage, examples: Example[], rules: Rule[] =
   const content = page.entries.length
     ? `${page.body ? `Before the entries:\n${page.body}\n\n` : ""}${page.entries.map(e => `[${e.key}] ${e.text}`).join("\n\n")}`
     : page.body;
+  // The collapsed vote button lists participation, not support. Disambiguate
+  // this UI label next to the motion, not just at the start of a long page.
+  const readable = kind === "meetings"
+    ? content.replace(/\b(\d+) Votes\b/g, "$1 ballots cast in total (for and against combined)")
+    : content;
   const calibration = examples.length
     ? `\n\nAn editor rated flags on pages like this one. Flag what they agreed with; don't flag the kind of thing they rejected.\n` +
       examples.map(e => `- ${e.verdict === "agree" ? "AGREED" : "REJECTED"} ${e.problem}: ${e.reason} (entry: "${e.entry_text}")${e.note ? ` Editor: ${e.note}` : ""}`).join("\n")
@@ -246,7 +251,7 @@ Heading: ${page.heading}
 Description: ${page.description}
 
 ${page.entries.length ? (kind === "meetings" ? "The page, then its agenda items, each with its key:" : "Timeline entries (newest first), each with its key:") : "Page text:"}
-${content}${suggestions.length ? `
+${readable}${suggestions.length ? `
 
 A search of the council's records found these entries, NOT yet on the page (an editor decides whether to add them):
 ${suggestions.map((x) => `[${suggestionKey(x)}] ${x.date ? `${String(x.date).slice(0, 10)} ` : ""}${x.title}${x.quote ? `: "${x.quote}"` : ""}${x.reason ? ` (found because: ${x.reason})` : ""}`).join("\n")}
