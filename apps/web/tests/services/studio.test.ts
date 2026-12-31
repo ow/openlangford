@@ -66,3 +66,11 @@ it("cleans up a cancelled request", async () => {
   expect(mocks.sql.mock.calls.at(-1)?.[1]).toBe("cancelled");
   expect(paid).not.toHaveBeenCalled();
 });
+
+it("reports an unclaimed request without switching providers", async () => {
+  const { ai, paid } = setup();
+  mocks.sql.mockResolvedValueOnce([{ id: "example" }]).mockResolvedValueOnce([{ answer: null }]);
+  await expect(runWithAiRequestContext({ staffStudio: {} }, () =>
+    ai.text({ stage: "review", prompt: "check" }))).rejects.toThrow("did not pick up");
+  expect(paid).not.toHaveBeenCalled();
+});

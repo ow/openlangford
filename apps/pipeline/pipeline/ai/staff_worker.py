@@ -45,7 +45,7 @@ def infer(payload, seconds):
             system += "\nFollow the field descriptions in this output schema:\n" + json.dumps(schema["schema"])
         result = GlimmerProvider().generate(
             model=MODEL, system=system, content=[TextPart(payload["prompt"])],
-            timeout=min(110, float(seconds)),
+            timeout=min(570, float(seconds)),
             schema=ResponseSchema(schema["name"], schema["schema"], True) if schema else None,
         )
         return {"text": result.text, "inputTokens": result.usage.input_tokens or 0,

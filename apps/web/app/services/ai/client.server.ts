@@ -161,7 +161,7 @@ export function createAiClient(options: CreateAiClientOptions): AiClient {
       if (!studio) assertConfigured(opts.stage, model);
       const system = withHouseRules(opts.system);
       const { value, attempts: used } = await withPolicy(
-        { stage: opts.stage, model, timeoutMs: opts.timeoutMs ?? (studio ? 110_000 : stage.timeoutMs),
+        { stage: opts.stage, model, timeoutMs: opts.timeoutMs ?? (studio ? 580_000 : stage.timeoutMs),
           signal: opts.signal, maxAttempts: studio ? 1 : stage.maxAttempts },
         (signal) => {
           attempts++;
