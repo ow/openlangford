@@ -1,4 +1,5 @@
 """Local generation must not cross the paid-provider boundary in either direction."""
+import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -136,3 +137,59 @@ def test_large_meeting_supplies_the_wire_shape_and_keeps_the_end(local):
     assert data["messages"][1]["content"] == text
     assert '"motion_source_quote"' in data["messages"][0]["content"]
     assert data["format"] == schema.schema
+
+
+def test_meeting_override_is_local_through_repair_without_switching_other_jobs(monkeypatch):
+    from types import SimpleNamespace
+    from pipeline.ingestion import ai_refiner, summary
+
+    monkeypatch.setenv("EXTRACTION_AI_PROVIDER", "openai")
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_PROVIDER", "ollama")
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_MODEL", MODEL)
+    assert ai.resolve("extraction").provider == "openai"
+    assert ai.resolve("meeting_extraction").model == MODEL
+    motion = "THAT Council ask staff to bring back a bylaw to repeal the fee."
+    draft = SimpleNamespace(items=[SimpleNamespace(motions=[motion])], summary="- Repealed the fee.")
+    generate = MagicMock(return_value=draft)
+    monkeypatch.setattr(ai, "json", generate)
+    check = MagicMock(side_effect=[["Only a draft was requested"], []])
+    monkeypatch.setattr(summary, "check_summary", check)
+    rewrite = MagicMock(return_value="- Asked staff to draft a bylaw to repeal the fee.")
+    monkeypatch.setattr(ai, "text", rewrite)
+
+    result = ai_refiner.refine_meeting_data("", motion, "Motion carried.")
+    assert result.summary == rewrite.return_value
+    assert result.items[0].motions == [motion]
+    assert "bring back a bylaw" in generate.call_args.kwargs["system"]
+    assert check.call_count == 2
+    for call in [generate.call_args, *check.call_args_list, rewrite.call_args]:
+        assert call.kwargs["stage"] == "meeting_extraction"
+
+
+def test_no_fallback_for_invalid_meeting_model(monkeypatch):
+    from pipeline.ingestion.ai_refiner import refine_meeting_data
+
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_PROVIDER", "ollama")
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_MODEL", "invalid:cloud")
+    generate = MagicMock()
+    monkeypatch.setattr(OpenAIProvider, "generate", generate)
+    assert refine_meeting_data("An agenda", "", "") is None
+    generate.assert_not_called()
+
+
+@pytest.mark.skipif(os.getenv("RUN_GLIMMER_REPLAY") != "1", reason="requires local Glimmer")
+@pytest.mark.parametrize(("motion", "claim", "wrong"), [
+    ("bring back a bylaw to repeal the fee", "Directed staff to repeal the fee.", True),
+    ("bring back a bylaw to repeal the fee", "Asked staff to bring back a bylaw to repeal the fee.", False),
+    ("return with options to fund a library", "Approved funding for a library.", True),
+])
+def test_local_decision_stage_replay(monkeypatch, motion, claim, wrong):
+    from pipeline.ai.config import meeting_stage
+    from pipeline.ingestion.summary import check_summary
+
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_PROVIDER", "ollama")
+    monkeypatch.setenv("MEETING_EXTRACTION_AI_MODEL", MODEL)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    minutes = f"THAT Council direct staff to {motion}. Motion CARRIED."
+    problems = check_summary("- " + claim, "", minutes, "", stage=meeting_stage())
+    assert bool(problems) is wrong, problems

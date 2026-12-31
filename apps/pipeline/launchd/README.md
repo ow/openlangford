@@ -54,6 +54,12 @@ No paid retry. Keep the OpenAI key for embeddings (same vector space),
 PDF/image processing, audio and Decisions. The existing signed-minutes
 validation and report writer are independent of these choices.
 
+To move only meeting and agenda refinement (including its summary check and
+repair), set `MEETING_EXTRACTION_AI_PROVIDER=ollama` and
+`MEETING_EXTRACTION_AI_MODEL=muse-glimmer-1.5:latest`. Leave these unset to
+inherit the extraction stage. The override does not change bylaw, letter,
+matter name or other extraction jobs.
+
 ### Staff reviews from the website
 
 The moderator action can offload generation to the quick worker. No inbound
