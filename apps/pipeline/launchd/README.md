@@ -43,3 +43,43 @@ The site's existing digest rules and delivery receipts still apply to published 
 - **Remove:** `launchctl bootout gui/$(id -u)/com.viewroyal.langford-agenda-watch`.
 
 The code is `pipeline/upcoming_agendas.py`, `pipeline/past_meetings.py` and `Archiver.run_upcoming_agendas`; see also `docs/calendar-sync.md`.
+
+## Local text generation
+
+Set `EXTRACTION_AI_PROVIDER=ollama`, `WRITING_AI_PROVIDER=ollama`, and/or
+`REVIEW_AI_PROVIDER=ollama` in the pipeline root environment. Use
+`muse-glimmer-1.5:latest` for each matching `*_AI_MODEL` or leave that
+stage's model blank. The request goes only to the loopback Ollama service.
+No paid retry. Keep the OpenAI key for embeddings (same vector space),
+PDF/image processing, audio and Decisions. The existing signed-minutes
+validation and report writer are independent of these choices.
+
+### Staff reviews from the website
+
+The moderator action can offload generation to the quick worker. No inbound
+network path to the Studio is required. Use the migration first; the Worker and
+pipeline need their existing trusted database role, not the public client.
+Set `STAFF_GLIMMER_MODEL=muse-glimmer-1.5:latest` on the Studio and
+`STAFF_GLIMMER_SESSION_PORT=5432` for Supavisor session pooling (LISTEN).
+Restart an idle quick worker. Then set the same `STAFF_GLIMMER_MODEL`
+in the web Worker's runtime variables. Public search stays independent.
+
+The request-scoped bridge uses an unlogged private table. No prompt or ID in
+the wake-up notification. Claiming clears the input; the first read consumes
+the answer. A disconnect or timeout cancels the row; the Studio sweeps expired
+work on its next check. A stopped worker fails the review rather than billing
+a second provider. Check the quick worker log and the Ollama model before
+retrying. To revert, remove the web switch first, then the local switches and
+restart the idle quick worker. No data migration or backfill is needed.
+
+**Check is asynchronous.** Install the web dependencies and run
+`./launchd/install_check_worker.sh` on the Studio. This dedicated worker
+takes durable `check_page` jobs, including bulk Pre-check jobs. A tap only queues
+the public path. The worker fetches the page without cookies from the fixed site
+origin and runs the shared TypeScript check and source verification locally.
+It calls the loopback model through the Python adapter, without a paid API key.
+It saves only a completed review, guarded by the original row version and job
+lease. Reloading the page reads its latest job state. A failed check is retryable;
+prior flags, notes and staff decisions are preserved. Restart the check worker
+after updating its checkout to rebuild its local bundle. The transient relay
+above remains for interactive edit tools, not these background checks.

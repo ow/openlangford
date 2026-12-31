@@ -1,7 +1,10 @@
+import { enqueueStudioCheck, latestStudioCheck } from "../services/studio-check.server";
 import { data, redirect } from "react-router";
 import { decidePropertySuggestion, findPropertyMissing, listPropertySuggestions, requestPropertyLead } from "../services/property-search.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Route } from "./+types/api.page-review";
+import { getAiRequestContext, runWithAiRequestContext } from "../services/ai/usage-sink.server";
+import { STUDIO_MODEL } from "../services/ai/providers/studio.server";
 import { requireModerator } from "../lib/auth.server";
 import { adminRead, privateAdminHeaders } from "../lib/admin-read.server";
 import { getSupabaseAdminClient } from "../lib/supabase.server";
@@ -72,6 +75,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       const matterId = await matterForPath(supabase, path);
       return { path, edit: matterId ? await topicEditState(supabase, matterId, { withImages: true }) : null };
     }
+    const checkStatus = path && context?.cloudflare?.env?.STAFF_GLIMMER_MODEL
+      ? await latestStudioCheck(supabase, path) : null;
     const state = path ? await pageState(supabase, path) : { links: null, hidden: false };
     // A source still without an archived copy (the Wayback save timed out when it was added) asks again, after the
     // response, each time the bar loads it.
@@ -79,13 +84,34 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     for (const s of (state.links as any)?.sources || []) {
       if (s.url && !s.archive_url) { const work = archiveSource(supabase, s.id, s.url); work.catch(() => {}); cf?.waitUntil?.(work); }
     }
-    return { path, review: path ? await getPageReview(supabase, path) : null, ...state };
+    return { path, checkStatus, review: path ? await getPageReview(supabase, path) : null, ...state };
   });
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
   try {
     const user = await requireModerator(request);
+    const env = context?.cloudflare?.env;
+    // Only moderator actions can enqueue local generation. Do not store request
+    // credentials on the module-level client or pass them to the Studio.
+    const config = env?.STAFF_GLIMMER_MODEL;
+    if (config && config !== STUDIO_MODEL) throw new Error("Unsupported staff generation model");
+    const staffStudio = config && env ? { DATABASE_URL: env.DATABASE_URL, HYPERDRIVE: env.HYPERDRIVE } : undefined;
+    return await runWithAiRequestContext({ ...getAiRequestContext(), staffStudio },
+      () => handleAction(request, context, user));
+  } catch (error) {
+    if (error instanceof Response) {
+      const headers = new Headers(error.headers);
+      privateAdminHeaders().forEach((value, key) => headers.set(key, value));
+      throw new Response(error.body, { status: error.status, statusText: error.statusText, headers });
+    }
+    console.error("[page-review]", error instanceof Error ? error.message : error);
+    const message = error instanceof Error && /^(Could not|That entry)/.test(error.message) ? error.message : "Could not save the review. Please try again.";
+    return data({ error: message }, { status: 503, headers: privateAdminHeaders() });
+  }
+}
+
+async function handleAction(request: Request, context: Route.ActionArgs["context"], user: Awaited<ReturnType<typeof requireModerator>>) {
     const form = await request.formData();
     const path = reviewPath(String(form.get("path") || ""));
     const intent = String(form.get("intent") || "");
@@ -105,6 +131,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       const running = matterId ? await latestFindJob(supabase, matterId) : null;
       if (matterId && !(running && (running.status === "queued" || running.status === "running"))) {
         await requestFindMissing(supabase, matterId, user.id);
+      }
+      if (context?.cloudflare?.env?.STAFF_GLIMMER_MODEL) {
+        await enqueueStudioCheck(supabase, path, user.id);
+        return data({ ok: true as const, path, checkStatus: "queued" }, { status: 202, headers: privateAdminHeaders() });
       }
       await checkPage(supabase, new URL(request.url).origin, path);
     }
@@ -267,14 +297,4 @@ export async function action({ request, context }: Route.ActionArgs) {
     }
     return data({ ok: true as const, message, review: await getPageReview(supabase, path), ...(await pageState(supabase, path)) },
       { headers: privateAdminHeaders() });
-  } catch (error) {
-    if (error instanceof Response) {
-      const headers = new Headers(error.headers);
-      privateAdminHeaders().forEach((value, key) => headers.set(key, value));
-      throw new Response(error.body, { status: error.status, statusText: error.statusText, headers });
-    }
-    console.error("[page-review]", error instanceof Error ? error.message : error);
-    const message = error instanceof Error && /^(Could not|That entry)/.test(error.message) ? error.message : "Could not save the review. Please try again.";
-    return data({ error: message }, { status: 503, headers: privateAdminHeaders() });
-  }
 }

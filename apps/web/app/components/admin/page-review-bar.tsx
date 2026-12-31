@@ -6,7 +6,8 @@ import { TopicEditDialog } from "./topic-edit-dialog";
 import { SourceCard } from "./source-card";
 import type { Source } from "../../lib/sources";
 import { Tip } from "../ui/tooltip";
-import { ArrowRight, Check, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
 import { FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
 import { cn } from "../../lib/utils";
 
@@ -20,8 +21,8 @@ const UNLIKELY = 0.1;
 const FOUND_IN = { item: "In the item's text", document: "In a document attached to the item", spoken: "Said at the meeting", report: "In the annual report", topic: "Shares a name with this topic", similar: "Similar in meaning (doesn't name this topic)" };
 type FindJob = { status: string; requested_at: string; finished_at: string | null; suggested: number | null };
 type Links = { suggestions: Suggestion[]; findJob: FindJob | null; edited?: { locked: string[]; newEntries: number; photos?: number; what?: string }; sources?: Source[] } | null;
-type Loaded = { path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
-type Saved = { ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
+type Loaded = { checkStatus?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
+type Saved = { path?: string; checkStatus?: string; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
 
 /** Entries found for this topic can be removed here; items filed under the topic itself can't. */
 const removable = (key: string | null) => !!key && /^(mention|background|report)-\d+$/.test(key);
@@ -62,7 +63,7 @@ const plainKeys = (text: string) => text.replace(/\b(?:add\s+)?suggestion-[LR]\d
 
 function readWhat(review: PageReview) {
   const n = review.ai_entries ?? 0;
-  return n > 0 ? `the title, summary and ${n} timeline ${n === 1 ? "entry" : "entries"}` : "the page's text";
+  return n > 0 ? `${n} ${n === 1 ? "entry" : "entries"} checked` : "Page checked";
 }
 
 /** Admins and moderators: mark the public page you're on as reviewed or needing work, or have the model read it
@@ -92,6 +93,7 @@ export function PageReviewBar() {
   const [showUnlikely, setShowUnlikely] = useState(false);  // found entries the model itself rates under 10%
 
   useEffect(() => {
+    checkSent.current = false;
     setEditing(null);
     setBlocked(false);
     setOpen(false);
@@ -119,7 +121,7 @@ export function PageReviewBar() {
   useEffect(() => {
     if (!checkSent.current || save.state !== "idle" || !save.data) return;
     checkSent.current = false;
-    setOpen(true);
+    if (!save.data.checkStatus) setOpen(true);
   }, [save.state, save.data]);
 
   // Hiding saves the reason as the internal note: the banner shows it straight away.
@@ -197,7 +199,16 @@ export function PageReviewBar() {
     lastStatus.current = review?.status;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [review?.status]);
-  const waiting = fixing || searching;
+  const checkStatus = latest === "save" && save.data?.path === pathname && save.data.checkStatus
+    ? save.data.checkStatus : loaded?.checkStatus;
+  const inQueue = checkStatus === "queued" || checkStatus === "running";
+  const failedCheck = checkStatus === "failed" || checkStatus === "cancelled";
+  const watchedPath = useRef<string | null>(null);
+  useEffect(() => {
+    if (watchedPath.current === pathname && checkStatus === "succeeded") setOpen(true);
+    watchedPath.current = inQueue ? pathname : null;
+  }, [pathname, inQueue, checkStatus]);
+  const waiting = fixing || searching || inQueue;
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`), 3000);
@@ -207,7 +218,7 @@ export function PageReviewBar() {
   if (!loaded?.path) return null;
 
   const pending = savingHere ? save.formData?.get("intent") : undefined;
-  const checking = pending === "check";
+  const checking = pending === "check" || inQueue;
   const busy = savingHere;
   const submit = (intent: string, extra: Record<string, string> = {}) => {
     // Plain "Reviewed" moves on to the next page. Sending fixes to the agent, or confirming its fixes, stays here so
@@ -270,7 +281,14 @@ export function PageReviewBar() {
     await load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`);
     setDeciding(null);
   })().finally(() => setDeciding(null)));
-  const button = "whitespace-nowrap rounded-full px-2.5 py-1 font-medium";
+  const tool = "grid h-11 w-10 shrink-0 place-items-center rounded-full transition-colors hover:bg-zinc-100 active:bg-zinc-200";
+  const count = open_ + suggestions.length;
+  const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
+  const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
+  const checkLabel = failedCheck ? "Retry" : fixing ? "Fixing…" : review?.status === "fixed" ? "Confirm"
+    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? "Checked" : "Check";
+  const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries`
+    : canExpand ? "Show review details" : "Check this page";
   const markReviewed = () => {
     if (open_ > 0) { setBlocked(true); setOpen(true); return; }
     setBlocked(false);
@@ -279,21 +297,21 @@ export function PageReviewBar() {
   const spinner = (intent: string) => pending === intent ? <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin align-[-2px]" /> : null;
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 z-40 flex flex-col items-start gap-2 sm:right-auto print:hidden" aria-label="Page review (staff)">
+    <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 flex flex-col items-start gap-2 sm:right-auto print:hidden" aria-label="Page review (staff)">
       {open && !checking && (review?.ai_checked_at || links || review?.agent_note || editing === -1) && (
-        <div ref={panel} className="max-h-[60vh] w-full overflow-y-auto rounded-2xl border border-dashed border-amber-400 bg-surface p-4 text-sm shadow-lg sm:w-[26rem]">
-          <div className="mb-2 flex items-start justify-between gap-2">
+        <div ref={panel} className="max-h-[60vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-surface p-4 text-sm shadow-lg sm:w-[26rem]">
+          <div className="mb-3 flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-zinc-900">
                 {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? "No problems flagged"
                   : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : `All ${flags.length} ${flags.length === 1 ? "flag" : "flags"} resolved`}
               </div>
               {review?.ai_checked_at && (
-                <p className="text-xs text-zinc-500">Read {readWhat(review)} · {reviewTime(review.ai_checked_at)}</p>
+                <p className="text-xs text-zinc-500">{readWhat(review)} · {reviewTime(review.ai_checked_at)}</p>
               )}
             </div>
             <Tip label={"Close"}>
-              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded-full p-1 text-zinc-400 hover:bg-zinc-100"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="-mr-2 -mt-2 grid size-10 shrink-0 place-items-center rounded-full text-zinc-500 hover:bg-zinc-100"><X className="h-4 w-4" /></button>
             </Tip>
           </div>
             <>
@@ -301,14 +319,6 @@ export function PageReviewBar() {
                 <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-sm text-amber-900">
                   Rate or fix the {open_} open {open_ === 1 ? "flag" : "flags"} below first, then mark the page Reviewed.
                 </p>
-              )}
-              {/* Checked, nothing found, not reviewed yet: say so plainly, with the one step left. */}
-              {review?.ai_checked_at && !review.status && !open_ && !suggestions.length && !searching && (
-                <div className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-emerald-50 px-2.5 py-2 text-sm text-emerald-900">
-                  <span className="flex items-center gap-1.5"><Check className="h-4 w-4 shrink-0" />The check found nothing to fix. If the page reads right, mark it reviewed.</span>
-                  <button type="button" disabled={busy} onClick={markReviewed}
-                    className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60">{spinner("reviewed")}Reviewed</button>
-                </div>
               )}
               {!!edited?.photos && (
                 <div className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-zinc-100 px-2.5 py-2 text-xs text-zinc-700">
@@ -556,18 +566,6 @@ export function PageReviewBar() {
                       {showUnlikely ? "Hide" : "Show"} {suggestions.filter((s) => s.score != null && s.score < UNLIKELY).length} unlikely {suggestions.filter((s) => s.score != null && s.score < UNLIKELY).length === 1 ? "match" : "matches"} (the linking model puts them under 10%)
                     </button>
                   )}
-              {flags.length > 0 && (
-                <p className="mb-3 text-xs text-zinc-500">
-                  <ThumbsUp className="inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" /> yes, fix it ·{" "}
-                  <ThumbsDown className="inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" /> no, leave it ·{" "}
-                  <Pencil className="inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" /> fix it differently.{" "}
-                  {open_ > 0
-                    ? agreed > 0
-                      ? <>Then press <strong>Fix {agreed}</strong> and the agent makes the changes for you to confirm.</>
-                      : <>Answer each flag, then press <strong>Fix</strong> or <strong>Reviewed</strong>.</>
-                    : <>Every flag is answered: mark this page <strong>Reviewed</strong>.</>}
-                </p>
-              )}
                 </div>
               )}
                 </>
@@ -581,12 +579,25 @@ export function PageReviewBar() {
                 <ul className="mt-1.5 list-disc space-y-0.5 pl-4">
                   {Object.values(FLAG_PROBLEM_LABELS).map((label) => <li key={label}>{label}</li>)}
                 </ul>
-                <p className="mt-1.5">The model reads only what's on this page, as a signed-out resident sees it, so it can't confirm facts against the minutes. On a topic page, Check also searches every meeting and annual report for this topic's names and permit numbers, and the model picks what belongs. Nothing is added until you accept it.</p>
+                <p className="mt-1.5">Check reads the public page and compares its claims with available records. On topic pages, it also looks for missing entries. You decide which to add.</p>
               </details>
-              <button type="button" disabled={busy} onClick={() => submit("check")}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
-                <RefreshCw className="h-3.5 w-3.5" />{review?.ai_checked_at ? "Check again" : "Check this page"}
-              </button>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-zinc-100 pt-3">
+                <button type="button" disabled={busy} onClick={() => submit("check")}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-1.5 text-sm font-medium text-zinc-600 hover:bg-zinc-50">
+                  <RefreshCw className="size-3.5" />{review?.ai_checked_at ? "Check again" : "Check this page"}
+                </button>
+                {agreed > 0 && !fixing ? (
+                  <button type="button" disabled={busy || savingRatings > 0} onClick={() => submit("needs_work")}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-brand-700 px-3 text-sm font-medium text-white hover:bg-brand-800 disabled:opacity-60">
+                    {spinner("needs_work")}Fix {agreed}
+                  </button>
+                ) : review?.ai_checked_at && !review.status && !open_ && !suggestions.length && !searching ? (
+                  <button type="button" disabled={busy} onClick={markReviewed}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-brand-700 px-3 text-sm font-medium text-white hover:bg-brand-800 disabled:opacity-60">
+                    {spinner("reviewed")}Mark reviewed
+                  </button>
+                ) : null}
+              </div>
                 </>
               )}
             </>
@@ -633,132 +644,102 @@ export function PageReviewBar() {
         <TopicEditDialog open={editOpen} onOpenChange={setEditOpen} path={pathname}
           onSaved={() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`)} />
       )}
-      {(
-        <div className={cn(
-          // The admin-only treatment (components/ui/admin-only.tsx): a dashed amber frame.
-          "flex max-w-full items-center gap-0.5 rounded-full border border-dashed border-amber-400 bg-amber-50 py-1 pl-3 pr-1 text-sm shadow-lg",
-          // On a phone the controls can be wider than the screen: they scroll sideways instead of spilling off it.
-          "overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0",
-          busy && !checking && "opacity-60",
-        )}>
-          {hidden && (
-            <button type="button" onClick={() => setHiding(!hiding)} title="Hidden from the public. Click to make it public again."
-              className="mr-1 flex items-center gap-1 whitespace-nowrap rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-red-700">
-              <EyeOff className="h-3.5 w-3.5" />Hidden
-            </button>
-          )}
-          {searching && !fixing && (
-            <button type="button" onClick={() => setOpen(true)} title="The search for entries missing from this page is still running; what it finds appears in the panel, so its counts can grow."
-              className="flex items-center gap-1 whitespace-nowrap pr-1 text-xs text-zinc-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />Searching</button>
-          )}
-          {fixing ? (
-            <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-1.5 whitespace-nowrap pr-1 text-brand-700"><Loader2 className="h-4 w-4 animate-spin" />Agent fixing…</button>
-          ) : review?.status === "fixed" ? (
-            <button type="button" onClick={() => setOpen(true)} className="flex items-center gap-1.5 whitespace-nowrap pr-1 font-medium text-brand-700">
-              <Wrench className="h-4 w-4" />Fixed, confirm
-            </button>
-          ) : review?.status === "reviewed" ? (
-            // Pressing it again undoes the review.
-            <button type="button" disabled={busy} onClick={() => submit("clear")} title="Reviewed. Click to undo the review."
-              className="group flex items-center gap-1.5 whitespace-nowrap rounded-full pr-1 text-emerald-700 hover:text-zinc-600">
-              {/* Only the icon changes on hover: swapping the text changed the button's width, so it flickered. */}
-              {pending === "clear" ? <Loader2 className="h-4 w-4 animate-spin" />
-                : <><Check className="h-4 w-4 group-hover:hidden" /><Undo2 className="hidden h-4 w-4 group-hover:block" /></>}
-              <span>Reviewed<span className="hidden sm:inline"> {reviewTime(review.reviewed_at)}</span></span>
-            </button>
-          ) : review?.status === "needs_work" ? (
-            <button type="button" onClick={() => setOpen(true)}
-              className="flex min-w-0 items-center gap-1.5 pr-1 text-amber-700" title={review.note || undefined}>
-              <Flag className="h-4 w-4 shrink-0" /><span className="max-w-40 truncate">Needs work{review.note ? `: ${review.note}` : ""}</span>
-            </button>
-          ) : (
-            // A status, not a button: shown as a badge so it doesn't read like the buttons beside it.
-            <span className="hidden whitespace-nowrap rounded-full bg-zinc-200/70 px-2 py-0.5 text-xs font-medium text-zinc-600 sm:inline">Not reviewed</span>
-          )}
-          {review?.status !== "reviewed" && !fixing && review?.status !== "fixed" && (
-            <button type="button" disabled={busy} onClick={markReviewed}
-              className={cn(button, "text-emerald-700 hover:bg-emerald-100", open_ > 0 && "text-emerald-700/60")}>{spinner("reviewed")}Reviewed</button>
-          )}
-          {/* After a review or a fix, an issue you add or a flag you agree with still needs a way to the agent. */}
-          {(!review?.status || review.status === "needs_work" || agreed > 0) && !fixing && (
-            <button type="button" disabled={busy || savingRatings > 0}
-              onClick={() => (agreed > 0 || review?.note ? submit("needs_work") : (setOpen(true), setNote(""), setEditing(-1)))}
-              title={savingRatings > 0 ? "Saving your ratings…" : agreed ? `Send the ${agreed} agreed ${agreed === 1 ? "fix" : "fixes"} to the agent${agreedWhat}${searching ? ". A search for missing entries is still running; what it finds arrives here" : ""}`
-                : review?.note ? "Send the note to the agent again" : "Describe what needs work"}
-              className={cn(button, agreed ? "bg-amber-600 text-white hover:bg-amber-700" : "text-amber-700 hover:bg-amber-200/70")}>
-              {/* On a page already marked "Needs work" (the status beside it), this says what it does instead of repeating it. */}
-              {spinner("needs_work")}{agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue"}</button>
-          )}
-          <Tip label={[
-              open_ ? `${open_} open ${open_ === 1 ? "flag" : "flags"}` : "",
-              suggestions.length ? `${suggestions.length} possibly missing ${suggestions.length === 1 ? "entry" : "entries"}` : "",
-            ].filter(Boolean).join(" · ") || (review?.ai_checked_at ? "Checked: nothing open. Show what the check found" : "Have the model read this page and flag problems")}>
-            <button type="button" disabled={busy}
-              onClick={() => (review?.ai_checked_at || suggestions.length ? setOpen(!open) : submit("check"))}
-              className={cn(button, "flex items-center gap-1 text-brand-700 hover:bg-brand-100")}>
-              {/* Checked with nothing open reads "Checked", so a clean page doesn't look unchecked. */}
-              {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : review?.ai_checked_at && !open_ && !suggestions.length ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-              {checking ? "AI checking…" : review?.ai_checked_at && !open_ && !suggestions.length ? "Checked" : "Check"}
-              {/* One count, like an unread count: open flags plus entries the search found that need a decision. */}
-              {!checking && open_ + suggestions.length > 0 && (
-                <span className="rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">{open_ + suggestions.length}</span>
-              )}
-            </button>
-          </Tip>
-          {/* Words for the decisions above; icons for the tools around them, with Next last. */}
-          <span aria-hidden="true" className="mx-1 h-4 w-px bg-amber-300" />
-          {links && edited && (
-            <Tip label={edited?.newEntries ? `Edit the ${edited.what ?? "title, summary or photo"}. ${edited.newEntries} new ${edited.newEntries === 1 ? "entry" : "entries"} since the last edit: check it still holds`
-              : edited?.photos ? `No feature photo yet: ${edited.photos} report ${edited.photos === 1 ? "picture" : "pictures"} to choose from`
-              : edited?.locked.length ? `Edit the ${edited.what ?? "title, summary or photo"} (${edited.what ? "edited by hand" : "some are edited by hand"})` : `Edit the ${edited?.what ?? "title, summary or photo"}`}>
-              <button type="button" onClick={() => setEditOpen(true)} aria-label="Edit this page's text"
-                className={cn("relative rounded-full p-1.5 hover:bg-amber-100", edited?.locked.length ? "text-brand-700" : "text-zinc-500")}>
-                <Pencil className="h-4 w-4" />
-                {!!(edited?.newEntries || edited?.photos) && <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-red-600" aria-hidden="true" />}
+      {/* Size to content while keeping the arrow anchored as the status changes. */}
+      <div className="pointer-events-none flex w-[268px] max-w-full justify-end">
+      <div role="group" aria-label="Page review controls" className={cn(
+        "pointer-events-auto flex max-w-full items-center rounded-full bg-surface pl-1 text-sm font-medium text-zinc-700 ring-1 ring-black/10",
+        "shadow-[0_3px_14px_rgba(15,36,40,0.12),0_12px_36px_rgba(15,36,40,0.08)]",
+        "[&_button]:disabled:opacity-50 [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-brand-600",
+      )}>
+        {inQueue || checking ? (
+          <span role="status" className="flex h-11 shrink-0 items-center gap-1.5 px-2 text-brand-800">
+            {checkStatus === "running" ? <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
+            <span className="[text-box:trim-both_cap_alphabetic]">
+              {checkStatus === "running" ? "Checking…" : inQueue ? "Queued" : "Queueing…"}
+            </span>
+          </span>
+        ) : (
+          <>
+            <Tip label={checkHint}>
+              <button type="button" disabled={busy} aria-expanded={canExpand ? open : undefined}
+                onClick={() => canExpand ? setOpen(!open) : submit("check")}
+                className={cn("flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50",
+                  failedCheck ? "text-red-700" : "text-brand-800")}>
+                {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
+                  : review?.status === "fixed" ? <Wrench className="size-4" />
+                  : count ? null : <Sparkles className="size-4 shrink-0" />}
+                <span className="[text-box:trim-both_cap_alphabetic]">{checkLabel}</span>
+                {!!count && !failedCheck && <span className="rounded-full bg-brand-700 px-1.5 text-xs font-semibold leading-5 text-white">{count > 99 ? "99+" : count}</span>}
               </button>
             </Tip>
-          )}
-          {links && (
-            <Tip label={links.sources?.length ? `Sources outside the meeting record on this page: ${links.sources.length}. Add or remove one` : "Add a source from outside the meeting record (a City release, a news report)"}>
-              <button type="button" onClick={() => setSourcing(!sourcing)} aria-label="Sources outside the meeting record"
-                className={cn("rounded-full p-1.5 hover:bg-amber-100", sourcing || links.sources?.length ? "text-brand-700" : "text-zinc-500")}>
-                <Newspaper className="h-4 w-4" />
-              </button>
-            </Tip>
-          )}
-          {!hidden && (
-            <Tip label="Hide this page from the public">
-              <button type="button" onClick={() => setHiding(!hiding)} aria-label="Hide this page"
-                className={cn("rounded-full p-1.5 hover:bg-red-100 hover:text-red-700", hiding ? "text-red-700" : "text-zinc-500")}>
-                <EyeOff className="h-4 w-4" />
-              </button>
-            </Tip>
-          )}
-          <Tip label={review?.internal_note ? "Edit the internal note (only staff see it)" : "Add an internal note (only staff see it)"}>
-            <button type="button" onClick={() => window.dispatchEvent(new Event(OPEN_INTERNAL_NOTE))}
-              aria-label={review?.internal_note ? "Edit the internal note" : "Add an internal note"}
-             
-              className={cn("rounded-full p-1.5 hover:bg-amber-100", review?.internal_note ? "text-amber-700" : "text-zinc-500")}>
-              <StickyNote className={cn("h-4 w-4", review?.internal_note && "fill-amber-200")} />
-            </button>
-          </Tip>
-          {review?.status && !fixing && (
-            <Tip label={"Clear this page's review"}>
-              <button type="button" disabled={busy} onClick={() => submit("clear")} aria-label="Clear review"
-                className="rounded-full p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700"><X className="h-4 w-4" /></button>
-            </Tip>
-          )}
-          {/* Always there, so a page that can't be reviewed yet can be skipped (it stays as it is). */}
-          <Tip label={fixedRun ? "Next fixed page" : "Next page"}>
-            <button type="button" disabled={busy && !fixing}
-              onClick={() => navigate(`/admin/reviews/next?${fixedRun ? "status=fixed&" : ""}from=${encodeURIComponent(pathname)}`)}
-              aria-label="Next page"
-             
-              className="rounded-full p-1.5 text-zinc-700 hover:bg-zinc-100"><ArrowRight className="h-4 w-4" /></button>
-          </Tip>
-        </div>
-      )}
-      {save.data?.error && savedHere && <p className="rounded-lg bg-surface px-2 py-1 text-xs text-red-700 shadow">{save.data.error}</p>}
+            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-zinc-200" />
+            {!fixing && review?.status !== "fixed" && (
+              <Tip label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}>
+                <button type="button" disabled={busy} aria-label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}
+                  onClick={() => review?.status === "reviewed" ? submit("clear") : markReviewed()}
+                  className={cn(tool, review?.status === "reviewed" && "bg-emerald-50 text-emerald-700")}>
+                  {pending === "clear" || pending === "reviewed" ? <Loader2 className="size-4 animate-spin" />
+                    : review?.status === "reviewed" ? <Undo2 className="size-[18px]" /> : <Check className="size-5" />}
+                </button>
+              </Tip>
+            )}
+            {(!review?.status || review.status === "needs_work" || agreed > 0) && !fixing && (
+              <Tip label={agreed ? `Send ${agreed} fixes${agreedWhat}` : issueLabel}>
+                <button type="button" disabled={busy || savingRatings > 0} aria-label={issueLabel}
+                  onClick={() => (agreed > 0 || review?.note ? submit("needs_work") : (setOpen(true), setNote(""), setEditing(-1)))}
+                  className={cn(tool, (agreed || review?.status === "needs_work") && "text-amber-700")}>
+                  {pending === "needs_work" ? <Loader2 className="size-4 animate-spin" />
+                    : agreed || review?.note ? <Wrench className="size-[18px]" />
+                    : <Flag className={cn("size-[18px]", review?.status === "needs_work" && "fill-current")} />}
+                  <span className="sr-only">{issueLabel}</span>
+                </button>
+              </Tip>
+            )}
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger aria-label={hidden ? "More actions, page hidden" : "More actions"} className={cn(tool, "relative data-[state=open]:bg-zinc-100")}>
+                {hidden ? <EyeOff className="size-[18px] text-red-700" /> : <Ellipsis className="size-5" />}
+                {!!(edited?.newEntries || edited?.photos || review?.internal_note) &&
+                  <span aria-hidden="true" className="absolute right-2 top-2 size-1.5 rounded-full bg-amber-500" />}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="end" sideOffset={10} collisionPadding={12}
+                className="w-56 rounded-2xl border-zinc-200 p-1.5 shadow-xl [&_[role=menuitem]]:min-h-11 [&_[role=menuitem]]:gap-3 [&_[role=menuitem]]:rounded-xl">
+                <DropdownMenuItem asChild><a href="/admin/reviews"><ListChecks />All reviews</a></DropdownMenuItem>
+                {failedCheck && review?.ai_checked_at && <DropdownMenuItem onSelect={() => setOpen(true)}><CheckCheck />Previous check</DropdownMenuItem>}
+                {links && edited && <DropdownMenuItem onSelect={() => setEditOpen(true)}>
+                  <Pencil />Edit this page
+                  {!!(edited.newEntries || edited.photos) && <span className="ml-auto text-xs text-amber-700">{edited.newEntries ? `${edited.newEntries} new` : "Photos"}</span>}
+                </DropdownMenuItem>}
+                {links && <DropdownMenuItem onSelect={() => { setHiding(false); setSourcing(!sourcing); }}>
+                  <Newspaper />Sources {!!links.sources?.length && <span className="ml-auto text-xs text-zinc-500">{links.sources.length}</span>}
+                </DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => window.dispatchEvent(new Event(OPEN_INTERNAL_NOTE))}>
+                  <StickyNote />{review?.internal_note ? "Edit internal note" : "Add internal note"}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {review?.status && !fixing && <DropdownMenuItem disabled={busy} onSelect={() => submit("clear")}><Undo2 />Clear review</DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => { setSourcing(false); setHiding(!hiding); }} variant={hidden ? "default" : "destructive"}>
+                  {hidden ? <Eye /> : <EyeOff />}{hidden ? "Show hidden page" : "Hide this page"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+        <Tip label={fixedRun ? "Next fixed page" : "Next page"}>
+          <button type="button" disabled={savingHere && !fixing}
+            onClick={() => navigate(`/admin/reviews/next?${fixedRun ? "status=fixed&" : ""}from=${encodeURIComponent(pathname)}`)}
+            aria-label="Next page"
+            className="group grid size-11 shrink-0 place-items-center rounded-full text-white">
+            <span className="grid size-9 place-items-center rounded-full bg-brand-700 transition-colors group-hover:bg-brand-800 group-active:bg-brand-900">
+              <ArrowRight aria-hidden="true" className="size-[18px]" />
+            </span>
+          </button>
+        </Tip>
+      </div>
+      </div>
+      {failedCheck && !checking && <p role="status" className="order-first rounded-xl bg-surface px-3 py-2 text-xs shadow">
+        Check failed.{review?.ai_checked_at ? " Previous review kept." : ""}
+      </p>}
+      {save.data?.error && savedHere && <p className="order-first rounded-xl bg-surface px-3 py-2 text-xs text-red-700 shadow">{save.data.error}</p>}
     </div>
   );
 }

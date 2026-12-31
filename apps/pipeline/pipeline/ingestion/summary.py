@@ -88,7 +88,7 @@ class _Check(BaseModel):
     dissents: list[_Dissent]
 
 
-def check_summary(summary: str, agenda_text: str, minutes_text: str, transcript_text: str) -> list[str]:
+def check_summary(summary: str, agenda_text: str, minutes_text: str, transcript_text: str, *, stage: str = "review") -> list[str]:
     """Problems of fact in a meeting summary, judged by the reviewer model against the meeting's own records."""
     prompt = f"""You check a short public summary of a Langford council or committee meeting against the meeting's records:
 its minutes, agenda and video transcript (whose speaker names are a machine's guess). List every statement the records
@@ -114,7 +114,7 @@ TRANSCRIPT:
 {transcript_text}"""
     if ai.budget.size(prompt) > ai.INPUT_BUDGET_CHARS:
         raise ai.TooLarge(f"{ai.budget.size(prompt):,} characters to check")
-    checked = ai.json(prompt, stage="review", schema=_Check)
+    checked = ai.json(prompt, stage=stage, schema=_Check)
     return [f"{p.statement}: {p.problem}" for p in checked.problems] + [
         f"{d.name} is named as opposed, but no record names them voting against (say \"one member opposed\" or leave it out)"
         for d in checked.dissents if d.named_in == "nowhere" or not d.quote.strip()]

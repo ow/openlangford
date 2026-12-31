@@ -24,13 +24,13 @@ export const headers = privateAdminHeaders;
 
 const FILTERS = [["attention", "Needs you"], ["fixed", "Fixed, to confirm"], ["needs_work", "Needs work"], ["flagged", "Open flags"], ["reviewed", "Reviewed"]] as const;
 
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request, context }: Route.LoaderArgs) {
   return adminRead(request, async () => {
     const show = new URL(request.url).searchParams.get("show");
     const filter: ReviewFilter = show === "needs_work" || show === "reviewed" || show === "flagged" || show === "fixed" ? show : "attention";
     const supabase = getSupabaseAdminClient();
     const { rows, ...list } = await listPageReviews(supabase, filter);
-    const [coverage, learning, precheck] = await Promise.all([reviewCoverage(supabase, rows), learningOverview(supabase), precheckState(supabase)]);
+    const [coverage, learning, precheck] = await Promise.all([reviewCoverage(supabase, rows), learningOverview(supabase), precheckState(supabase, !!context?.cloudflare?.env?.STAFF_GLIMMER_MODEL)]);
     return { show: filter, ...list, coverage, learning, precheck };
   });
 }
@@ -115,7 +115,7 @@ export default function AdminReviews({ loaderData }: Route.ComponentProps) {
               </button>
             </Form>
             {answer && "queued" in answer && (
-              <p className="mt-2 text-xs text-zinc-600">{answer.queued ? `Queued ${answer.queued}. The first ones are checked within five minutes.` : "No unchecked pages of that kind left."}</p>
+              <p className="mt-2 text-xs text-zinc-600">{answer.queued ? `Queued ${answer.queued}. Checks run in the background.` : "No unchecked pages of that kind left."}</p>
             )}
             {(precheck.queued > 0 || precheck.ready > 0) && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 text-sm">

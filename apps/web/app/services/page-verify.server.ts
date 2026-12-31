@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { getAiRequestContext } from "./ai/usage-sink.server";
 import { getAiClient } from "./ai/index.server";
 import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
@@ -219,6 +220,11 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   if (!input || !input.claims.length || !input.records) return [];
   const prompt = verifyPrompt(input.claims, input.records);
   const result = await getAiClient().json({ stage: "verify", prompt, schema: VerifySchema, schemaName: "page_verify" });
+  if (getAiRequestContext()?.staffStudio) {
+    const checked = new Set(result.data.verdicts.map(v => v.id));
+    if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
+        input.claims.some(c => !checked.has(c.id))) throw new Error("Studio did not verify every statement");
+  }
   const byId = new Map(input.claims.map((c) => [c.id, c]));
   const doubted = result.data.verdicts.filter((v) => (v.verdict === "not_in_record" || v.verdict === "contradicted") && byId.has(v.id));
   // Before anything is flagged, the reviewer researches it in all of the City's records: a figure missing from the

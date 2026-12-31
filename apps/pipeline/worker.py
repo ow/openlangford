@@ -702,6 +702,10 @@ def run_job(supabase, job: dict):
             "diarized_folders": sorted(diarized),
         }
 
+    if job_type == "check_page":
+        from pipeline.ai.page_check import run
+        return run(job)
+
     if job_type == "fix_page":
         # The site's fix agent: moves items filed under the wrong topic and rewrites the summaries that changed.
         from pipeline.ingestion.staff_fixes import run_fix_page
@@ -826,6 +830,10 @@ def main():
     )
 
     from pipeline.ai.usage_sink import install_usage_logging
+
+    if job_types and "fix_page" in job_types and not args.once:
+        from pipeline.ai import staff_worker
+        staff_worker.start()
 
     usage_sink = install_usage_logging()
     scope = ",".join(job_types) if job_types else "all"

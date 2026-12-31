@@ -154,6 +154,8 @@ class MeetingRefinement(BaseModel):
 REPORT_TAKEAWAY_RULE = """For a substantive report, lead with its main verified finding or contrast, not that Council
 received it. Preserve the numbers, units, comparison and time periods when they are the finding. Attribute findings
 to the report; distinguish them from any proposal, decision or next step. Do not turn a guideline into a requirement.
+Keep any per-period quantity and its exact period together, even in short bullets. Never infer a total.
+Do not apply a duration, frequency or amount to any other item. Budget consideration is not hiring approval.
 Apply this in any output language; localize wording and number formatting, not the underlying facts."""
 
 # --- Prompts ---
@@ -406,6 +408,31 @@ def build_agenda_only_prompt(
     {agenda_text}
     """
 
+def _check_local_draft(result, agenda, minutes, transcript, agenda_only):
+    """Do not persist an unchecked summary or let a rewrite touch the vote record."""
+    from pipeline.ingestion.summary import check_summary
+
+    if not result.items:
+        raise ai.AIResponseError("Empty local meeting extraction")
+    if agenda_only and (result.status != "Planned" or result.attendees or result.chair_person_name
+                        or any(item.motions for item in result.items)):
+        raise ai.AIResponseError("Local agenda preview asserted an outcome or attendance")
+    for attempt in range(2):
+        if not result.summary.strip():
+            raise ai.AIResponseError("Empty local meeting summary")
+        # Use the selected LOCAL stage for both calls even if writing/review are paid.
+        problems = check_summary(result.summary, agenda, minutes, transcript, stage="extraction")
+        if not problems:
+            return result
+        if attempt:
+            raise ai.AIResponseError("Local meeting summary still conflicts with the record")
+        prompt = ("Correct only the unsupported statements in these bullets using the check below. "
+                  "Drop claims that cannot be fixed. Return only the corrected Markdown bullet list. "
+                  "Do not invent facts. " + ("Use prospective language; no decisions have been made. " if agenda_only else "")
+                  + "\nDraft:\n" + result.summary + "\nCheck:\n" + "\n".join(problems))
+        result.summary = normalize_meeting_summary(ai.text(prompt, stage="extraction"))
+
+
 def refine_meeting_data(
     agenda_text,
     minutes_text,
@@ -450,7 +477,7 @@ def refine_meeting_data(
         )
 
     try:
-        return ai.json(
+        result = ai.json(
             prompt,
             stage="extraction",
             schema=MeetingRefinement,
@@ -458,6 +485,9 @@ def refine_meeting_data(
             if agenda_only
             else SYSTEM_INSTRUCTION,
         )
+        if ai.resolve("extraction").provider == "ollama":
+            return _check_local_draft(result, agenda_text or "", minutes_text or "", transcript_text or "", agenda_only)
+        return result
     except ai.AIError as exc:
         print(f"  [!] AI refinement failed: {exc}")
         return None

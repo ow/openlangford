@@ -144,3 +144,13 @@ describe("agreedStillOpen", () => {
     expect(agreedStillOpen([agreed], [flag({ excerpt: "new text" })], () => "new text")[0].fixed).toBe(true);
   });
 });
+
+it("disambiguates collapsed vote counts without changing the published entry", () => {
+  const text = "Carried 4–3. Passed Moved by M. Morley 7 Votes THAT staff consider a target.";
+  const page = { title: "Budget", heading: "Committee", description: "", body: "",
+    entries: [{ key: "item-1", text }] };
+  const prompt = checkPrompt(page, [], [], "meetings");
+  expect(prompt).toContain("7 ballots cast in total (for and against combined)");
+  expect(prompt).toContain("Carried 4–3");
+  expect(page.entries[0].text).toBe(text);
+});

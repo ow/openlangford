@@ -110,7 +110,7 @@ export default {
         if (s.assessed || s.waiting) console.log("[Reports]", JSON.stringify(s));
       }).catch((error) => { console.error("[Reports]", error instanceof Error ? error.message : "failed"); }));
       // Pages staff queued for a check ahead of review ("Pre-check" on the reviews page), a few at a time.
-      ctx.waitUntil(runPrecheckQueue(getSupabaseAdminClient(), "https://openlangford.ca").then((s) => {
+      ctx.waitUntil(runPrecheckQueue(getSupabaseAdminClient(), "https://openlangford.ca", !!env.STAFF_GLIMMER_MODEL).then((s) => {
         if (s.checked || s.failed) console.log("[Pre-check]", JSON.stringify(s));
       }).catch((error) => { console.error("[Pre-check]", error instanceof Error ? error.message : "failed"); }));
       // Enqueue recently held meetings, then upcoming agendas (no-op unless all gates are set), then dispatch.

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { getAiRequestContext } from "./ai/usage-sink.server";
 import { getAiClient } from "./ai/index.server";
 import { renderPage } from "../lib/page-render.server";
 import { reviewKind } from "./page-reviews.server";
@@ -221,6 +222,11 @@ export function checkPrompt(page: ReadPage, examples: Example[], rules: Rule[] =
   const content = page.entries.length
     ? `${page.body ? `Before the entries:\n${page.body}\n\n` : ""}${page.entries.map(e => `[${e.key}] ${e.text}`).join("\n\n")}`
     : page.body;
+  // The collapsed vote button lists participation, not support. Disambiguate
+  // this UI label next to the motion, not just at the start of a long page.
+  const readable = kind === "meetings"
+    ? content.replace(/\b(\d+) Votes\b/g, "$1 ballots cast in total (for and against combined)")
+    : content;
   const calibration = examples.length
     ? `\n\nAn editor rated flags on pages like this one. Flag what they agreed with; don't flag the kind of thing they rejected.\n` +
       examples.map(e => `- ${e.verdict === "agree" ? "AGREED" : "REJECTED"} ${e.problem}: ${e.reason} (entry: "${e.entry_text}")${e.note ? ` Editor: ${e.note}` : ""}`).join("\n")
@@ -234,6 +240,9 @@ The same land had other applications, shown on the page under "Also at": ${sameS
 Entries marked "Part of" one of them are there on purpose, as this land's history: don't flag them as different_story or
 duplicate for being a different application, only when the entry itself is about other land.` : ""}
 
+A label like "7 Votes" is the total number cast, not seven in favour. A 4–3 split is consistent with
+that label. Only flag a vote contradiction if the totals do not add up or the stated result or names differ.
+
 Problems:
 ${problems}${KIND_GUIDANCE[kind] ? `\n\n${KIND_GUIDANCE[kind]}` : ""}${calibration}
 
@@ -242,7 +251,7 @@ Heading: ${page.heading}
 Description: ${page.description}
 
 ${page.entries.length ? (kind === "meetings" ? "The page, then its agenda items, each with its key:" : "Timeline entries (newest first), each with its key:") : "Page text:"}
-${content}${suggestions.length ? `
+${readable}${suggestions.length ? `
 
 A search of the council's records found these entries, NOT yet on the page (an editor decides whether to add them):
 ${suggestions.map((x) => `[${suggestionKey(x)}] ${x.date ? `${String(x.date).slice(0, 10)} ` : ""}${x.title}${x.quote ? `: "${x.quote}"` : ""}${x.reason ? ` (found because: ${x.reason})` : ""}`).join("\n")}
@@ -271,12 +280,14 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   const sameSite = matterId ? await sameSiteTopics(supabase, matterId).catch(() => []) : [];
   const relatedMatterId = page.entries.some((e) => e.key.startsWith("related-")) ? matterId : null;
   const relating = relatedMatterId ? checkRelatedTopics(supabase, relatedMatterId, page.entries, new Set(sameSite.map((m) => m.id))).catch((error) => {
+    if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] checking related topics failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
   const verifying = verifyAgainstRecords(supabase, path).catch((error) => {
+    if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
   });
@@ -295,7 +306,9 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
     schemaName: "page_check",
   });
   const [readings, unsupported, relatedFlags] = await Promise.all([
-    Promise.allSettled([read(), read()]),
+    // Glimmer decodes deterministically. Repeating an identical local read
+    // doubles the work without adding a second opinion.
+    Promise.allSettled(getAiRequestContext()?.staffStudio ? [read()] : [read(), read()]),
     verifying,
     relating,
   ]);

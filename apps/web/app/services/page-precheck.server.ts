@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { PRECHECK_MAX, UNREVIEWED_SECTIONS, isReviewable } from "../lib/page-review-types";
 import { SITEMAP_SECTIONS, sitemapEntries, type SitemapSection } from "./sitemap.server";
 import { reviewKind, reviewPath, sectionOf } from "./page-reviews.server";
+import { enqueueStudioCheck } from "./studio-check.server";
 import { checkPage } from "./page-check.server";
 
 /**
@@ -63,13 +64,15 @@ async function readyCheckedPaths(supabase: SupabaseClient): Promise<string[]> {
 }
 
 /** How the queue stands: pages waiting for their check, and current checked pages nobody has reviewed yet. */
-export async function precheckState(supabase: SupabaseClient) {
-  const [queued, ready] = await Promise.all([
+export async function precheckState(supabase: SupabaseClient, studio = false) {
+  const [queued, ready, jobs] = await Promise.all([
     supabase.from("page_reviews").select("path", { count: "exact", head: true }).not("check_requested_at", "is", null),
     readyCheckedPaths(supabase),
+    studio ? supabase.from("pipeline_jobs").select("id", { count: "exact", head: true })
+      .eq("job_type", "check_page").in("status", ["queued", "running"]) : null,
   ]);
-  if (queued.error) throw new Error("Could not load queued pages.");
-  return { queued: queued.count ?? 0, ready: ready.length };
+  if (queued.error || jobs?.error) throw new Error("Could not load queued pages.");
+  return { queued: (queued.count ?? 0) + (jobs?.count ?? 0), ready: ready.length };
 }
 
 /** The next current checked page nobody has reviewed, excluding the page just finished or skipped. */
@@ -78,7 +81,7 @@ export async function nextCheckedPath(supabase: SupabaseClient, from: string | n
 }
 
 /** The cron's share of the queue: checks the oldest queued pages, a few at once, and clears each one's mark. */
-export async function runPrecheckQueue(supabase: SupabaseClient, origin: string) {
+export async function runPrecheckQueue(supabase: SupabaseClient, origin: string, studio = false) {
   const { data } = await supabase.from("page_reviews").select("path").not("check_requested_at", "is", null)
     .order("check_requested_at", { ascending: true }).limit(PER_RUN);
   const paths = (data || []).map((r: { path: string }) => r.path);
@@ -86,6 +89,12 @@ export async function runPrecheckQueue(supabase: SupabaseClient, origin: string)
   const work = async () => {
     for (let path = paths.shift(); path; path = paths.shift()) {
       try {
+        if (studio) {
+          // The persistent job owns retries after successful dispatch.
+          await enqueueStudioCheck(supabase, path, null, 0);
+          await supabase.from("page_reviews").update({ check_requested_at: null }).eq("path", path);
+          continue;
+        }
         await checkPage(supabase, origin, path);
         checked++;
       } catch (error) {
@@ -93,6 +102,7 @@ export async function runPrecheckQueue(supabase: SupabaseClient, origin: string)
         failed++;
         console.error("[Pre-check]", path, error instanceof Error ? error.message : error);
       }
+      if (studio) continue;
       await supabase.from("page_reviews").update({ check_requested_at: null }).eq("path", path);
     }
   };

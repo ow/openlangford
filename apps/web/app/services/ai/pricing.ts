@@ -13,6 +13,7 @@ export interface ModelPrice {
 }
 
 export const MODEL_PRICES: Record<string, ModelPrice> = {
+  "muse-glimmer-1.5:latest": { inputPerM: 0, outputPerM: 0 },
   // Default text model for both the pipeline and the web app.
   // TODO(owner): confirm against the current OpenAI price sheet.
   // Third-party-reported list price (Oct 2026); confirm against OpenAI pricing.

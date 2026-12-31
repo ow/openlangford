@@ -76,3 +76,30 @@ it("shows a failed save in the bar instead of throwing to the page's error bound
   expect(host.textContent).toContain("First old flag");  // the bar is still there
   expect(host.textContent).not.toContain("This page didn't load");
 });
+
+it.each([null, "queued", "running", "succeeded", "failed"])("keeps an icon-only Next button usable with status %s", async (checkStatus) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    path: PATH, links: null, checkStatus, review: checkStatus === "succeeded" ? review([], "2026-11-03T21:00:00Z") : null,
+  })));
+  const router = createMemoryRouter([
+    { path: "/matters/:slug", element: h(PageReviewBar) },
+    { path: "/admin/reviews/next", element: h("div", null, "Next") },
+  ], { initialEntries: [PATH] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  const next = buttons("Next page");
+  expect(next).toHaveLength(1);
+  expect(next[0].textContent).toBe("");
+  expect(next[0].querySelector("svg")).not.toBeNull();
+  expect(next[0].disabled).toBe(false);
+  if (checkStatus === "queued" || checkStatus === "running") {
+    expect(host.querySelector('a[href="/admin/reviews"]')).toBeNull();
+    expect(host.querySelector('[role="group"]')?.querySelectorAll("button")).toHaveLength(1);
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+  } else {
+    expect(buttons("More actions")).toHaveLength(1);
+  }
+  await act(async () => next[0].click());
+  expect(router.state.location.pathname).toBe("/admin/reviews/next");
+  expect(new URLSearchParams(router.state.location.search).get("from")).toBe(PATH);
+});

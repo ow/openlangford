@@ -12,6 +12,9 @@ import { getSupabaseAdminClient } from "../../lib/supabase.server";
 import type { AiUsageEvent, AiUsageHook } from "./usage";
 
 export interface AiRequestContext {
+  staffStudio?: import("../../db/index.server").SqlEnv & {
+    local?: import("./providers/types").Provider["generate"];
+  };
   gateway?: Pick<AiGateway, "run">;
   waitUntil?: (promise: Promise<unknown>) => void;
   requestId?: string;
