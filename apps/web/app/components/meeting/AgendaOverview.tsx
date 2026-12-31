@@ -368,18 +368,21 @@ function AgendaItemRow({
   const topicHref = matter ? matterPath(matter) : null;
   const mentions = paragraphs.map((paragraph) => findAgendaTopicMention(paragraph, topicTitle));
   const inlineAt = mentions.findIndex(Boolean);
-  const topicLinkClass = "font-medium text-brand-700 underline decoration-zinc-300 underline-offset-2 hover:decoration-current";
+  const topicLinkClass = "font-medium text-brand-700 underline decoration-brand-400 underline-offset-2 hover:decoration-current";
   const renderTopicLink = (label: string, fallback = false) => {
     // Only group the word next to the icon, so long topic names can still wrap naturally.
     const wordEdge = fallback
       ? label.search(/\s/u)
       : label.match(/\S+$/u)?.index ?? 0;
     const icon = <History aria-hidden="true" className="size-3.5 shrink-0" />;
+    // The link's underline does not reach into this box, so the word draws its own; the box passes the
+    // link's underline colour down (decoration-inherit on both), or the word would use the text colour.
+    const beside = "inline-flex items-center gap-1 align-baseline whitespace-nowrap decoration-inherit";
     return topicHref && (
       <Link to={topicHref} aria-label={fallback ? `${topicTitle} timeline` : undefined} className={topicLinkClass}>
         {fallback ? (
           <>
-            <span className="inline-flex items-center gap-1 align-baseline whitespace-nowrap">
+            <span className={beside}>
               {icon}<span className="underline decoration-inherit">{wordEdge < 0 ? label : label.slice(0, wordEdge)}</span>
             </span>
             {wordEdge < 0 ? null : label.slice(wordEdge)}
@@ -387,7 +390,7 @@ function AgendaItemRow({
         ) : (
           <>
             {label.slice(0, wordEdge)}
-            <span className="inline-flex items-center gap-1 align-baseline whitespace-nowrap">
+            <span className={beside}>
               <span className="underline decoration-inherit">{label.slice(wordEdge)}</span>{icon}
             </span>
           </>
@@ -779,8 +782,8 @@ function MotionCardInline({
         <div className="space-y-2 flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <MotionOutcomeBadge result={motion.result} className="h-5 text-[10px] px-1.5" />
-            <span className="text-[10px] font-mono text-zinc-400 truncate">
-              {motion.mover ? `Moved by ${motion.mover}` : "Mover not recorded"}
+            <span className="truncate text-xs text-zinc-500">
+              {motion.mover ? <>Moved by <span className="font-medium text-zinc-700">{motion.mover}</span></> : "Mover not recorded"}
             </span>
             {votes.length > 0 && (
               <button
