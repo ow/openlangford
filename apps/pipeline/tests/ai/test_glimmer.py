@@ -122,3 +122,17 @@ def test_bad_rewrite_or_invented_agenda_vote_is_held(monkeypatch):
     with pytest.raises(ai.AIResponseError):
         _check_local_draft(draft, "", "minutes", "", False)
     rewrite.assert_called_once()
+
+
+def test_large_meeting_supplies_the_wire_shape_and_keeps_the_end(local):
+    from pipeline.ingestion.ai_refiner import MeetingRefinement
+    from pipeline.ai.providers.base import TextPart
+    adapter = GlimmerProvider()
+    schema = adapter.schema_for(MeetingRefinement, "MeetingRefinement")
+    text = "minutes " * 40000 + "last motion"
+    adapter.generate(model=MODEL, system="records", content=[TextPart(text)], schema=schema, timeout=600)
+    data = local.post.call_args.kwargs["json"]
+    assert data["think"] is False and data["options"]["num_ctx"] >= len(text)
+    assert data["messages"][1]["content"] == text
+    assert '"motion_source_quote"' in data["messages"][0]["content"]
+    assert data["format"] == schema.schema

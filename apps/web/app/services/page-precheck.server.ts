@@ -64,13 +64,15 @@ async function readyCheckedPaths(supabase: SupabaseClient): Promise<string[]> {
 }
 
 /** How the queue stands: pages waiting for their check, and current checked pages nobody has reviewed yet. */
-export async function precheckState(supabase: SupabaseClient) {
-  const [queued, ready] = await Promise.all([
+export async function precheckState(supabase: SupabaseClient, studio = false) {
+  const [queued, ready, jobs] = await Promise.all([
     supabase.from("page_reviews").select("path", { count: "exact", head: true }).not("check_requested_at", "is", null),
     readyCheckedPaths(supabase),
+    studio ? supabase.from("pipeline_jobs").select("id", { count: "exact", head: true })
+      .eq("job_type", "check_page").in("status", ["queued", "running"]) : null,
   ]);
-  if (queued.error) throw new Error("Could not load queued pages.");
-  return { queued: queued.count ?? 0, ready: ready.length };
+  if (queued.error || jobs?.error) throw new Error("Could not load queued pages.");
+  return { queued: (queued.count ?? 0) + (jobs?.count ?? 0), ready: ready.length };
 }
 
 /** The next current checked page nobody has reviewed, excluding the page just finished or skipped. */

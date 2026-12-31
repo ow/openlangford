@@ -28,14 +28,23 @@ class GlimmerProvider:
         if model != MODEL or len(content) != 1 or not isinstance(content[0], TextPart):
             raise AIConfigError("Glimmer requires the local text model and one text input")
         prompt = content[0].text
+        # Grammar alone leaves the model guessing field order and padding
+        # whitespace on long transcripts. Show it the exact wire schema.
+        meeting = schema is not None and schema.name == "MeetingRefinement"
+        if meeting:
+            system += (
+                "\nReturn one compact JSON object. No indentation or padding. Follow this schema and field order; "
+                "use concise evidence, exact item numbers with no spaces, null and [] for unavailable data. "
+                "Do not repeat the schema.\n" + json.dumps(schema.schema, ensure_ascii=False, separators=(",", ":"))
+            )
         # A byte per token upper bound plus template overhead; never truncate evidence.
         required = len(system.encode()) + len(prompt.encode()) + OUTPUT + 2048
-        if schema:
+        if schema and not meeting:
             required += len(json.dumps(schema.schema).encode())
         if required > CONTEXT:
             raise AIResponseError("Input too large to guarantee complete Glimmer context")
         payload = {
-            "model": MODEL, "stream": False, "think": "low", "truncate": False,
+            "model": MODEL, "stream": False, "think": False if meeting else "low", "truncate": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "options": {"temperature": 0, "num_ctx": 1 << (required - 1).bit_length(), "num_predict": OUTPUT},
         }
