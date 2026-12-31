@@ -8,17 +8,19 @@
  *   - agreement:   with --runs 2+, how often two runs raise the same flags (run-to-run consistency).
  * Hand-kept cases in tests/gold/page-checks.json add `expect` (must raise) and `reject` (must not raise) flags.
  *
- *   npx tsx scripts/gold-checks.ts [--days 14] [--limit 20] [--runs 1] [--paths /matters/a,/matters/b] [--origin https://openlangford.ca]
+ *   node node_modules/.gold-checks.mjs [--days 14] [--limit 20] [--runs 1] [--paths /matters/a,/matters/b] [--origin https://openlangford.ca]
  *
- * The admin keys come from .env (repo root and apps/web); nothing secret is printed. Each page costs the check's
- * usual AI calls (two readings, the records check, related topics) per run.
+ * The admin keys come from .env (repo root and apps/web); nothing secret is printed. Only the local Studio model runs; no paid fallback. Run from apps/web.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { readOnlyFetch } from "./gold-readonly";
+import { writeFileSync } from "node:fs";
+import { local } from "./studio-local.ts";
+import { GoldCassette } from "./gold-cassette";
 import { createClient } from "@supabase/supabase-js";
 
-const here = dirname(fileURLToPath(import.meta.url));
+const here = resolve(process.cwd(), "scripts");
 for (const file of [resolve(here, "../../../.env"), resolve(here, "../.env")]) {
   if (!existsSync(file)) continue;
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -27,6 +29,8 @@ for (const file of [resolve(here, "../../../.env"), resolve(here, "../.env")]) {
   }
 }
 process.env.AI_USAGE_LOGGING = "false";
+process.env.OPENAI_API_KEY = "";
+process.env.STAFF_GLIMMER_MODEL = "muse-glimmer-1.5:latest";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -47,22 +51,49 @@ const same = (a: Flag, b: Flag) => a.key === b.key && a.problem === b.problem;
 const label = (f: Flag) => `${f.key ?? "page"} ${f.problem}: ${f.reason.slice(0, 90)}`;
 
 async function main() {
-  const { setPageRenderer } = await import("../app/lib/page-render.server");
-  const { runCheck } = await import("../app/services/page-check.server");
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY;
-  if (!url || !key || !process.env.OPENAI_API_KEY) throw new Error("SUPABASE_URL, SUPABASE_SECRET_KEY and OPENAI_API_KEY are needed (.env).");
-  const supabase = createClient(url, key, { auth: { persistSession: false } });
-  setPageRenderer((request) => fetch(request));
+  const { setPageRenderer, renderPage } = await import("../app/lib/page-render.server");
+  const { runCheck, readPage } = await import("../app/services/page-check.server");
+  const recording = opt("--capture-evidence");
+  const replaying = opt("--replay-evidence");
+  if (recording && replaying) throw Error("Choose capture or replay");
+  if ((recording || replaying) && !only?.length) throw Error("Use explicit paths for frozen runs");
+  if (recording && existsSync(recording)) throw Error("Output cassette already exists; use --extend-evidence with a new output path");
+  if (opt("--extend-evidence") && !recording) throw Error("Extension requires a new capture output file");
+  const cassette = recording
+    ? GoldCassette.load(opt("--extend-evidence") ?? recording, "capture")
+    : replaying ? GoldCassette.load(replaying, "replay") : null;
+  // Replay substitutes an inert URL and key. The cassette is the only transport.
+  const url = replaying ? "http://127.0.0.1:1" : process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const key = replaying ? "offline-placeholder" : process.env.SUPABASE_SECRET_KEY;
+  if (!url || !key || !process.env.PIPELINE_PYTHON) throw new Error("SUPABASE_URL, SUPABASE_SECRET_KEY and PIPELINE_PYTHON are needed.");
+  const { runWithAiRequestContext } = await import("../app/services/ai/usage-sink.server");
+  const supabase = createClient(url, key, { auth: { persistSession: false }, global: { fetch: readOnlyFetch(url, cassette ? cassette.wrap("database",fetch) : fetch, reason => cassette?.gaps.push(reason)) } });
+  if (origin !== "https://openlangford.ca") throw new Error("Use the public origin and --fixtures for offline HTML");
+  const fixtures = opt("--fixtures");
+  const pageTransport = cassette?.wrap("page",fetch) ?? fetch;
+  setPageRenderer((request) => {
+    const url = new URL(request.url);
+    if (url.origin !== origin || !/^\/matters\/[a-z0-9-]+$/.test(url.pathname)) throw new Error("Invalid gold path");
+    return fixtures
+      ? Promise.resolve(new Response(readFileSync(resolve(fixtures, url.pathname.split("/").pop()! + ".html"), "utf8")))
+      : pageTransport(request, { redirect: "error" });
+  });
 
   const hand = JSON.parse(readFileSync(resolve(here, "../tests/gold/page-checks.json"), "utf8")).cases as HandCase[];
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
-  const { data: rows } = await supabase.from("page_reviews").select("path, status, ai_flags, ai_checked_at").like("path", "/matters/%")
+  // Avoid a wall-clock-dependent request in frozen evaluation, and don't include historical ratings in gold.
+  const { data: rows } = cassette ? {data: [] as any[]} : await supabase.from("page_reviews").select("path, status, ai_flags, ai_checked_at").like("path", "/matters/%")
     .gte("ai_checked_at", since).order("ai_checked_at", { ascending: false }).limit(400);
   const rated = (rows || []).filter((r: any) => (r.ai_flags as Flag[]).some((f) => f.verdict !== null)).map((r: any) => r.path as string);
   const paths = [...new Set([...(only ?? [...rated, ...hand.map((c) => c.path)])])].filter((p) => !only || only.includes(p)).slice(0, only ? undefined : limit);
   console.log(`${paths.length} pages (${rated.length} with staff ratings in the last ${days} days, ${hand.length} hand cases); ${runs} run(s) each; origin ${origin}`);
 
+  const arm = opt("--arm") ?? "quick";
+  if (!["quick", "investigator"].includes(arm)) throw Error("Unknown arm");
+  const { withReviewTrace } = await import("../app/services/review-trace.server");
+  const { investigateMatter } = await import("../app/services/matter-investigator.server");
+  const { matterForPath } = await import("../app/services/page-links.server");
+  const artifacts: unknown[] = [];
   const totals = { open: 0, openHit: 0, fixed: 0, fixedBack: 0, rejected: 0, rejectedBack: 0, expect: 0, expectHit: 0, reject: 0, rejectBack: 0, newFlags: 0, pairs: 0, agree: 0 };
   for (const path of paths) {
     const prior = ((rows || []).find((r: any) => r.path === path)?.ai_flags || []) as Flag[];
@@ -72,9 +103,30 @@ async function main() {
     const c = hand.find((h) => h.path === path);
     const results: Flag[][] = [];
     for (let i = 0; i < runs; i++) {
+      const gapStart = cassette?.gaps.length ?? 0;
       try {
-        results.push((await runCheck(supabase, origin, path)).flags.filter((f) => f.problem !== "editor_issue") as Flag[]);
+        const began = Date.now();
+        const calls: { model: string; ms: number; inputTokens: number; outputTokens: number }[] = [];
+        const result = await withReviewTrace(() => runWithAiRequestContext({ job: "gold:check_page", staffStudio: { local: async (request) => {
+          const started = Date.now();
+          const response = await local(request);
+          calls.push({ model: request.model, ms: Date.now() - started, inputTokens: response.inputTokens, outputTokens: response.outputTokens });
+          return response;
+        } } }, async () => {
+          if (arm === "quick") return { quick: await runCheck(supabase, origin, path) };
+          const matterId = await matterForPath(supabase, path);
+          if (!matterId) throw Error("No matter");
+          const page = readPage(await renderPage(origin, path));
+          return { investigation: await investigateMatter(supabase, matterId, page) };
+        }));
+        if ((cassette?.gaps.length ?? 0) > gapStart) throw Error("Frozen evidence incomplete: "+cassette!.gaps.slice(gapStart).join("; "));
+        artifacts.push({ path, run: i, arm, elapsedMs: Date.now() - began, calls, trace: result.trace, result: result.value });
+        if (!result.value.quick) continue;
+        const quick = result.value.quick;
+        if (quick.model !== process.env.STAFF_GLIMMER_MODEL) throw new Error("Unexpected model");
+        results.push(quick.flags.filter((f) => f.problem !== "editor_issue") as Flag[]);
       } catch (error) {
+        artifacts.push({ path, run: i, arm, error: String(error) });
         console.log(`\n${path}\n  check failed: ${error instanceof Error ? error.message : error}`);
       }
     }
@@ -98,6 +150,10 @@ async function main() {
     console.log(`\n${path}\n  open ${open.filter(hit).length}/${open.length} re-raised, fixed ${fixed.filter(hit).length}/${fixed.length} back, rejected ${rejected.filter(hit).length}/${rejected.length} back, ${fresh.length} new${c?.lesson ? `\n  hand case: ${c.lesson}` : ""}`);
     for (const l of lines) console.log(l);
   }
+  if (recording) cassette!.save(recording);
+  if (cassette?.gaps.length) { console.error("Evidence gaps: "+cassette.gaps.length+"; do not score incomplete runs."); process.exitCode=1; }
+  if (opt("--output")) writeFileSync(opt("--output")!, JSON.stringify(artifacts, null, 2), { mode: 0o600, flag: "wx" });
+  if (arm === "investigator") { console.log("Investigator outputs captured; label each finding independently before scoring."); return; }
   const pct = (a: number, b: number) => (b ? `${a}/${b} = ${Math.round((100 * a) / b)}%` : "n/a");
   console.log(`\nSCORECARD`);
   console.log(`  recall on open agreed flags:        ${pct(totals.openHit, totals.open)}   (higher is better)`);

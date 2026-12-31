@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bylawDatesLine, bylawNumbersIn, parseBylawDates } from "../../app/services/bylaw-records.server";
+import { bylawDatesLine, bylawNumbersIn, bylawRecordLine, parseBylawDates } from "../../app/services/bylaw-records.server";
 
 describe("parseBylawDates", () => {
   it("reads the dates printed on a signed bylaw", () => {
@@ -32,5 +32,16 @@ describe("bylawNumbersIn", () => {
   it("finds every bylaw number a title or identifier names", () => {
     expect(bylawNumbersIn("2016-2020 Financial Plan Bylaw and Tax Rates Bylaw", "Bylaw No. 1628; Bylaw No. 1629")).toEqual(["1628", "1629"]);
     expect(bylawNumbersIn("Bylaw No 1630", null)).toEqual(["1630"]);
+  });
+});
+
+describe("bylawRecordLine", () => {
+  it("never labels a draft as signed or adopted", () => {
+    const base = { id: 1, bylaw_number: "2074", title: "Road closure" };
+    const draft = bylawRecordLine({ ...base, full_text: "ADOPTED this ____ day of ______, 2022. READ A FIRST TIME this 6th day of June, 2022." });
+    expect(draft).toContain("BYLAW COPY (adoption not established)");
+    expect(draft).not.toContain("SIGNED BYLAW");
+    expect(draft).not.toContain("adopted June");
+    expect(bylawRecordLine({ ...base, full_text: "ADOPTED this 6th day of June, 2022." })).toContain("DATED BYLAW");
   });
 });

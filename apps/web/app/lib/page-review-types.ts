@@ -3,11 +3,13 @@ export type PageReviewStatus = "reviewed" | "needs_work" | "fixing" | "fixed";
 export type FlagProblem = "unclear_why" | "generic_text" | "different_story" | "duplicate" | "wrong_detail" | "unsupported" | "editor_issue" | "page_issue";
 export type FlagVerdict = "agree" | "disagree";
 /** What researching a flagged statement in all of the City's records found (services/record-research.server.ts). */
-export type FlagResearch = { verdict: "supported" | "contradicted" | "not_found"; explanation: string; quote: string | null; ref: string | null };
+export type FlagResearch = { verdict: "supported" | "contradicted" | "not_found"; explanation: string; quote: string | null; ref: string | null; verified?: boolean };
 export type PageFlag = {
   key: string | null; problem: FlagProblem; reason: string; excerpt: string; verdict: FlagVerdict | null;
   /** Set when the entry was removed (by staff or the fix agent): an agreed flag is then resolved. */
   fixed?: boolean;
+  /** Staff accepted the remaining work without claiming that it was fixed or teaching a verdict. */
+  setAside?: boolean;
   /** Staff's instruction to the fix agent about this entry ("move it to the 2022 budget topic"). */
   note?: string | null;
   /** The check's proposed fix, which a thumbs-up approves ("Rewrite the status to say…"). */
@@ -22,7 +24,7 @@ export type PageFlag = {
 
 /** A flag still needs attention until it's rated 👎 (fine) or rated 👍 and fixed. Reviewed waits for none. */
 export function unresolvedFlags(flags: PageFlag[] | null | undefined) {
-  return (flags || []).filter((f) => f.verdict === null || (f.verdict === "agree" && !f.fixed));
+  return (flags || []).filter((f) => !f.setAside && (f.verdict === null || (f.verdict === "agree" && !f.fixed)));
 }
 /** The fix agent's flags written back after its run, keeping what staff did to them while it ran: a rating, a note,
  * or marking one handled. (2026-11-06: "Yes to all" was still saving when Fix was pressed, and the agent's write-back
@@ -32,7 +34,7 @@ export function keepStaffRatings(current: PageFlag[] | null | undefined, mine: P
   const now = current || [];
   if (now.length !== mine.length) return now;
   return mine.map((f, i) => ({
-    ...f, verdict: now[i].verdict, fixed: !!(f.fixed || now[i].fixed), ...("note" in now[i] ? { note: now[i].note } : {}),
+    ...f, verdict: now[i].verdict, fixed: !!(f.fixed || now[i].fixed), ...(now[i].setAside ? { setAside: true } : {}), ...("note" in now[i] ? { note: now[i].note } : {}),
   }));
 }
 export type PageReview = {
@@ -54,6 +56,25 @@ export type PageReview = {
   internal_note_at?: string | null;
 };
 
+/** A successful quick check alone is not evidence of complete verification. Historical runs are unverified. */
+export type ReviewCoverageState = "verified" | "incomplete" | "unverified";
+export function coverageState(review?: Pick<PageReview, "ai_checked_at" | "ai_page_issue"> | null): ReviewCoverageState {
+  if (!review?.ai_checked_at) return "unverified";
+  if (review.ai_page_issue?.startsWith("Coverage verified:")) return "verified";
+  if (review.ai_page_issue?.startsWith("Coverage incomplete:")) return "incomplete";
+  return "unverified";
+}
+export const COVERAGE_LABELS: Record<ReviewCoverageState, string> = {
+  verified: "Verified", incomplete: "Incomplete", unverified: "Unverified",
+};
+export const coverageToken = (review?: Pick<PageReview, "ai_checked_at"> | null) => review?.ai_checked_at ?? "unchecked";
+export function coverageAcknowledged(review: PageReview | null, token?: string | null) {
+  return coverageState(review) === "verified" || token === coverageToken(review);
+}
+export function recordEvidenceHref(path: string, research: FlagResearch) {
+  return research.ref && /^(?:section|motion|item|bylaw|source):[1-9]\d*$|^report:[1-9]\d*:[0-9]+$|^transcript:[1-9]\d*:[0-9]+(?:\.[0-9]+)?$/.test(research.ref)
+    ? "/admin/reviews/evidence?" + new URLSearchParams({ path, ref: research.ref }).toString() : null;
+}
 /** What a check looks for, shown in the review bar so a clean result says what was ruled out. */
 export const FLAG_PROBLEM_LABELS: Record<FlagProblem, string> = {
   unclear_why: "Unclear why it's here",

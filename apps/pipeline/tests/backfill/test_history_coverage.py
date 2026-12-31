@@ -55,3 +55,29 @@ def test_source_date_mismatch_cannot_be_reported_complete(tmp_path,meeting_date)
 
 def test_receipt_digest_stable_across_serialized_key_order():
     assert digest({'a': 1, 'b': [2]}) == digest({'b': [2], 'a': 1})
+
+
+def test_missing_bylaw_final_reading_is_planned_under_its_own_item(tmp_path):
+    from pipeline.ingestion.vote_evidence import minutes_motion_blocks
+    from pipeline.ingestion.source_occurrences import original_formal_inventory
+    context = official_context(tmp_path)
+    text = """12. BYLAWS
+12.14 BYLAW NO. 2074
+MOVED BY: WADE
+SECONDED: SEATON
+THATCouncil adopt Bylaw No. 2074.
+Motion CARRIED.
+"""
+    context['source'].update(text=text, blocks=list(minutes_motion_blocks(text)),
+                             formal_occurrence_inventory=original_formal_inventory(text),
+                             operative_views={})
+    earlier = {'id': 99, 'item_order': '9.5', 'title': 'Road Closure Bylaw 2074 - Strandlund Avenue', 'matter_id': 5}
+    plan = plan_meeting(context['meeting'], [], [earlier], context['source'])
+    assert len(plan['new_motions']) == 1
+    claim = plan['new_motions'][0]
+    assert claim['parent_agenda_id'] is None
+    assert claim['minutes_parent']['item_order'] == '12.14'
+    assert claim['minutes_parent']['matter_candidate'] == 5
+    assert claim['disposition'] == 'Substantive'
+    assert claim['text_content'] == 'THATCouncil adopt Bylaw No. 2074.'
+    assert claim['meta']['individual_vote_coverage'] == 'not_recorded'

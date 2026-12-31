@@ -1,7 +1,7 @@
 import { FLAG_PROBLEM_LABELS, type PageFlag } from "./page-review-types";
 
 /** A verdict that means the text the fix wrote doesn't hold against the records. */
-const DOUBTED = new Set(["not_in_record", "contradicted"]);
+const DOUBTED = new Set(["not_in_record", "contradicted", "cannot_check"]);
 
 export type RecheckVerdicts = Map<string, { verdict: string; reason: string }>;
 
@@ -16,7 +16,7 @@ export function applyRecheck(flags: PageFlag[], newlyFixed: number[], scopes: Ma
   const failed: { index: number; reason: string }[] = [];
   for (const index of newlyFixed) {
     const ids = scopes.get(index) || [];
-    const bad = ids.map((id) => verdicts.get(id)).find((v) => v && DOUBTED.has(v.verdict));
+    const bad = ids.map((id) => verdicts.get(id) ?? { verdict: "cannot_check", reason: "No verified re-check verdict was returned." }).find(v => DOUBTED.has(v.verdict));
     if (bad) {
       failed.push({ index, reason: bad.reason });
       updated[index] = { ...updated[index], fixed: false, recheck: { holds: false, at, checked: true, reason: bad.reason } };

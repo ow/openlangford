@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
+import { checkCitations, type CitationQuestion } from "./citation-gate.server";
 import { PageMovedError, renderPage } from "../lib/page-render.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { judgeTopics, readPage, type TopicVerdict } from "./page-check.server";
@@ -66,7 +67,7 @@ const PlanSchema = z.object({
     document_ids: z.array(z.number().int()).nullable().describe("move_documents: the ids (doc-<id>) of the documents attached to the entry that belong to another item. Otherwise null."),
     to_item_id: z.number().int().nullable().describe("move_documents: the id of the item at the same meeting they belong to, from the list given. repoint_mention: the id of the item under the heading that this topic is about. Otherwise null."),
     new_text: z.string().nullable().describe("rewrite_entry: the entry's new one-line description for this topic. rewrite_heading: the entry's new heading. rewrite_summary: the instruction for the summary writer. rewrite_decision: the decision's new plain line. Otherwise null."),
-    source: z.string().nullable().describe("add_motion: the minutes passage word for word, from the motion through its outcome (\"That Council adopt Bylaw No. 1239. Carried.\"). set_stage, unlink_address, merge_address, fold_amended, and where the action rewrites text (rewrite_summary, rewrite_entry, rewrite_heading, rewrite_decision): the record's own words that support the new text, quoted exactly, at most 250 characters: the one sentence or clause that says it, never a whole passage. The summary writer only sees the topic's timeline, so without this quote it can't follow the instruction. Null for every other action."),
+    source: z.string().nullable().describe("add_motion: the minutes passage word for word, from the motion through its outcome (\"That Council adopt Bylaw No. 1239. Carried.\"). set_stage, unlink_address, merge_address, fold_amended, and where the action rewrites text (rewrite_summary, rewrite_entry, rewrite_heading, rewrite_decision): the record's own words that support the new text, quoted exactly, at most 250 characters: the one sentence or clause that says it, never a whole passage. The summary writer only sees the topic's timeline, so without this quote it can't follow the instruction. For removing or hiding an entry or changing its links, provide the exact positive evidence showing it belongs elsewhere, duplicates another record, or is wrong. Never use a missing source as evidence. Null only for non-factual administrative actions."),
     ...EDIT_SOURCE_FIELDS,
     ...REWRITE_DECISION_FIELDS,
     ...UNLINK_ADDRESS_FIELDS,
@@ -168,6 +169,10 @@ export function planPrompt(heading: string, entries: { key: string; text: string
 reviewed the page "${heading}" and agreed these problems are real:
 ${flags.map((f, i) => `- [${f.key ?? "whole page"}] ${FLAG_PROBLEM_LABELS[f.problem]}: ${f.reason}${f.fix ? `\n  Approved fix (do this): ${f.fix}` : ""}${f.note ? `\n  Editor's instruction for this entry (follow it, over the fix above): ${f.note}` : ""}${f.recheck && !f.recheck.holds ? `\n  An earlier fix didn't hold when checked against the records: ${f.recheck.reason ?? ""} Keep the record's own wording for that point.` : ""}${findings[i] ? `\n  What you found in the City's records: ${findings[i]}` : ""}`).join("\n")}
 ${note ? `\nTheir note: ${note}\n${noteFinding ? `  What you found in the City's records: ${noteFinding}\n` : ""}` : ""}${internalNote ? `\nStaff's internal note on this page (background to keep in mind, not an instruction): ${internalNote}\n` : ""}
+A search that did not find a statement is not evidence the statement is wrong. Never remove, hide, or rewrite a factual statement
+because it was not found. For every proposed correction or removal give a continuous verbatim quote that positively establishes
+the action (for a deletion, what contradicts the existing statement or proves the entry is misplaced or a duplicate).
+If no such quote exists, use cannot_fix and ask the editor to find the source. Do not persist a summary instruction based on absence.
 Before planning you searched and read the City's records for each problem ("What you found" above; the records it
 rests on are among the records below). Act on what you found: it is the record's own words, not a guess.
 
@@ -362,7 +367,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
   try {
     const { data: row } = await supabase.from("page_reviews").select("ai_flags, note, internal_note").eq("path", path).maybeSingle();
     const flags = ((row?.ai_flags || []) as PageFlag[]);
-    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed);
+    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
     const matterId = await matterForPath(supabase, path);
     if (!matterId) return finish("needs_work", "The agent fixes topic and meeting pages so far. This one needs a person.");
     // Read before accepting suggestions: a stale review can point at a topic merged since the browser loaded it.
@@ -458,8 +463,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const found = investigations.filter((i) => i.finding?.ref && i.finding.verdict !== "not_found");
     const lookedInto = found.length ? `Evidence, from the City's records:\n${found.map((i) =>
       `• ${capital(entryLabel(i.key, flags))}: ${brief(i.finding!.explanation, 220)} (${i.finding!.ref})`).join("\n")}` : "";
+    const researchedRecordText = await investigatedRecords(supabase, investigations);
     const researchText = [investigations.map(investigationLine).filter(Boolean).join("\n"),
-      await investigatedRecords(supabase, investigations)].filter(Boolean).join("\n\n");
+      researchedRecordText].filter(Boolean).join("\n\n");
     const [heldBack, unfiled] = await Promise.all([heldBackMotions(supabase, ids), containerMotions(supabase, ids)]);
     // A mention that links only a section heading: the items under it, with their records (repoint_mention).
     const headings = new Map<string, Awaited<ReturnType<typeof headingChildren>>>();
@@ -505,11 +511,28 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       signal: budget,
     });
 
+    // A successful research search, or the planner repeating its conclusion, isn't proof.
+    // Guard every action that would change factual text, remove text/entries, or store a durable
+    // instruction. Only actual records enter the blind citation gate, never the planner's own notes.
+    const factualActions = new Set(["rewrite_summary", "rewrite_entry", "rewrite_heading", "rewrite_decision", "set_stage",
+      "remove_entry", "hide_duplicate", "hide_page", "unfile_item", "unlink_related", "edit_source",
+      "unlink_address", "fold_amended", "fold_duplicate", "merge_address", "add_motion",
+      "move_item", "move_motion", "repoint_mention", "move_documents", "file_here", "merge_topic"]);
+    const citationRecords = [itemText, bylawText, sourceText, researchedRecordText, heldBack, unfiled, headingText,
+      ...((reports || []) as any[]).map(r => r.quote || ""), evidenceText, relatedRecords].filter(Boolean).join("\n\n");
+    const proofQuestions: CitationQuestion[] = result.data.actions.flatMap((step, i) => {
+      if (!factualActions.has(step.action)) return [];
+      const original = agreed.filter(f => f.key === step.key).map(f => f.excerpt).filter(Boolean).join(" | ");
+      return [{ id: String(i), relation: "correction", quote: step.source, record: citationRecords,
+        claim: `Original text: ${original || page.heading}. Proposed change: ${step.action}; ${step.new_text || ""}. ${step.reason}` }];
+    });
+    const actionProofs = await checkCitations(proofQuestions, budget);
     const onPage = new Set(page.entries.map((e) => e.key));
     const done: string[] = added.length
       ? [`Added ${added.length === 1 ? "the entry" : `${added.length} entries`} the search found: ${added.map((a) => a.title).join("; ")}.`] : [];
     const left: string[] = [];
     const fixedKeys = new Set<string>();
+    const blockedKeys = new Set<string | null>();
     // Entries taken off the page. A rewritten entry is fixed but still there, so a later remove_entry still applies.
     const removed = new Set<string>();
     const moves: { item_id: number; to_matter_id: number | null; refile?: boolean; reason: string }[] = [];
@@ -536,7 +559,21 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     for (const f of gone) fixedKeys.add(f.key!);
     if (gone.length) answered.push(`Already off the page since it was flagged: ${gone.map((f) => f.key).join(", ")}.`);
     progress(`Making ${result.data.actions.length === 1 ? "1 change" : `${result.data.actions.length} changes`}…`);
-    for (const step of result.data.actions) {
+    for (const [stepIndex, step] of result.data.actions.entries()) {
+      if (factualActions.has(step.action) && actionProofs.get(String(stepIndex)) !== "states") {
+        blockedKeys.add(step.key ?? null);
+        left.push(`${step.reason} (no verified quotation establishes this correction; find the source, no change made)`);
+        continue;
+      }
+      // A reader flag or an old cached research finding may be only absence. A planner cannot
+      // resolve it by asserting that the source doesn't exist, nor use a structural workaround.
+      const unresolvedEvidence = agreed.some(f => f.key === step.key && f.problem === "unsupported" &&
+        f.research?.verified !== true && f.research?.verdict !== "supported");
+      if (unresolvedEvidence && !factualActions.has(step.action) && !["cannot_fix", "accept_suggestion"].includes(step.action)) {
+        blockedKeys.add(step.key ?? null);
+        left.push(`${step.reason} (source not verified; no change made)`);
+        continue;
+      }
       if (step.key && !onPage.has(step.key) && fixedKeys.has(step.key)) continue;
       // A flag on a Related topics card names the topic in its key.
       const relatedId = Number(step.key?.match(/^related-(\d+)$/)?.[1] ?? NaN);
@@ -988,7 +1025,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // resolved by a summary rewrite that follows its instruction.
     // An answered question (no_change) or an unlinked related topic settles the flag it was about.
     const settled = (f: PageFlag) => f.verdict === "agree" && (answeredKeys.has(f.key ?? null) || (!f.key && answeredKeys.has(null)));
-    const updated = flags.map((f) => (f.key && fixedKeys.has(f.key)) || (!f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || settled(f)
+    const updated = flags.map((f) => !blockedKeys.has(f.key ?? null) &&
+      ((f.key && fixedKeys.has(f.key)) || (!f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || settled(f))
       ? { ...f, key: renamed.get(f.key!) ?? f.key, fixed: true } : { ...f, key: renamed.get(f.key!) ?? f.key });
     if (refiles.length) {
       // The pipeline's quick worker re-files these items, rewrites the summaries they leave and join, then finishes the
@@ -1063,7 +1101,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
           if (claimIds.length) scopes.set(i, claimIds);
         }
         const records = [covered.text, bylawText, sourceText, ...((reports || []) as any[]).map((r) => `REPORT ENTRY report-${r.id} (annual report page ${r.page}): ${r.quote}`),
-          evidenceText, researchText].filter(Boolean).join("\n\n");
+          evidenceText, researchedRecordText].filter(Boolean).join("\n\n");
         const verdicts: RecheckVerdicts = scopes.size ? await recheckClaims(claims.filter((c) => [...scopes.values()].flat().includes(c.id)), records, budget) : new Map();
         const outcome = applyRecheck(updated, newlyFixed, scopes, verdicts, new Date().toISOString());
         finalFlags = outcome.flags;
@@ -1075,9 +1113,15 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       } catch (error) {
         console.error("[page-fix] re-check failed:", error instanceof Error ? error.message : error);
         checkedNote = "Not re-checked: the check itself failed. Press Check to look again.";
+        recheckFailed = true;
       }
     } else if (newlyFixed.length) {
       checkedNote = "Not re-checked: the fix used up its time. Press Check to look again.";
+      recheckFailed = true;
+    }
+    if (recheckFailed && newlyFixed.length && checkedNote.startsWith("Not re-checked:")) {
+      finalFlags = finalFlags.map((f, i) => newlyFixed.includes(i)
+        ? { ...f, fixed: false, recheck: { holds: false, checked: false, at: new Date().toISOString(), reason: checkedNote } } : f);
     }
     const note = [
       done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : answered.length ? "" : result.data.actions.length
@@ -1090,7 +1134,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     ].filter(Boolean).join("\n\n");
     // Only waiting on records: nothing for a person to do now, so the page isn't sent back as needing work.
     // A fix the re-check found not holding sends the page back as needing work (its flag is open again).
-    await finish(!recheckFailed && (done.length || ((waiting.length || answered.length) && !left.length)) ? "fixed" : "needs_work", note, finalFlags);
+    await finish(!recheckFailed && !blockedKeys.size && (done.length || ((waiting.length || answered.length) && !left.length)) ? "fixed" : "needs_work", note, finalFlags);
   } catch (error) {
     if (error instanceof PageMovedError) {
       await finish("needs_work", "This topic was merged into another page. Review the current timeline there before applying any fixes.");

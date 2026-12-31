@@ -8,7 +8,7 @@ import { getStaffRole } from "~/lib/auth.server";
 import { getSupabaseAdminClient } from "~/lib/supabase.server";
 import { checkPage, randomUncheckedMatterPath, rateAllFlags, rateFlag } from "~/services/page-check.server";
 import { fixPage } from "~/services/page-fix.server";
-import { unresolvedFlags } from "~/lib/page-review-types";
+import { coverageAcknowledged, unresolvedFlags } from "~/lib/page-review-types";
 import { clearPageReview, getPageReview, listPageReviews, reviewPath, setPageReview } from "~/services/page-reviews.server";
 import { logStaffAction, requestDetail } from "~/services/staff.server";
 import { PRIVATE } from "../lib/cache-policy";
@@ -103,9 +103,12 @@ app.post("/review", async (c) => {
   if (body.status === "clear") {
     await clearPageReview(supabase, path);
   } else if (body.status === "reviewed") {
-    const open = unresolvedFlags((await getPageReview(supabase, path))?.ai_flags);
+    const current = await getPageReview(supabase, path);
+    const coverageAck = typeof body.coverage_ack === "string" ? body.coverage_ack : null;
+    if (!coverageAcknowledged(current, coverageAck)) throw new ApiError(409, "COVERAGE_ACK_REQUIRED", "Acknowledge this check by passing coverage_ack equal to its ai_checked_at (or unchecked if never checked).");
+    const open = unresolvedFlags(current?.ai_flags);
     if (open.length) throw new ApiError(409, "FLAGS_OPEN", `${open.length} ${open.length === 1 ? "flag is" : "flags are"} still open. Rate each one, and fix the ones you agree with.`);
-    await setPageReview(supabase, { path, status: "reviewed", userId: c.get("userId")!, title: null, note: null });
+    await setPageReview(supabase, { path, status: "reviewed", coverageAck, userId: c.get("userId")!, title: null, note: null });
   } else {
     throw new ApiError(400, "INVALID_STATUS", "Pass status: reviewed or clear.");
   }

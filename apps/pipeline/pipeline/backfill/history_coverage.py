@@ -1,7 +1,7 @@
 """Audit and add only canonical, unclaimed official-source decisions.
 
 Uses existing DATABASE_URL configuration. No models, vote reconstruction,
-transcript refresh, existing-motion rewrites or inferred matter links. An audit
+transcript refresh, existing-motion rewrites or inferred matter links. An exact same-meeting bylaw identity can be retained for a source-proven missing agenda item. An audit
 manifest is mandatory; apply regenerates it under locks before inserting facts.
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ from psycopg2.extras import Json, RealDictCursor
 from dotenv import load_dotenv
 
 from pipeline.ingestion.canonical_motions import canonical_motion_plan, existing_agenda_item
+from pipeline.ingestion.matter_matching import bylaw_identifiers, parse_compound_identifier, is_city_wide
 from pipeline.ingestion.official_ballots import load_official_minutes
 from pipeline.ingestion.source_claims import build_claim_inventory
 from pipeline.ingestion.source_occurrences import text_occurrence_unique
@@ -249,7 +250,19 @@ def plan_meeting(meeting, motions, items, source, *, review_scope=None):
                 from pipeline.ingestion.committee_roster_ballots import committee_roster_votes
                 names = {pid: name for pid, name in review_scope['person_names'].items() if pid not in unproven}
                 votes = committee_roster_votes(block, source.get('text', ''), roster, meeting['meeting_date'], names)
+            minutes_parent = None
+            if not parent and item.get('_new_minutes_bylaw_item'):
+                # One previously filed item naming the same individual bylaw
+                # can carry the exact matter identity forward. Apply checks
+                # the linked matter's own identifier as a separate guard.
+                identifier = item['matter_identifier']
+                linked = {row['matter_id'] for row in items if row.get('matter_id')
+                          and bylaw_identifiers(row.get('title')) == {identifier}}
+                minutes_parent = {'item_order': item['item_order'], 'title': item['title'], 'category': item['category'],
+                                  'identifier': identifier, 'matter_candidate': next(iter(linked)) if len(linked) == 1 and not is_city_wide(identifier) else None,
+                                  'meta': {'minutes_heading': item['_minutes_bylaw_heading']}}
             base['new_motions'].append({'parent_agenda_id': parent['id'] if parent else None,
+                **({'minutes_parent': minutes_parent, 'disposition': 'Substantive'} if minutes_parent else {}),
                 'placed_by': motion.get('_placed_by'),
                 **({'committee_votes': votes} if votes is not None else {}),
                 'text_content': transcribed if transcribed is not None else tidy_spacing(ocr_display_text(motion['motion_text']) if ocr else motion.get('_operative_motion_text') or motion['motion_text']),
@@ -415,8 +428,28 @@ def apply_manifest(connection, manifest, regenerate, archive_root):
     for plan in manifest['meetings']:
         meeting_id, inserted = plan['meeting_id'], []
         container = None
+        created_parents = {}
         for proposed in plan['new_motions']:
             parent = proposed['parent_agenda_id']
+            if parent is None and proposed.get('minutes_parent'):
+                # This item identity is in the regenerated, source-bound
+                # manifest. Never conflate it with an earlier bylaw reading.
+                item = proposed['minutes_parent']
+                order = item['item_order']
+                if order not in created_parents:
+                    slug = f"{meeting_id}-{order.replace('.', '')}-{re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')}"
+                    existing = query(connection, "SELECT id FROM agenda_items WHERE meeting_id=%s AND item_order=%s", (meeting_id, order))
+                    if existing:
+                        raise ValueError('Minutes-only agenda order now occupied; audit and review again')
+                    exact_matter = None
+                    if item.get('matter_candidate'):
+                        matter = query(connection, "SELECT id,identifier FROM matters WHERE id=%s AND municipality_id=%s FOR SHARE",
+                                       (item['matter_candidate'], manifest['municipality_id']))
+                        if len(matter) == 1 and set(parse_compound_identifier(matter[0]['identifier'])) == {item['identifier']}:
+                            exact_matter = matter[0]['id']
+                    created_parents[order] = query(connection, "INSERT INTO agenda_items(meeting_id,item_order,title,category,slug,meta,matter_id) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                        (meeting_id, order, item['title'], item['category'], slug, Json(item['meta']), exact_matter))[0]['id']
+                parent = created_parents[order]
             if parent is None:
                 if container is None:
                     existing = query(connection, "SELECT id FROM agenda_items WHERE meeting_id=%s AND item_order='official-recorded-motions' AND title='Official recorded motions'", (meeting_id,))
@@ -428,7 +461,7 @@ def apply_manifest(connection, manifest, regenerate, archive_root):
                         container = query(connection, "INSERT INTO agenda_items(meeting_id,item_order,title,category,slug) VALUES(%s,'official-recorded-motions','Official recorded motions','procedural',%s) RETURNING id", (meeting_id, f'{meeting_id}-official-recorded-motions'))[0]['id']
                 parent = container
             # Committee vote candidates are reviewed and written separately; this apply adds motions only.
-            row = {k: v for k, v in proposed.items() if k not in ('parent_agenda_id', 'placed_by', 'committee_votes')}
+            row = {k: v for k, v in proposed.items() if k not in ('parent_agenda_id', 'minutes_parent', 'placed_by', 'committee_votes')}
             if proposed.get('placed_by'):
                 row['meta'] = {**row['meta'], 'placed_by': proposed['placed_by']}
             row.update(meeting_id=meeting_id, agenda_item_id=parent)

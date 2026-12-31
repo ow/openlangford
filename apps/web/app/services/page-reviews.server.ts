@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { UNREVIEWED_SECTIONS, isReviewable, unresolvedFlags, type PageFlag, type PageReview, type PageReviewStatus } from "../lib/page-review-types";
+import { coverageAcknowledged, UNREVIEWED_SECTIONS, isReviewable, unresolvedFlags, type PageFlag, type PageReview, type PageReviewStatus } from "../lib/page-review-types";
 import { SITEMAP_SECTIONS, sitemapEntries, type SitemapSection } from "./sitemap.server";
 import { todayKey } from "../lib/pipeline-status";
 
@@ -24,7 +24,7 @@ export function reviewKind(path: string) {
 const STALE_FIX_MS = 10 * 60_000;
 
 export async function getPageReview(supabase: SupabaseClient, path: string): Promise<PageReview | null> {
-  const { data, error } = await supabase.from("page_reviews").select(COLUMNS).eq("path", path).maybeSingle();
+  const { data, error } = await supabase.from("page_reviews").select(COLUMNS + ",revision:xmin::text").eq("path", path).maybeSingle();
   if (error) throw new Error("Could not load the page review.");
   const review = data as PageReview | null;
   // Fix sets "fixing" (stamping reviewed_at); the agent always finishes with "fixed" or "needs work". Still fixing
@@ -38,10 +38,11 @@ export async function getPageReview(supabase: SupabaseClient, path: string): Pro
   return review;
 }
 
+export const COVERAGE_ACK_REQUIRED = "Acknowledge the incomplete or unverified check before marking Reviewed.";
 export async function setPageReview(supabase: SupabaseClient, review: {
-  path: string; title: string | null; status: PageReviewStatus; note: string | null; userId: string;
+  path: string; title: string | null; status: PageReviewStatus; note: string | null; userId: string; coverageAck?: string | null; setAside?: boolean;
 }) {
-  const { error } = await supabase.from("page_reviews").upsert({
+  const values = {
     path: review.path,
     kind: reviewKind(review.path),
     title: review.title?.replace(/\s*\|\s*Open Langford\s*$/, "").slice(0, 300) || null,
@@ -49,7 +50,34 @@ export async function setPageReview(supabase: SupabaseClient, review: {
     note: review.note?.trim().slice(0, 2000) || null,
     reviewed_by: review.userId,
     reviewed_at: new Date().toISOString(),
-  });
+  };
+  if (review.status === "reviewed") {
+    const current = await getPageReview(supabase, review.path);
+    if (!coverageAcknowledged(current, review.coverageAck)) throw new Error(COVERAGE_ACK_REQUIRED);
+    const open = unresolvedFlags(current?.ai_flags);
+    const canSetAside = review.setAside && current?.status === "fixed" && open.every(f => f.verdict === "agree");
+    if (open.length && !canSetAside) throw new Error("Could not save: flags are still open.");
+    const flags = canSetAside && current?.ai_flags
+      ? current.ai_flags.map(f => unresolvedFlags([f]).length ? { ...f, setAside: true } : f) : undefined;
+    // The acknowledgement is for this particular check, never for a replacement check.
+    if (current) {
+      let query = supabase.from("page_reviews").update({ ...values, ...(flags ? { ai_flags: flags } : {}) }).eq("path", review.path);
+      // The source excerpts can exceed the URL limit. Compare the PostgreSQL row
+      // version, never place a review's flags or notes in a PostgREST URL.
+      const revision = (current as PageReview & { revision: string }).revision;
+      if (!revision) throw new Error("Missing review version. Reload and try again.");
+      query = query.eq("xmin", revision);
+      query = current.status === null ? query.is("status", null) : query.eq("status", current.status);
+      query = current.ai_checked_at ? query.eq("ai_checked_at", current.ai_checked_at) : query.is("ai_checked_at", null);
+      const { error, data } = await query.select("path").maybeSingle();
+      if (error || !data) throw new Error("Could not save the page review: the check changed. Reload and try again.");
+    } else {
+      const { error } = await supabase.from("page_reviews").insert(values);
+      if (error) throw new Error("Could not save the page review: the check changed. Reload and try again.");
+    }
+    return;
+  }
+  const { error } = await supabase.from("page_reviews").upsert(values);
   if (error) throw new Error("Could not save the page review.");
 }
 

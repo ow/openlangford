@@ -1,3 +1,4 @@
+import { getAiRequestContext } from "./ai/usage-sink.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
@@ -53,7 +54,7 @@ export async function recordExample(supabase: SupabaseClient, input: {
 /** The examples most like this page: for each problem type, the closest agreed and rejected flags on this kind of
  * page (any kind when there are too few). */
 export async function examplesFor(supabase: SupabaseClient, kind: string, pageText: string): Promise<Example[]> {
-  const embedding = await embed(pageText);
+  const embedding = getAiRequestContext()?.staffStudio ? null : await embed(pageText);
   const out: Example[] = [];
   await Promise.all(CHECKED_PROBLEMS.flatMap((problem) => (["agree", "disagree"] as const).map(async (verdict) => {
     const ask = (k: string | null) => supabase.rpc("match_review_examples",

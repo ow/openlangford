@@ -9,10 +9,11 @@ const at = "2026-11-06T00:00:00Z";
 describe("applyRecheck", () => {
   const flags = [flag("agenda-1"), flag(null), flag("mention-5"), flag("agenda-9", { fixed: false })];
 
-  it("keeps fixes that hold and counts removals and moves as holding without a re-read", () => {
+  it("keeps supported fixes and distinguishes structural moves from unverifiable claims", () => {
     const verdicts = new Map([["line-1", { verdict: "supported", reason: "" }], ["summary-0", { verdict: "cannot_check", reason: "" }]]);
     const out = applyRecheck(flags, [0, 1, 2], new Map([[0, ["line-1"]], [1, ["summary-0"]]]), verdicts, at);
-    expect(out.held).toBe(3);
+    expect(out.held).toBe(2);
+    expect(out.flags[1]).toMatchObject({fixed:false, recheck: {holds:false, checked:true}});
     expect(out.total).toBe(3);
     expect(out.flags[0]).toMatchObject({ fixed: true, recheck: { holds: true, checked: true } });
     expect(out.flags[2].recheck).toMatchObject({ holds: true, checked: false });
@@ -26,6 +27,12 @@ describe("applyRecheck", () => {
     expect(out.failed).toEqual([{ index: 0, reason: "The vote was 4-3." }]);
     expect(out.flags[0]).toMatchObject({ fixed: false, verdict: "agree", recheck: { holds: false, reason: "The vote was 4-3." } });
     expect(out.flags[1].fixed).toBe(true);
+  });
+
+  it("reopens a changed claim when the model skipped its verdict", () => {
+    const out = applyRecheck(flags, [0], new Map([[0, ["missing"]]]), new Map(), at);
+    expect(out.held).toBe(0);
+    expect(out.flags[0].fixed).toBe(false);
   });
 
   it("writes the note's check paragraph", () => {

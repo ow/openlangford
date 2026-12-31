@@ -136,10 +136,10 @@ export const INTERACTIVE_JOB_PRIORITY = 10;
 
 /** Ask the pipeline to search again for this topic; suggestions arrive when the worker has run it. A person is waiting, so
  * it jumps the queue; pass `priority: 0` for a bulk request. */
-export async function requestFindMissing(supabase: SupabaseClient, matterId: number, userId: string, priority = INTERACTIVE_JOB_PRIORITY) {
+export async function requestFindMissing(supabase: SupabaseClient, matterId: number, userId: string | null, priority = INTERACTIVE_JOB_PRIORITY, localOnly = false) {
   const { data: municipality } = await supabase.from("municipalities").select("id").order("id").limit(1).maybeSingle();
   const { error } = await supabase.from("pipeline_jobs").insert({
-    municipality_id: municipality?.id ?? 1, job_type: "find_matter_links", args: { matter_id: matterId },
+    municipality_id: municipality?.id ?? 1, job_type: "find_matter_links", args: { matter_id: matterId, ...(localOnly ? { local_only: true } : {}) },
     requested_by: userId, max_attempts: 1, priority,
   });
   if (error) throw new Error("Could not start the search.");

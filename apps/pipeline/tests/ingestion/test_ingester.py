@@ -94,6 +94,13 @@ class TestExtractIdentifier:
         assert result is not None
         assert "2024-02" in result
 
+    def test_historic_file_number(self):
+        from pipeline.ingestion.matter_matching import normalize_identifier
+        assert self.ingester.extract_identifier_from_text("Sooke Road Design Guidelines (File No. Z-10-14)") == "Z 10-14"
+        assert normalize_identifier("z-10-14") == "Z 10-14"
+        assert normalize_identifier("Z10-14") == "Z 10-14"
+        assert self.ingester.extract_identifier_from_text("File No. 3900-1307") is None
+
     def test_no_identifier(self):
         result = self.ingester.extract_identifier_from_text(
             "General discussion about community events"

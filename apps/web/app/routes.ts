@@ -63,6 +63,7 @@ export default [
   route("admin/letters", "routes/admin-letters.tsx"),
   route("admin/contact", "routes/admin-contact.tsx"),
   route("admin/reports/:id?", "routes/admin-reports.tsx"),
+  route("admin/reviews/evidence", "routes/admin-review-evidence.tsx"),
   route("admin/reviews", "routes/admin-reviews.tsx"),
   route("admin/audit", "routes/admin-audit.tsx"),
   route("admin/reviews/next", "routes/admin-reviews-next.ts"),

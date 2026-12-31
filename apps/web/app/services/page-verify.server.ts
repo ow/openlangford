@@ -1,5 +1,7 @@
+import { createMatterTools } from "./matter-tools.server";
 import { matterContinuation } from "./matter-continuation.server";
-import { compareEvents, extractEvents, laterText, reportRecords } from "./matter-outcomes.server";
+import { compareEvents, crossFiledEvidence, extractEvents, laterText, legislativeIdentifiers, reportRecords,
+  type CandidateRecord } from "./matter-outcomes.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiRequestContext } from "./ai/usage-sink.server";
@@ -7,7 +9,9 @@ import { getAiClient } from "./ai/index.server";
 import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
-import { research } from "./record-research.server";
+import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
+import { checkCitations, quoteBacked, type CitationQuestion } from "./citation-gate.server";
+import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
 
@@ -92,19 +96,18 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
     each<any>((ids, from, to) => supabase.from("document_sections").select("id, agenda_item_id, section_title, section_text, section_order").in("agenda_item_id", ids)
       .order("section_order").order("id").range(from, to)),
   ]);
-  const hasMotion = (id: number) => motions.some((r) => r.agenda_item_id === id);
-  const bare = items.filter((i) => !hasMotion(i.id) && i.meeting_id);
-  const loose = new Map<number, string[]>();  // meeting → its unattached minutes/report text
+  const bare = items.filter((i) => i.meeting_id);
+  const loose = new Map<number, {id:number;text:string;minutes:boolean}[]>();  // meeting → its unattached minutes/report text
   if (bare.length) {
-    const meetingDocs = await fetchAll<any>((from, to) => supabase.from("documents").select("id, meeting_id")
+    const meetingDocs = await fetchAll<any>((from, to) => supabase.from("documents").select("id, meeting_id, category")
       .in("meeting_id", [...new Set(bare.map((i) => i.meeting_id))]).order("id").range(from, to));
     const docMeeting = new Map(meetingDocs.map((d) => [d.id, d.meeting_id]));
     if (docMeeting.size) {
-      const free = await fetchAll<any>((from, to) => supabase.from("document_sections").select("document_id, section_text")
+      const free = await fetchAll<any>((from, to) => supabase.from("document_sections").select("id, document_id, section_text")
         .in("document_id", [...docMeeting.keys()]).is("agenda_item_id", null).order("section_order").order("id").range(from, to));
       for (const s of free) {
         const mid = docMeeting.get(s.document_id);
-        if (mid && s.section_text) loose.set(mid, [...(loose.get(mid) || []), s.section_text]);
+        if (mid && s.section_text) loose.set(mid, [...(loose.get(mid) || []), {id:s.id,text:s.section_text,minutes:/minut/i.test(meetingDocs.find(d=>d.id===s.document_id)?.category??"")}]);
       }
     }
   }
@@ -132,19 +135,19 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
     }
     const text = sections.filter((s) => s.agenda_item_id === item.id)
       .map((s) => `${s.section_title ? `${s.section_title}: ` : ""}${s.section_text || ""}`).join(" ").replace(/\s+/g, " ");
-    if (text) lines.push(`  DOCUMENT TEXT: ${text}`);
-    const pattern = !hasMotion(item.id) ? subjectPattern(item.title) : null;
-    if (pattern) {
+    if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
+    const pattern = subjectPattern(item.title);
+    {
       // Each unattached minutes or report section of the same meeting that names the item's subject, whole (once: a
       // second item at the same meeting points back to it).
-      for (const t of (loose.get(item.meeting_id) || []).filter((t) => pattern.test(t))) {
-        const flat = t.replace(/\s+/g, " ");
+      for (const t of (loose.get(item.meeting_id) || []).filter((t) => (pattern?.test(t.text) || (t.minutes && /\b(?:CARRIED|DEFEATED|TABLED|WITHDRAWN|RESOLVED|motion)\b/i.test(t.text))))) {
+        const flat = t.text.replace(/\s+/g, " ");
         const before = shown.get(flat);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING: the same text as given under ITEM ${before}.`);
-        else { shown.set(flat, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING: ${flat}`); }
+        else { shown.set(flat, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${flat}`); }
       }
     }
-    if (lines.length > 1) covered.add(item.id);
+    if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| (loose.get(item.meeting_id)??[]).some(t=>pattern?.test(t.text))) covered.add(item.id);
     else lines.push("  (no minutes, motions or reports found for this item)");
     out.push(lines.join("\n"));
   }
@@ -193,15 +196,18 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 }
 
 /** The statements a page makes and the records behind them, for a topic or a meeting page; null for others. */
-export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string } | null> {
+export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   if (topic) {
-    const { data: m, error: readError } = await supabase.from("matters").select("id, plain_english_summary, meta").eq("slug", topic).maybeSingle();
+    const { data: m, error: readError } = await supabase.from("matters").select("id, title, identifier, plain_english_summary, meta").eq("slug", topic).maybeSingle();
     if (readError) throw new Error("Could not load the topic");
     if (!m) return null;
     const meta = (m.meta || {}) as Record<string, any>;
-    const ids = await topicItemIds(supabase, m.id);
+    const ownIds = await topicItemIds(supabase, m.id);
+    const mentions = await fetchAll<{agenda_item_id:number}>((from,to)=>supabase.from("matter_links").select("agenda_item_id")
+      .eq("matter_id",m.id).eq("kind","mention").eq("hidden",false).not("agenda_item_id","is",null).order("id").range(from,to));
+    const ids = [...new Set([...ownIds,...mentions.map(x=>x.agenda_item_id)])];
     const claims: Claim[] = [
       ...sentences(m.plain_english_summary || "").map((t, i) => ({ id: `summary-${i}`, key: null, text: `Summary: ${t}` })),
       ...(meta.status_line ? [{ id: "status", key: null, text: `Where it stands: ${meta.status_line}` }] : []),
@@ -209,11 +215,11 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
     const [records, bylaws, sources] = await Promise.all([itemRecords(supabase, ids), bylawRecords(supabase, m.id), sourcesFor(supabase, { matterId: m.id })]);
     // Only statements there's something to check against: a line about an item with no records is left alone,
     // and the summary and status only when at least one item has records.
-    const checkable = records.covered.size > 0 ? claims : [];
+    const checkable = claims.slice();
     if (page) {
-      checkable.push(...visibleAgendaClaims(Array.isArray(page) ? page : page.entries, records.covered, undefined,
+      checkable.push(...visibleAgendaClaims(Array.isArray(page) ? page : page.entries, new Set(ids), undefined,
         { headlines: meta.timeline_headlines, descriptions: records.descriptions }));
-      if (!Array.isArray(page) && records.covered.size > 0) checkable.push(...visibleBadgeClaim(page));
+      if (!Array.isArray(page)) checkable.push(...visibleBadgeClaim(page));
     }
     else {
       // Records-only callers don't render the page (e.g. an assessment of a reader report).
@@ -226,10 +232,74 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
     const [reports, later] = story ? await Promise.all([
       reportRecords(supabase, m.id, page as ReadPage), matterContinuation(supabase, m.id),
     ]) : ["", ""];
-    const chronology = [records.text, reports, laterText(later)].filter(Boolean).join("\n\n");
-    const uncovered = page && !Array.isArray(page) ? page.entries.filter(e =>
-      /^agenda-\d+$/.test(e.key) && !records.covered.has(Number(e.key.slice(7)))).length : 0;
-    return { claims: checkable, uncovered, chronology: story ? chronology : undefined,
+    let history="", neighborhood="", historyIncomplete=false;
+    const candidates: CandidateRecord[] = [];
+    // Use only subject metadata, not model-written descriptions, to select the
+    // legislative identifiers. Keep the quick pass bounded; mark omissions.
+    const identifiers = legislativeIdentifiers([m.identifier, m.title].filter(Boolean).join("\n"));
+    const keys = identifiers.slice(0, 8);
+    if(story){
+      const meetings=ids.length?await fetchAll<{meeting_id:number}>((from,to)=>supabase.from("agenda_items").select("meeting_id").in("id",ids).order("id").range(from,to)):[];
+      const mids=[...new Set(meetings.map(x=>x.meeting_id))];
+      const outline=mids.length?await fetchAll<any>((from,to)=>supabase.from("agenda_items")
+        .select("id,meeting_id,item_order,title,matter_id,meetings(meeting_date)").in("meeting_id",mids).order("meeting_id").order("item_order").order("id").range(from,to)):[];
+      // Agenda numbers are text: 9.5, 10, 11, not 10, 11, 9.5.
+      const order = new Intl.Collator("en", { numeric: true });
+      outline.sort((a, b) => a.meeting_id - b.meeting_id || order.compare(a.item_order, b.item_order) || a.id - b.id);
+      const adjacent=new Set<number>();
+      for(const [i,a] of outline.entries()){
+        if(ids.includes(a.id)){
+          for(const b of [outline[i-1],outline[i+1]])if(b?.meeting_id===a.meeting_id&&!ids.includes(b.id))adjacent.add(b.id);
+        }else if(/official recorded motions|^bylaws?$/i.test(a.title??""))adjacent.add(a.id);
+      }
+      if(adjacent.size){
+        const neighbors=await fetchAll<any>((from,to)=>supabase.from("motions").select("id,agenda_item_id,text_content,result")
+          .in("agenda_item_id",[...adjacent]).order("id").range(from,to));
+        const minutes=await fetchAll<any>((from,to)=>supabase.from("document_sections").select("id,agenda_item_id,section_title,section_text,documents!inner(category)")
+          .in("agenda_item_id",[...adjacent]).ilike("documents.category","%minut%").order("id").range(from,to));
+        const dates = new Map(outline.map(i => [i.id, (Array.isArray(i.meetings) ? i.meetings[0] : i.meetings)?.meeting_date]));
+        for (const motion of neighbors) candidates.push({ ref: "motion:" + motion.id, date: dates.get(motion.agenda_item_id),
+          text: motion.text_content, result: motion.result });
+        for (const section of minutes) candidates.push({ ref: "section:" + section.id, date: dates.get(section.agenda_item_id),
+          text: section.section_text });
+        neighborhood = "SAME-MEETING NEIGHBOR ITEMS (index only, not evidence): " +
+          JSON.stringify(outline.filter(a => adjacent.has(a.id)).map(({ id, title, meeting_id }) => ({ id, title, meeting_id })));
+        reviewTrace("meeting-neighbors",{matterId:m.id,meetingIds:mids,itemIds:[...adjacent],motionIds:neighbors.map(x=>x.id),sectionIds:minutes.map(x=>x.id)});
+      }
+    }
+    if(story){
+      if(keys.length){
+        const tool=await createMatterTools(supabase,m.id);
+        const blocks=await Promise.all(keys.map(identifier=>tool.call("history",{identifier}) as Promise<any>));
+        historyIncomplete=identifiers.length > keys.length || blocks.some(b=>b.incomplete||b.next);
+        const sections = new Map<number, string>();
+        for (const row of blocks.flatMap(b => b.rows)) {
+          if (ids.includes(Number(row.item?.split(":")[1]))) continue;
+          if (row.kind === "motions" && row.motionText) candidates.push({ ref: row.ref, date: row.date, text: row.motionText, result: row.result });
+          if (row.kind === "minutes" && row.date && /^section:\d+$/.test(row.ref) && !records.text.includes(`(${row.ref};`)) {
+            sections.set(Number(row.ref.slice(8)), row.date);
+          }
+        }
+        if (sections.size) {
+          const idsToRead = [...sections.keys()].slice(0, 24);
+          const rows = await fetchAll<{ id: number; section_text: string }>((from,to) => supabase.from("document_sections")
+            .select("id,section_text").in("id", idsToRead).order("id").range(from,to));
+          if (rows.length < sections.size) historyIncomplete = true;
+          for (const row of rows) candidates.push({ ref: "section:" + row.id, date: sections.get(row.id)!, text: row.section_text });
+        }
+        history="IDENTIFIER SEARCH (index only, not evidence): " + JSON.stringify(blocks.map(b =>
+          b.rows.map(({ ref, date, title, item }: any) => ({ ref, date, title, item }))));
+        reviewTrace("identifier-history",{matterId:m.id,totals:blocks.map(b=>b.totals),refs:blocks.flatMap(b=>b.rows?.map((r:any)=>r.ref)??[]),incomplete:blocks.some(b=>b.incomplete||b.next)});
+      }
+    }
+    const crossFiled = crossFiledEvidence(keys, candidates);
+    historyIncomplete ||= crossFiled.incomplete;
+    const chronology = [records.text, reports, laterText(later), crossFiled.text, neighborhood, history].filter(Boolean).join("\n\n");
+    const uncovered = (page && !Array.isArray(page) ? page.entries.filter(e =>
+      /^agenda-\d+$/.test(e.key) && !records.covered.has(Number(e.key.slice(7)))).length : 0) + Number(historyIncomplete);
+    if(chronology.length>RECORD_LIMIT) throw new Error("Expanded matter records exceed the review record limit");
+    reviewTrace("retrieval",{matterId:m.id,own:ownIds.length,mentions:mentions.length,covered:records.covered.size,uncovered});
+    return { matterId:m.id, claims: checkable, uncovered, chronology: story ? chronology : undefined,
       records: [chronology, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
   if (meeting) {
@@ -266,10 +336,10 @@ not whether a project has been built or abandoned. The report and bylaw parts of
 (development cost charges pay for growth's roads and parks; a public hearing is where residents speak; a bylaw
 adopted is in force): call it supported. Check what is specific to this item: its numbers, dates, places, steps,
 purpose and outcome. Quote the record's words in "source" whenever you can.
-A SIGNED BYLAW line is the certified bylaw's own record of its readings and adoption: it outranks a motion's wording
+A certified DATED BYLAW line is the bylaw's own record of its readings and adoption: it outranks a motion's wording
 in the minutes (a "first reading" motion on the day the signed bylaw says it was adopted means it was adopted), so a
 statement that the bylaw was adopted on that date is supported, and one that it only got a first reading is
-contradicted.
+contradicted. A BYLAW COPY without certified dates is not evidence of adoption.
 A SOURCE line is from outside Council's record: the City's own publication, or someone else's report (it says who).
 It supports only a statement that carries that attribution ("Victoria News reported the City paid about $2.2M";
 "the City said in a news release…"): the same fact stated as Council's own doing, with no attribution, is
@@ -286,7 +356,11 @@ ${records}`;
 export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: { warning: string | null }): Promise<PageFlag[]> {
   const input = await claimsAndRecords(supabase, path, page);
   const matter = path.startsWith("/matters/") && page && !Array.isArray(page) ? page : null;
-  const warn = (why: string) => { if (coverage && matter) coverage.warning = "Couldn’t verify " + why; };
+  const warnings = new Set<string>();
+  const warn = (why: string) => {
+    warnings.add(why);
+    if (coverage && matter) coverage.warning = "Couldn’t verify " + [...warnings].join(" ");
+  };
   if (!input || !input.claims.length || !input.records) {
     warn("this topic: no supporting records were found for its statements.");
     return [];
@@ -303,32 +377,72 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
         input.claims.some(c => !checked.has(c.id))) throw new Error("Studio did not verify every statement");
   }
-  const unknown = result.data.verdicts.filter(v => v.verdict === "cannot_check");
-  if (unknown.length) warn("all statements. " + unknown[0].reason);
+  reviewTrace("page_verify", result.data.verdicts.map(({ id, verdict }) => ({ id, verdict })));
   const byId = new Map(input.claims.map((c) => [c.id, c]));
-  const doubted = result.data.verdicts.filter((v) => (v.verdict === "not_in_record" || v.verdict === "contradicted") && byId.has(v.id));
-  // Before anything is flagged, the reviewer researches it in all of the City's records: a figure missing from the
-  // records filed on this page is often in a report filed under another meeting, or said on video.
-  const findings = await mapLimit(doubted, 4, (v) => research(supabase,
-    `Does the City's record support this statement on ${path}: "${byId.get(v.id)!.text}"?`,
-    `The records filed on this page ${v.verdict === "contradicted" ? "seem to contradict it" : "don't contain it"}: ${v.reason}` +
-      `${v.source ? ` They say: "${v.source}"` : ""}`).catch(() => null));
-  const flags: PageFlag[] = doubted.flatMap((v, i) => {
+  const doubted = result.data.verdicts.filter((v) => v.verdict !== "supported" && byId.has(v.id));
+  // Ask independently, not to defend the first model's finding or suggested fix. Incomplete records
+  // and cannot_check need research as much as an apparent contradiction.
+  const findings = await mapLimit(doubted, 4, async (v) => {
     const claim = byId.get(v.id)!;
-    const found = findings[i];
-    if (found?.verdict === "supported") return [];
-    const contradicted = found?.verdict === "contradicted" || (!found && v.verdict === "contradicted");
-    const said = found?.quote ? `${found.quote}${found.ref ? ` (${found.ref})` : ""}` : v.source;
+    const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1]) || undefined;
+    const entry = matter?.entries.find(e => e.key === claim.key)?.text;
+    try {
+      const finding = await research(supabase,
+        `Does the City's record support this statement on ${path}: "${claim.text}"?`,
+        "Find the dated record for this exact claim. A missing passage is not a contradiction.",
+        10, undefined, CHECK_STATEMENT, undefined, { matterId: input.matterId, itemId, entry });
+      if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
+      const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref));
+      const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
+      const match = cited.find(r => quoteBacked(finding.quote, r.record));
+      return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
+    } catch { return { finding: null, record: "" }; }
+  });
+  const questions: CitationQuestion[] = findings.flatMap(({ finding, record }, i) => {
+    if (!finding || finding.verdict === "not_found") return [];
+    const v = doubted[i];
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text,
+      relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
+      quote: finding.quote, record, heading: record.split("\n")[0] };
+    // The original verify model wrote a fix before research had even started. It must independently
+    // follow from the verified contradictory source, not simply inherit the earlier suggestion.
+    return [proof, ...(finding.verdict === "contradicted" && v.fix ? [{
+      ...proof, id: v.id + ":fix", relation: "correction" as const,
+      claim: `Original statement: ${byId.get(v.id)!.text}. Correction: ${v.fix}`,
+    }] : [])];
+  });
+  const proofs = await checkCitations(questions);
+  const flags: PageFlag[] = doubted.flatMap<PageFlag>((v, i) => {
+    const claim = byId.get(v.id)!;
+    const found = findings[i].finding;
+    const verified = proofs.get(v.id) === "states";
+    reviewTrace("research_verdict", { id: v.id, verdict: found?.verdict ?? "not_found", verified, ref: found?.ref ?? null });
+    if (verified && found?.verdict === "supported") return [];
+    const contradicted = verified && found?.verdict === "contradicted";
+    if (!contradicted) {
+      warn("all statements; some sources could not be established.");
+      const explanation = "No source establishing or contradicting this statement was verified. Find the source; do not remove or rewrite the statement on this basis.";
+      return [{ key: claim.key, problem: "unsupported" as const, verdict: null, reason: "Find the source. " + explanation,
+        excerpt: claim.text, research: { verdict: "not_found" as const, explanation, quote: null, ref: null, verified: false } }];
+    }
+    const explanation = found.explanation;
     return [{
-      key: claim.key, problem: "unsupported" as const, verdict: null, fix: v.fix,
-      reason: `${contradicted ? "Contradicted by the record" : "Not in the record"}: ${found ? found.explanation : v.reason}` +
-        `${said ? ` The record says: “${said}”` : ""}${found ? " (searched all of the City's records)" : ""}`,
+      key: claim.key, problem: "unsupported" as const, verdict: null,
+      ...(v.fix && proofs.get(v.id + ":fix") === "states" ? { fix: v.fix } : {}),
+      reason: `Contradicted by the record: ${explanation} The record says: “${found.quote}” (${found.ref}).`,
       excerpt: claim.text,
-      ...(found ? { research: { verdict: found.verdict, explanation: found.explanation, quote: found.quote, ref: found.ref } } : {}),
+      research: { verdict: "contradicted" as const, explanation, quote: found.quote, ref: found.ref, verified: true },
     }];
   });
-  // The same entry can also have an unrelated reader flag. Never let that hide a record discrepancy.
-  return [...flags, ...gaps.filter(g => !flags.some(f => f.key === g.key && f.key !== null && f.research?.verdict === "contradicted"))];
+  const unverified = flags.filter(f => f.research?.verdict === "not_found").length;
+  const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
+  const checkedCount = input.claims.length - missingVerdicts;
+  reviewTrace("verification_coverage", { checked: checkedCount, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
+  if (warnings.size || unverified || missingVerdicts) {
+    warn(`Checked ${checkedCount} of ${input.claims.length} submitted claims; ${unverified + missingVerdicts} remain unverified.${input.uncovered ? ` ${input.uncovered} claims lacked initial record coverage.` : ""}`);
+  }
+  // Distinct verified discrepancies can share an entry key. Preserve them all.
+  return [...flags, ...gaps];
 }
 
 /** Run `fn` over `items` with at most `limit` running at once, results in order. */
@@ -348,5 +462,16 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
 export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal): Promise<Map<string, { verdict: string; reason: string }>> {
   if (!claims.length || !records) return new Map();
   const { data } = await getAiClient().json({ stage: "review", prompt: verifyPrompt(claims, records), schema: VerifySchema, schemaName: "page_recheck", signal });
-  return new Map(data.verdicts.map((v) => [v.id, { verdict: v.verdict, reason: v.reason }]));
+  const byId = new Map(claims.map(c => [c.id, c]));
+  const proofs = await checkCitations(data.verdicts.flatMap(v =>
+    byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records,
+      relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
+    }] : []), signal);
+  return new Map(claims.map(c => {
+    const vs = data.verdicts.filter(v => v.id === c.id);
+    const v = vs.length === 1 ? vs[0] : null;
+    return [c.id, v && proofs.get(c.id) === "states" ? { verdict: v.verdict, reason: v.reason } :
+      { verdict: "cannot_check", reason: "The re-check could not establish this statement from a verified quotation." }];
+  }));
 }
