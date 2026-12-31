@@ -937,6 +937,15 @@ export interface KeyVotes {
   vote_split: string | null;
 }
 
+export interface LangfordInferenceRequests {
+  answer: Json | null;
+  claimed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Generated<Timestamp>;
+  id: Generated<string>;
+  payload: Json | null;
+}
+
 export interface MatterEvidence {
   agenda_item_id: Int8 | null;
   confidence: Generated<Numeric>;
@@ -1852,6 +1861,7 @@ export interface DB {
   hidden_pages: HiddenPages;
   key_statements: KeyStatements;
   key_votes: KeyVotes;
+  "langford_inference.requests": LangfordInferenceRequests;
   matter_evidence: MatterEvidence;
   matter_links: MatterLinks;
   matter_merge_proposals: MatterMergeProposals;
