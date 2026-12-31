@@ -1,3 +1,5 @@
+import { matterContinuation } from "./matter-continuation.server";
+import { compareEvents, extractEvents, laterText, reportRecords } from "./matter-outcomes.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiRequestContext } from "./ai/usage-sink.server";
@@ -84,7 +86,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
   const each = async <T,>(build: (ids: number[], from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>) =>
     (await Promise.all(chunks.map((ids) => fetchAll<T>((from, to) => build(ids, from, to))))).flat();
   const [items, motions, docs, sections] = await Promise.all([
-    each<any>((ids, from, to) => supabase.from("agenda_items").select("id, meeting_id, title, plain_english_summary, meetings(meeting_date)").in("id", ids).order("id").range(from, to)),
+    each<any>((ids, from, to) => supabase.from("agenda_items").select("id, meeting_id, title, plain_english_summary, meetings(meeting_date, title)").in("id", ids).order("id").range(from, to)),
     each<any>((ids, from, to) => supabase.from("motions").select("id, agenda_item_id, text_content, result, disposition, mover, seconder, meta, votes(person_id, vote)").in("agenda_item_id", ids).order("id").range(from, to)),
     each<any>((ids, from, to) => supabase.from("extracted_documents").select("agenda_item_id, title, key_facts").in("agenda_item_id", ids).order("id").range(from, to)),
     each<any>((ids, from, to) => supabase.from("document_sections").select("id, agenda_item_id, section_title, section_text, section_order").in("agenda_item_id", ids)
@@ -110,7 +112,12 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
   const shown = new Map<string, number>();  // an unattached section already given in full -> the item it was given under
   for (const item of items) {
     const meeting = Array.isArray(item.meetings) ? item.meetings[0] : item.meetings;
-    const lines = [`ITEM ${item.id} (${meeting?.meeting_date ?? "date unknown"}): ${String(item.title || "").split("\n")[0]}`];
+    // Council minutes often file a decision under the name of the referring committee.
+    // Supply the body that actually met, independently of the heading.
+    const title = String(item.title || "").split("\n")[0];
+    const authority = meeting?.title && /committee/i.test(title)
+      ? `[Meeting: ${meeting.title}; the agenda heading below is not the voting body] ` : "";
+    const lines = [`ITEM ${item.id} (${meeting?.meeting_date ?? "date unknown"}): ${authority}${title}`];
     for (const m of motions.filter((m) => m.agenda_item_id === item.id)) {
       const counts = completeVoteCounts(m);
       const opposed = (m.votes || []).filter((v: any) => v.vote === "No").length;
@@ -186,11 +193,12 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 }
 
 /** The statements a page makes and the records behind them, for a topic or a meeting page; null for others. */
-export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string } | null> {
+export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   if (topic) {
-    const { data: m } = await supabase.from("matters").select("id, plain_english_summary, meta").eq("slug", topic).maybeSingle();
+    const { data: m, error: readError } = await supabase.from("matters").select("id, plain_english_summary, meta").eq("slug", topic).maybeSingle();
+    if (readError) throw new Error("Could not load the topic");
     if (!m) return null;
     const meta = (m.meta || {}) as Record<string, any>;
     const ids = await topicItemIds(supabase, m.id);
@@ -213,7 +221,16 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
         .filter(([id]) => records.covered.has(Number(id)))
         .map(([id, t]) => ({ id: `line-${id}`, key: `agenda-${id}`, text: `Timeline line for item ${id}: ${t}` })));
     }
-    return { claims: checkable, records: [records.text, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
+    // The independent chronology gets raw records only, never the topic's draft text.
+    const story = page && !Array.isArray(page) && getAiRequestContext()?.staffStudio;
+    const [reports, later] = story ? await Promise.all([
+      reportRecords(supabase, m.id, page as ReadPage), matterContinuation(supabase, m.id),
+    ]) : ["", ""];
+    const chronology = [records.text, reports, laterText(later)].filter(Boolean).join("\n\n");
+    const uncovered = page && !Array.isArray(page) ? page.entries.filter(e =>
+      /^agenda-\d+$/.test(e.key) && !records.covered.has(Number(e.key.slice(7)))).length : 0;
+    return { claims: checkable, uncovered, chronology: story ? chronology : undefined,
+      records: [chronology, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
   if (meeting) {
     const { data: mt } = await supabase.from("meetings").select("id, meta").eq("slug", meeting).maybeSingle();
@@ -245,7 +262,7 @@ a statement only a NOTES line backs is not_in_record ("only in a model-written s
   records simply don't reach that far.
 An outcome badge beside a motion refers to that particular motion, not the overall approval or completion of the project.
 The topic's status badge does refer to the topic as a whole. "No activity since" refers to the last recorded activity,
-not whether a project has been built or abandoned. Judge facts, not style. What follows from what something is, or from how a city council works, needs no record
+not whether a project has been built or abandoned. The report and bylaw parts of the same step may be folded together. Consider all motions for the same bylaw at the same meeting. Do not confuse a separate hearing with a vote. Judge facts, not style. What follows from what something is, or from how a city council works, needs no record
 (development cost charges pay for growth's roads and parks; a public hearing is where residents speak; a bylaw
 adopted is in force): call it supported. Check what is specific to this item: its numbers, dates, places, steps,
 purpose and outcome. Quote the record's words in "source" whenever you can.
@@ -266,9 +283,19 @@ ${records}`;
 }
 
 /** Flags for the page's statements that its records don't back. Empty when the page has no checkable statements. */
-export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<PageFlag[]> {
+export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: { warning: string | null }): Promise<PageFlag[]> {
   const input = await claimsAndRecords(supabase, path, page);
-  if (!input || !input.claims.length || !input.records) return [];
+  const matter = path.startsWith("/matters/") && page && !Array.isArray(page) ? page : null;
+  const warn = (why: string) => { if (coverage && matter) coverage.warning = "Couldn’t verify " + why; };
+  if (!input || !input.claims.length || !input.records) {
+    warn("this topic: no supporting records were found for its statements.");
+    return [];
+  }
+  const events = input.chronology ? await extractEvents(input.chronology, () => warn("every outcome against a source passage.")) : [];
+  if (input.uncovered || (input.chronology && !events.length)) {
+    warn("every outcome from the available records.");
+  }
+  const gaps = matter && events.length ? await compareEvents(events, matter) : [];
   const prompt = verifyPrompt(input.claims, input.records);
   const result = await getAiClient().json({ stage: "verify", prompt, schema: VerifySchema, schemaName: "page_verify" });
   if (getAiRequestContext()?.staffStudio) {
@@ -276,6 +303,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
         input.claims.some(c => !checked.has(c.id))) throw new Error("Studio did not verify every statement");
   }
+  const unknown = result.data.verdicts.filter(v => v.verdict === "cannot_check");
+  if (unknown.length) warn("all statements. " + unknown[0].reason);
   const byId = new Map(input.claims.map((c) => [c.id, c]));
   const doubted = result.data.verdicts.filter((v) => (v.verdict === "not_in_record" || v.verdict === "contradicted") && byId.has(v.id));
   // Before anything is flagged, the reviewer researches it in all of the City's records: a figure missing from the
@@ -284,7 +313,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     `Does the City's record support this statement on ${path}: "${byId.get(v.id)!.text}"?`,
     `The records filed on this page ${v.verdict === "contradicted" ? "seem to contradict it" : "don't contain it"}: ${v.reason}` +
       `${v.source ? ` They say: "${v.source}"` : ""}`).catch(() => null));
-  return doubted.flatMap((v, i) => {
+  const flags: PageFlag[] = doubted.flatMap((v, i) => {
     const claim = byId.get(v.id)!;
     const found = findings[i];
     if (found?.verdict === "supported") return [];
@@ -298,6 +327,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       ...(found ? { research: { verdict: found.verdict, explanation: found.explanation, quote: found.quote, ref: found.ref } } : {}),
     }];
   });
+  // The same entry can also have an unrelated reader flag. Never let that hide a record discrepancy.
+  return [...flags, ...gaps.filter(g => !flags.some(f => f.key === g.key && f.key !== null && f.research?.verdict === "contradicted"))];
 }
 
 /** Run `fn` over `items` with at most `limit` running at once, results in order. */

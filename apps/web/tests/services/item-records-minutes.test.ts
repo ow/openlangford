@@ -186,3 +186,12 @@ describe("visible matter agenda claims", () => {
     expect(visibleAgendaClaims(special.entries, new Set([1674]))[1].text).toContain('Council approved "A" & B.');
   });
 });
+
+it("distinguishes a topic with no linked records from a clean review", async () => {
+  const review = {warning: null as string | null};
+  const page = readPage('<main><h1>Community services</h1><ol><li id="timeline-mention-9">Presentation</li></ol></main>');
+  const db = fakeSupabase({matters:[{id:4000,slug:"services",plain_english_summary:"The committee heard a presentation.",meta:{}}]});
+  const flags = await verifyAgainstRecords(db,"/matters/services",page,review);
+  expect(flags).toEqual([]);
+  expect(review.warning).toContain("Couldn’t verify");
+});

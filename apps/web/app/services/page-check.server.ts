@@ -292,7 +292,7 @@ async function pendingSuggestions(supabase: SupabaseClient, matterId: number | n
 /** The check itself, without saving: what `checkPage` would store. The gold-set runner (scripts/gold-checks.ts)
  * scores it against staff's ratings without touching the page's review. */
 export async function runCheck(supabase: SupabaseClient, origin: string, path: string): Promise<{
-  page: ReadPage; flags: PageFlag[]; history: PageFlag[]; summary: string; page_issue: string | null; model: string; guidanceVersion: number | null;
+  coverage: string | null; page: ReadPage; flags: PageFlag[]; history: PageFlag[]; summary: string; page_issue: string | null; model: string; guidanceVersion: number | null;
 }> {
   const page = readPage(await renderPage(origin, path));
   const kind = reviewKind(path);
@@ -309,7 +309,8 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
-  const verifying = verifyAgainstRecords(supabase, path, page).catch((error) => {
+  const coverage = { warning: null as string | null };
+  const verifying = verifyAgainstRecords(supabase, path, page, coverage).catch((error) => {
     if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
@@ -357,7 +358,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
         return { key: f.key, problem: f.problem, reason: f.reason, fix: f.fix, excerpt: (f.key && byKey.get(f.key)) || page.heading,
           verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
       }),
-    ...unsupported.filter(f => !result.data.flags.some(c => c.key === f.key && (f.key !== null || c.problem === "wrong_detail"))).map(f => {
+    ...unsupported.filter(f => !result.data.flags.some(c => c.key === f.key && c.problem === f.problem)).map(f => {
       const before = priorFlags.find(p => decidedFlag(p) && same(p, f));
       return { ...f, verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
     }),
@@ -380,15 +381,18 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   flags.push(...agreedStillOpen(priorFlags, flags, (key) => byKey.get(key)));
   const dropped = priorFlags.filter(p => decidedFlag(p) && p.problem !== "editor_issue" && !flags.some(f => same(f, p)));
   const history = [...((prior?.ai_rated_history || []) as PageFlag[]), ...dropped].slice(-50);
-  return { page, flags, history, summary: result.data.summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
+  const summary = coverage.warning && !flags.length
+    ? coverage.warning.split(". ").slice(1).join(". ") || "Some statements lack supporting records. Check them against the original documents."
+    : unsupported.length ? "The source check found discrepancies. See the records below." : result.data.summary;
+  return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
 }
 
 export async function checkPage(supabase: SupabaseClient, origin: string, path: string): Promise<PageCheck> {
-  const { page, flags, history, summary, page_issue, model, guidanceVersion } = await runCheck(supabase, origin, path);
+  const { page, flags, history, summary, page_issue, model, guidanceVersion, coverage } = await runCheck(supabase, origin, path);
   const checked_at = new Date().toISOString();
   const { error } = await supabase.from("page_reviews").upsert({
     path, kind: reviewKind(path), title: page.heading || page.title || null,
-    ai_flags: flags, ai_rated_history: history, ai_page_issue: null, ai_summary: summary,
+    ai_flags: flags, ai_rated_history: history, ai_page_issue: coverage, ai_summary: summary,
     ai_guidance_version: guidanceVersion,
     ai_entries: page.entries.length, ai_model: model, ai_checked_at: checked_at,
   }, { onConflict: "path" });

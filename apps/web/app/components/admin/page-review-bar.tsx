@@ -285,8 +285,9 @@ export function PageReviewBar() {
   const count = open_ + suggestions.length;
   const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
   const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
+  const partial = review?.ai_page_issue?.startsWith("Couldn’t verify");
   const checkLabel = failedCheck ? "Retry" : fixing ? "Fixing…" : review?.status === "fixed" ? "Confirm"
-    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? "Checked" : "Check";
+    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? (partial ? "Unverified" : "Checked") : "Check";
   const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries`
     : canExpand ? "Show review details" : "Check this page";
   const markReviewed = () => {
@@ -303,7 +304,7 @@ export function PageReviewBar() {
           <div className="mb-3 flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-zinc-900">
-                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? "No problems flagged"
+                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? (partial ? "Couldn’t verify" : "No problems flagged")
                   : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : `All ${flags.length} ${flags.length === 1 ? "flag" : "flags"} resolved`}
               </div>
               {review?.ai_checked_at && (
@@ -394,8 +395,8 @@ export function PageReviewBar() {
                   </div>
                 </form>
               )}
-              {review?.ai_page_issue && !(review.agent_at && review.ai_checked_at && review.agent_at > review.ai_checked_at) && (
-                <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900">Whole page: {plainKeys(review.ai_page_issue)}</p>
+              {review?.ai_page_issue && (!partial || flags.length > 0) && !(review.agent_at && review.ai_checked_at && review.agent_at > review.ai_checked_at) && (
+                <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900">{!partial && "Whole page: "}{plainKeys(review.ai_page_issue)}</p>
               )}
               {undecidedFlags.length + undecidedFound.length >= 2 && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-600" aria-live="polite">

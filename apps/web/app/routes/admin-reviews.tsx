@@ -166,7 +166,8 @@ export default function AdminReviews({ loaderData }: Route.ComponentProps) {
                       </span>
                     )}
                     {r.ai_checked_at && (
-                      flags.length === 0 ? <span className="text-zinc-500">Checked, no flags</span>
+                      flags.length === 0 && r.ai_page_issue?.startsWith("Couldn’t verify") ? <span className="text-amber-700">Couldn’t verify</span>
+                        : flags.length === 0 ? <span className="text-zinc-500">Checked, no flags</span>
                         : open === 0 ? <span className="text-emerald-700">{flags.length} {flags.length === 1 ? "flag" : "flags"}, all resolved</span>
                         : <span className="text-amber-700">{open} of {flags.length} {flags.length === 1 ? "flag" : "flags"} open{unrated ? ` · ${unrated} unrated` : ""}</span>
                     )}
