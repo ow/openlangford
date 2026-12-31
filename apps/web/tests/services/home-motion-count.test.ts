@@ -75,3 +75,25 @@ it("selects the newest valid public recording recap and does not use agenda text
   expect(home.recentMeeting).not.toHaveProperty("recap");
   expect(home.recentMeetingStats).toMatchObject({ totalMotions: 0, motionsPassed: 0, dividedVotes: 0 });
 });
+
+it("holds back a finished meeting's text when its highlights were written before the minutes", async () => {
+  const meeting = { id: 42, has_minutes: true, has_transcript: true, summary: "- Council will consider the contract.",
+    headlines: { points: [{ text: "Council will consider the contract.", headline: "Contract up for discussion" }] } };
+  const home = (highlights: unknown) => getHomeData(createClient("https://example.supabase.co", "synthetic-key", {
+    auth: { persistSession: false },
+    global: {
+      fetch: async (input) => {
+        const { pathname, searchParams } = new URL(String(input));
+        if (pathname.endsWith("/meetings") && searchParams.get("meeting_date")?.startsWith("lte.")) return Response.json([{ ...meeting, highlights }]);
+        if (pathname.endsWith("/rpc/page_hidden")) return Response.json(false);
+        return Response.json([]);
+      },
+    },
+  }));
+  const bullets = ["Council will consider the contract."];
+
+  expect((await home({ bullets, from_minutes: false })).recentMeeting).toMatchObject({ id: 42, summary: null, highlights: null, headlines: null });
+  // Written with the minutes in, or before the stamp existed: shown as before.
+  expect((await home({ bullets, from_minutes: true })).recentMeeting).toMatchObject({ summary: meeting.summary, highlights: { bullets }, headlines: meeting.headlines });
+  expect((await home({ bullets })).recentMeeting).toMatchObject({ summary: meeting.summary, highlights: { bullets } });
+});

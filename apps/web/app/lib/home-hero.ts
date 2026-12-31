@@ -134,7 +134,8 @@ function dayWord(inDays: number, date: string, startTime?: string | null): strin
 
 function voteLabel(d: HeroDecision): string {
   const outcome = normalizeMotionResult(d.result);
-  const label = outcome ? OUTCOME_LABELS[outcome] : d.result;
+  // An outcome outside the usual four ("NO SECONDER") reads as a sentence, as its badge does elsewhere.
+  const label = outcome ? OUTCOME_LABELS[outcome] : d.result.trim().charAt(0).toUpperCase() + d.result.trim().slice(1).toLowerCase();
   if (d.voteCoverage === "reconstructed_complete" && d.yesCount + d.noCount > 0) {
     return `${label} ${d.yesCount}–${d.noCount}`;
   }

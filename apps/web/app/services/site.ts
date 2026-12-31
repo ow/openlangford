@@ -232,10 +232,13 @@ async function loadHomeData(supabase: SupabaseClient, municipalityMeta?: any, mu
         continue;
       }
       if (hidden.data) continue;
+      // The pipeline stamps highlights with whether the minutes were in when it wrote them. Text from before
+      // them (minutes entered by hand, say) still describes the agenda, and so do its summary and headlines.
+      const preMinutes = candidate.has_minutes && (candidate.highlights as { from_minutes?: unknown } | null)?.from_minutes === false;
       recentMeeting = {
         ...candidate,
         // Drop agenda-era text and project only the headline/summary from the reviewed recap.
-        ...(recap ? { summary: null, highlights: null, headlines: null } : {}),
+        ...(recap || preMinutes ? { summary: null, highlights: null, headlines: null } : {}),
         recordingOutcomes: recap?.entries.map(({ itemId, title, text }) => ({ itemId, title, text })) ?? null,
       };
       break;

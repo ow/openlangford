@@ -151,6 +151,15 @@ def test_an_empty_revision_never_replaces_a_draft_with_bullets(monkeypatch):
     assert out and out["bullets"][0].startswith("Approved")
 
 
+def test_highlights_record_whether_the_minutes_were_in(monkeypatch):
+    meeting = {"id": 1, "status": "Completed", "summary": "- Will consider X.", "meeting_date": "2026-12-08"}
+    monkeypatch.setattr(mh.ai, "json", lambda *a, **k: H(["Council will consider X."], "Council will consider X."))
+    monkeypatch.setattr(mh, "_load", lambda sb, mid: (meeting, [], {}, []))
+    assert mh.generate(MagicMock(), 1)["from_minutes"] is False
+    monkeypatch.setattr(mh, "_load", lambda sb, mid: ({**meeting, "has_minutes": True}, [], {}, []))
+    assert mh.generate(MagicMock(), 1)["from_minutes"] is True
+
+
 def test_write_retries_when_meta_changed_underneath():
     sb, table = _supabase({}, ["t1", "t2"], [[], [{"id": 7}]])
     assert mh.write_highlights(sb, 7, {"bullets": ["a."]})

@@ -7,7 +7,7 @@ motions and agenda items, into ``meetings.meta.highlights``::
 
     {"bullets": ["...", "..."],
      "links": [[{"text": "2609 Sooke Road", "agenda_item_id": 123}], []],
-     "description": "May 19, 2026: ...", "version": "2"}
+     "description": "May 19, 2026: ...", "version": "2", "from_minutes": true}
 
 ``bullets`` are 2–4 one-sentence outcomes, most significant first (plain strings,
 so readers of version 1 keep working). ``links`` is aligned with ``bullets``:
@@ -15,6 +15,9 @@ so readers of version 1 keep working). ``links`` is aligned with ``bullets``:
 in reading order, non-overlapping, at most 3) and the agenda item of the same
 meeting each is about; the web turns them into ``#item-{id}`` anchors.
 ``description`` is one sentence of at most 155 characters for SEO and share cards.
+``from_minutes`` says whether the meeting had its minutes when this was written. Highlights written
+before them describe the agenda or the recording, so the home page holds them back once the
+minutes are in, until this stage runs again.
 The summary is never touched (ingest rewrites it; it stays the source).
 
 ``meta`` is shared with other writers (posters, calendar, …), so only the
@@ -476,7 +479,9 @@ def generate(supabase: Client, meeting_id: int) -> dict | None:
         ).strip()
         result = Highlights(bullets=result.bullets, description=shorter or result.description)
     out = clean(result, meeting["meeting_date"], {a["id"] for a in items})
-    return out if out["bullets"] else None
+    if not out["bullets"]:
+        return None
+    return {**out, "from_minutes": bool(meeting.get("has_minutes"))}
 
 
 def write_highlights(supabase: Client, meeting_id: int, highlights: dict | None, *, attempts: int = 4) -> bool:

@@ -373,7 +373,10 @@ export async function fixMeetingPage(supabase: SupabaseClient, origin: string, p
       const { data: fresh } = await supabase.from("meetings").select("meta").eq("id", meeting.id).single();
       const current = { ...((fresh?.meta || {}) as Record<string, any>) };
       const manual = { ...(current.manual || {}) };
-      const stored = newDescription !== null ? { ...newHighlights, description: newDescription } : newHighlights;
+      // A person's version is no longer the pipeline's draft from before the minutes (from_minutes: false), which
+      // the home page holds back; the pipeline never replaces a hand edit, so the stamp would stay for good.
+      const { from_minutes: _draftStamp, ...reviewed } = newHighlights as Highlights & { from_minutes?: boolean };
+      const stored = newDescription !== null ? { ...reviewed, description: newDescription } : reviewed;
       manual.highlights = { by: requester.id, at, auto: manual.highlights?.auto ?? current.highlights ?? null };
       const { error } = await supabase.from("meetings").update({ meta: { ...current, highlights: stored, manual } }).eq("id", meeting.id);
       if (error) { left.push("Couldn't save the highlights."); claims.splice(0, claims.length, ...claims.filter((c) => c.id.startsWith("item-"))); pageFixed = false; }
