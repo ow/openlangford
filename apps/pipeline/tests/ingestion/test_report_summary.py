@@ -108,3 +108,23 @@ def test_archive_uses_one_linked_report_and_never_crosses_titles(monkeypatch):
     selected.data.append({"id": 124})
     instance.apply(ITEM, {**ITEM, "id": 81}, fields)
     client.post.assert_called_once()
+
+
+def test_equivalent_cost_and_ratio_formatting_is_not_a_new_number():
+    report = "The plan cost $6,415.00 at a ratio of 1:750."
+    summary = "The plan cost $6,415 to maintain staffing at a ratio of one officer per 750 residents, according to the report."
+    assert writer.validate({"summary": summary, "evidence": [1]}, report) == summary
+    assert writer.validate({"summary": summary.replace("750", "751"), "evidence": [1]}, report) is None
+    assert writer.validate({"summary": summary.replace("$6,415", "$6,415.50"), "evidence": [1]}, report) is None
+
+
+def test_prose_quantities_preserve_percentages_and_time_of_day():
+    assert writer._numbers("ten percent; 10 a.m.; $1,001,462.00") == writer._numbers("10%; 10:00am; $1001462")
+    assert writer._numbers("2:00pm") != writer._numbers("2 a.m.")
+    assert writer._numbers("six percent") != writer._numbers("6")
+
+
+def test_money_scale_is_significant():
+    assert writer._numbers("$5.88 million") == writer._numbers("$5,880,000")
+    assert writer._numbers("$82.4M") == writer._numbers("$82,400,000")
+    assert writer._numbers("$82.4 million") != writer._numbers("$82.4")

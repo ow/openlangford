@@ -2352,6 +2352,7 @@ class MeetingIngester:
         if not dry_run and not canonical_cached_refresh and report_summary.enabled():
             report_writer = report_summary.for_meeting(
                 self.supabase, folder_path, published=agenda_sources, excerpts=agenda_excerpts,
+                meeting_date=meeting_data.get("meeting_date"),
             )
 
         # Rows already bound to an earlier refined item of this run.
