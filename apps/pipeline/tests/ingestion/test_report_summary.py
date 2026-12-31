@@ -1,0 +1,110 @@
+import json
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+from pipeline.ingestion import report_summary as writer
+from pipeline.ingestion.escribe_attachments import Attachment
+
+ITEM = {"title": "Officer staffing", "item_order": "4.5"}
+LINK = {"url": "https://pub-langford.escribemeetings.com/filestream.ashx?DocumentId=123"}
+SOURCE = (Attachment("123", "staff.pdf", ITEM["title"], "AgendaItem3", "4.5"), LINK)
+QUOTE = "The current plan includes two more officers at $400,585."
+REPORT = "Staff Report to Committee of the Whole\n" + QUOTE + "\nThe department requested five instead. " * 10
+SUMMARY = "The department requested five more officers instead of the two in the current plan. Staff estimated the cost of two at $400,585."
+ANSWER = {"summary": SUMMARY, "evidence": [1]}
+
+
+def build(monkeypatch, answer=ANSWER):
+    session = MagicMock()
+    client = session.return_value.__enter__.return_value
+    client.post.return_value.json.return_value = {
+        "model": writer.MODEL, "done_reason": "stop", "message": {"content": json.dumps(answer)},
+    }
+    monkeypatch.setattr(requests, "Session", session)
+    return client
+
+
+def test_local_only_and_opt_in(monkeypatch):
+    monkeypatch.delenv("REPORT_SUMMARY_MODEL", raising=False)
+    assert not writer.enabled()
+    monkeypatch.setenv("REPORT_SUMMARY_MODEL", writer.MODEL)
+    assert writer.enabled()
+    client = build(monkeypatch)
+    fields = {"meta": {"key_quotes": []}}
+    instance = writer.ReportWriter(None, ".", published=[SOURCE], excerpts={LINK["url"]: REPORT})
+    instance.apply(ITEM, None, fields)
+    assert fields["plain_english_summary"] == SUMMARY
+    assert fields["meta"]["key_quotes"] == []
+    assert fields["meta"]["report_summary"]["model"] == writer.MODEL
+    assert client.post.call_args.args == ("http://127.0.0.1:11434/api/chat",)
+    assert client.trust_env is False
+    assert client.post.call_args.kwargs["allow_redirects"] is False
+    again = {"meta": {}}
+    instance.apply(ITEM, fields, again)
+    assert again["plain_english_summary"] == SUMMARY
+    client.post.assert_called_once()
+
+
+@pytest.mark.parametrize("change", [
+    {"summary": SUMMARY.replace("$400,585", "$400,586")},
+    {"summary": SUMMARY.replace("requested", "approved")},
+    {"evidence": ["The report never said this."]},
+    {"evidence": [99]}, {"evidence": []}, {"summary": None}, {"summary": "Report received."},
+])
+def test_fail_closed(change):
+    assert writer.validate({**ANSWER, **change}, REPORT) is None
+
+
+def test_never_guess_or_overwrite_manual(monkeypatch):
+    client = build(monkeypatch)
+    instance = writer.ReportWriter(None, ".", published=[SOURCE], excerpts={LINK["url"]: REPORT})
+    fields = {"meta": {}, "plain_english_summary": "Original."}
+    instance.apply(ITEM, {"meta": {"manual": {"summary": {}}}}, fields)
+    instance.apply({**ITEM, "item_order": "4.6"}, None, fields)
+    instance.apply({**ITEM, "title": "New fire station"}, None, fields)
+    instance.published = [SOURCE, SOURCE]
+    instance.apply(ITEM, None, fields)
+    instance.excerpts.clear()
+    instance.apply(ITEM, None, fields)
+    client.post.assert_not_called()
+    assert fields == {"meta": {}, "plain_english_summary": "Original."}
+
+
+def test_local_outage_does_not_stop_ingest_or_retry_per_item(monkeypatch):
+    client = build(monkeypatch)
+    client.post.side_effect = requests.Timeout()
+    instance = writer.ReportWriter(None, ".", published=[SOURCE], excerpts={LINK["url"]: REPORT})
+    fields = {"meta": {}, "plain_english_summary": "Original."}
+    for _ in range(2):
+        instance.apply(ITEM, None, fields)
+    client.post.assert_called_once()
+    assert fields["plain_english_summary"] == "Original."
+
+
+def test_number_in_an_uncited_passage_does_not_count():
+    text = REPORT + " x" * 300 + " Cost might be $500,000."
+    assert writer.validate({**ANSWER, "summary": SUMMARY.replace("$400,585", "$500,000")}, text) is None
+
+
+def test_archive_uses_one_linked_report_and_never_crosses_titles(monkeypatch):
+    client = build(monkeypatch)
+    db = MagicMock()
+    docs, sections = MagicMock(), MagicMock()
+    db.table.side_effect = {"extracted_documents": docs, "document_sections": sections}.__getitem__
+    selected = docs.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value
+    selected.data = [{"id": 123}]
+    query = sections.select.return_value.eq.return_value.eq.return_value
+    query.order.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"section_text": REPORT}]
+    instance = writer.ReportWriter(db, ".", published=[])
+    fields = {"meta": {}}
+    instance.apply(ITEM, {"id": 81, "title": "Facility expansion"}, fields)
+    db.table.assert_not_called()
+    instance.apply(ITEM, {**ITEM, "id": 81}, fields)
+    assert fields["plain_english_summary"] == SUMMARY
+    sections.select.return_value.eq.assert_called_with("agenda_item_id", 81)
+    sections.select.return_value.eq.return_value.eq.assert_called_with("extracted_document_id", 123)
+    selected.data.append({"id": 124})
+    instance.apply(ITEM, {**ITEM, "id": 81}, fields)
+    client.post.assert_called_once()

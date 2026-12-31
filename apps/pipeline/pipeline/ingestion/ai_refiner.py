@@ -193,6 +193,10 @@ You are a City Council Data Analyst. Your goal is to create a perfect, relationa
      * New Business, Question Period (even if empty)
      * Closed Meeting Resolution, Rising Report
      * Adjournment (MUST include the adjournment motion)
+   - For each item with a matching staff report, lead plain_english_summary with the problem, finding or
+     concrete trade-off for residents. Compare the existing plan and proposed alternative (costs and dates
+     when supported). Distinguish requests from decisions. Identify the actual deciding body: a committee
+     recommendation is not Council approval. Never borrow another item's facts or just repeat the vote.
    - Use the item summary for the takeaway; use its description only for additional evidence, explanation or next steps.
      Do not repeat the summary verbatim or paraphrase it in the description.
    - Categorize items as "Procedural" if they are routine meeting management (e.g., Approval of Agenda, Adjournment). Use "Substantive" or specific categories (e.g., "Land Use", "Finance") for actual policy decisions.
