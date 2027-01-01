@@ -302,6 +302,25 @@ describe("matter shadow entry point", () => {
     expect(result.ledger.at(-1)?.cached).toBe(true);
     expect(tools.call.mock.calls.filter((c) => c[0] === "read")).toHaveLength(1);
   });
+  it("accepts OCR-joined THATCouncil in a read, but still requires the right figure", async () => {
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "read") return { ref: args.ref, text: "THATCouncil approve 17 lots.\nCARRIED." };
+        return { rows: [{ ref: "section:8" }] };
+      },
+    };
+    const quoted = (n: number) => ({
+      ...close,
+      steps: [{ ...step, action: "Council approved 17 lots.", quote: "THAT Council approve " + n + " lots. CARRIED." }],
+    });
+    const { result, requests } = await replay([read, quoted(18), quoted(17), answer, states, { findings: [issue] }], {
+      tools,
+    });
+    expect(requests[2].prompt).toContain("Read and quote verbatim");
+    expect(result.status).toBe("complete");
+    expect(result.verification).toEqual([{ id: "s1", ...states }]);
+    expect(result.notes.steps[0].quote).toContain("17 lots");
+  });
   it("blocks a carried recommendation to consider approval even if the model says approved", async () => {
     const proposed = { ...step, quote: "Council consider approving the conversion. CARRIED." };
     const tools = {

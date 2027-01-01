@@ -474,9 +474,7 @@ export async function investigateMatter(
     // heading or a search preview into quotable proof.
     for (const row of filed) if (typeof row.ref === "string") headers.set(row.ref, row);
     const sourceFor = (s: z.infer<typeof Step>) =>
-      passages
-        .get(s.ref)
-        ?.find((record) => String(record.text).includes(s.quote) && quoteBacked(s.quote, String(record.text)));
+      passages.get(s.ref)?.find((record) => quoteBacked(s.quote, String(record.text)));
     const rejectedSteps = new Map<string, string>();
     const missing = (second: boolean) => {
       const todo: string[] = [...rejectedSteps.values()];

@@ -42,3 +42,7 @@ node node_modules/.gold-checks.mjs --paths /matters/slug --arm investigator --re
 ```
 
 Replay substitutes a dummy DB URL/key, never invokes the original transport, and refuses missing responses; the page-level result fails even if a research helper swallows the error. A new adaptive query can be absent, so a request cassette is **not** itself a complete corpus. Keep the immutable source snapshot available to extend the cassette into a **new** file (never change an existing scored fixture). When any arm discovers a gap, complete the evidence set from that same snapshot and rerun all arms on its final hash. If the original snapshot is unavailable, mark incomplete rather than querying live data; no comparable score. For held-out promotion use frozen labels and the complete corpus, not a live capture. Save fixtures only to a private directory; evidence may include internal review notes.
+
+For a snapshot that retains the review and job **paths** for exclusions, generate the population using
+`psql -XAt -v ON_ERROR_STOP=1 -v municipality_id=1 -f tests/gold/eligible-matters.sql > population.json`
+with the local snapshot connection selected. Entry count is the number of filed items plus visible mentions and report references before display grouping. Explicitly exclude any other previously examined pages via the selection command. Keep temporary captures and assessments private, outside the repository.
