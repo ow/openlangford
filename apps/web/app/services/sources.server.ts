@@ -20,13 +20,13 @@ export type SourceTarget = { matterId?: number | null; propertyId?: number | nul
 const FIELDS = "id, origin, publisher, title, url, published_on, happened_on, headline, quote, note, hidden, archive_url, date_label:meta->>date_label, compact:meta->>compact, images:meta->images";
 
 /** The sources linked to a topic or an address, oldest first. */
-export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget): Promise<Source[]> {
+export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget, onIncomplete?: () => void): Promise<Source[]> {
   let q = supabase.from("source_links").select(`source_id, sources!inner(${FIELDS})`).eq("hidden", false).eq("sources.hidden", false);
   if (target.matterId) q = q.eq("matter_id", target.matterId);
   else if (target.propertyId) q = q.eq("property_id", target.propertyId);
   else return [];
   const { data, error } = await q;
-  if (error) { console.error("[sources] list failed:", error.message); return []; }
+  if (error) { onIncomplete?.(); console.error("[sources] list failed:", error.message); return []; }
   const seen = new Set<number>();
   return ((data || []) as any[])
     .map((row) => (Array.isArray(row.sources) ? row.sources[0] : row.sources) as Source)
@@ -35,12 +35,12 @@ export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget)
 }
 
 /** Sources for several topics at once (a property page shows its topics' sources too), keyed by topic. */
-export async function sourcesForMatters(supabase: SupabaseClient, matterIds: number[]): Promise<Map<number, Source[]>> {
+export async function sourcesForMatters(supabase: SupabaseClient, matterIds: number[], onIncomplete?: () => void): Promise<Map<number, Source[]>> {
   const out = new Map<number, Source[]>();
   if (!matterIds.length) return out;
   const { data, error } = await supabase.from("source_links").select(`matter_id, sources!inner(${FIELDS})`)
     .in("matter_id", matterIds).eq("hidden", false).eq("sources.hidden", false);
-  if (error) { console.error("[sources] list failed:", error.message); return out; }
+  if (error) { onIncomplete?.(); console.error("[sources] list failed:", error.message); return out; }
   for (const row of (data || []) as any[]) {
     const s = (Array.isArray(row.sources) ? row.sources[0] : row.sources) as Source;
     if (s) (out.get(row.matter_id) || out.set(row.matter_id, []).get(row.matter_id)!).push(s);

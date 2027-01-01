@@ -458,7 +458,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   reviewTrace("verify_input", { path, state, claims: input?.claims.length ?? 0, contexts: input?.contexts ? [...input.contexts.keys()] : null, incomplete: input?.incomplete ?? [] });
   const stopped = notComparedReason(path, state);
   if (stopped || !input) {
-    if (stopped) warn(stopped);
+    if (input?.contexts && input.incomplete?.length) warn(`Not every record could be read: ${input.incomplete.join("; ")}.`);
+    else if (stopped) warn(stopped);
     return [];
   }
   // Known gaps in what was retrieved: the comparison still runs, and the result is never reported as complete.
@@ -507,9 +508,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
       subject: subjectOf(claim), property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
-  const citationFailed = address ? () => warn("Independent citation verification did not finish.") : undefined;
+  const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
-  const initialSupport = await checkCitations(firstCited, addressSignal, citationFailed);
+  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
@@ -615,7 +616,11 @@ ${own}` : "";
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
   }
-  const proofs = await checkCitations(questions, addressSignal, citationFailed);
+  const finalCitationFailures = new Set<string>();
+  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined);
+  if (finalCitationFailures.size || [...initialCitationFailures].some(id => proofs.get(id) !== "states")) {
+    warn("Independent citation verification did not finish.");
+  }
   // A conflict can first surface in a follow-up, not just in the initial citations.
   if (address) for (const q of questions) {
     const conflict = contestedStep(q);

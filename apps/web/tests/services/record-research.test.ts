@@ -135,3 +135,29 @@ it.each(["retry", "no retry", "failed retry"])("distinguishes invalid query argu
   expect(finding.verdict).toBe("not_found");
   expect(errors).toBe(scenario === "retry" ? 0 : scenario === "failed retry" ? 2 : 1);
 });
+
+it.each(["disabled", "embedding failed", "no vector", "empty", "RPC error", "RPC rejected"])("tracks only real failed semantic prefetch work: %s", async scenario => {
+  const { setAiClientForTesting } = await import("../../app/services/ai/client.server");
+  const { prefetch } = await import("../../app/services/record-research.server");
+  setAiClientForTesting({
+    isConfigured: () => scenario !== "disabled",
+    embed: async () => {
+      if (scenario === "embedding failed") throw Error("offline");
+      if (scenario === "no vector") return [];
+      return [[0.25, 0.5]];
+    },
+  } as any);
+  let calls = 0, errors = 0;
+  const db = {
+    rpc: async () => {
+      calls++;
+      if (scenario === "RPC rejected") throw Error("offline");
+      return scenario === "RPC error" ? { data: null, error: { message: "offline" } } : { data: [], error: null };
+    },
+  } as any;
+  try {
+    await prefetch(db, "What happened?", "", null, () => errors++);
+    expect(calls).toBe(["disabled", "embedding failed", "no vector"].includes(scenario) ? 0 : 2);
+    expect(errors).toBe(["disabled", "empty"].includes(scenario) ? 0 : ["embedding failed", "no vector"].includes(scenario) ? 1 : 2);
+  } finally { setAiClientForTesting(null); }
+});

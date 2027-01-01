@@ -461,13 +461,15 @@ export function parseJsonReply(text: string): unknown {
   }
 }
 
-export async function embedQuery(text: string): Promise<number[] | null> {
+export async function embedQuery(text: string, onIncomplete?: () => void): Promise<number[] | null> {
   const client = getAiClient();
   if (!client.isConfigured()) return null;
   try {
     const [vector] = await client.embed([text]);
+    if (!vector?.length) onIncomplete?.();
     return vector ?? null;
   } catch (err) {
+    onIncomplete?.();
     console.error("[ai] query embedding failed:", (err as Error).message);
     return null;
   }

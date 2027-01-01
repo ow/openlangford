@@ -251,14 +251,14 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
       reviewTrace("prefetch-search",{totals:r.totals,refs:r.rows?.map((x:any)=>x.ref),incomplete:r.incomplete||Boolean(r.next)});
       return {q,hits:r.rows as RecordHit[],coverage:JSON.stringify({totals:r.totals,next:r.next,incomplete:r.incomplete})};
     })),
-    getAiRequestContext()?.staffStudio ? null : embedQuery(question.slice(0, 2000)).catch(() => null),
+    getAiRequestContext()?.staffStudio ? null : embedQuery(question.slice(0, 2000), onIncomplete).catch(() => { onIncomplete?.(); return null; }),
   ]);
   const byMeaning: RecordHit[] = [];
   if (embedding) {
     const params = { query_text: question.slice(0, 500), query_embedding: JSON.stringify(embedding), match_count: 6, full_text_weight: 1, semantic_weight: 1, rrf_k: 50 };
     const [sections, motions] = await Promise.all([
-      supabase.rpc("hybrid_search_document_sections", params).then((r) => (r.data || []) as any[], () => []),
-      supabase.rpc("hybrid_search_motions", params).then((r) => (r.data || []) as any[], () => []),
+      supabase.rpc("hybrid_search_document_sections", params).then((r) => { if (r.error) onIncomplete?.(); return (r.data || []) as any[]; }, () => { onIncomplete?.(); return []; }),
+      supabase.rpc("hybrid_search_motions", params).then((r) => { if (r.error) onIncomplete?.(); return (r.data || []) as any[]; }, () => { onIncomplete?.(); return []; }),
     ]);
     for (const s of sections) byMeaning.push({ ref: `section:${s.id}`, kind: "report or minutes section", date: null,
       title: `${s.section_title || "Section"}${s.agenda_item_id ? ` (filed under item:${s.agenda_item_id})` : ""}`, preview: String(s.content || "").slice(0, 300) });

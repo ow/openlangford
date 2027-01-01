@@ -32,14 +32,15 @@ const like = (pattern: string) => new RegExp("^" + pattern.replace(/[.*+?^${}()|
 
 /** A read-only stand-in for the Supabase query builder over in-memory tables. Embedded rows (meetings, documents)
  * are stored on the row; a filter on "documents.category" follows them. */
-function fakeSupabase(tables: Record<string, Row[]>) {
+function fakeSupabase(tables: Record<string, Row[]>, fails?: (table: string, fields: string) => boolean) {
   return {
     from(table: string) {
       let rows = [...(tables[table] || [])];
-      let from = 0, to = Infinity;
+      let from = 0, to = Infinity, fields = "";
+      const failure = () => fails?.(table, fields) ? { message: "read denied" } : null;
       const keep = (f: (r: Row) => boolean) => { rows = rows.filter(f); return q; };
       const q: any = {
-        select: () => q,
+        select: (columns: string) => { fields = columns; return q; },
         in: (col: string, vals: unknown[]) => keep((r) => vals.includes(at(r, col))),
         eq: (col: string, val: unknown) => keep((r) => at(r, col) === val),
         neq: (col: string, val: unknown) => keep((r) => at(r, col) !== val),
@@ -58,10 +59,10 @@ function fakeSupabase(tables: Record<string, Row[]>) {
         order: () => q,
         limit: (n: number) => { to = Math.min(to, from + n - 1); return q; },
         range: (a: number, b: number) => { from = a; to = b; return q; },
-        maybeSingle: () => Promise.resolve({ data: rows[0] || null, error: null }),
+        maybeSingle: () => Promise.resolve({ data: failure() ? null : rows[0] || null, error: failure() }),
         single: () => Promise.resolve({ data: rows[0] || null, error: null }),
         then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-          Promise.resolve({ data: rows.slice(from, to + 1), error: null, count: rows.length }).then(resolve, reject),
+          Promise.resolve({ data: failure() ? null : rows.slice(from, to + 1), error: failure(), count: rows.length }).then(resolve, reject),
       };
       return q;
     },
@@ -547,6 +548,42 @@ describe("completed property checks vs gaps in execution", () => {
     setPageRenderer(async () => new Response(await renderAddress(db)));
     return runCheck(db, "https://openlangford.test", PATH);
   };
+
+  it.each([
+    ["matters", "title, identifier, bylaw_id", "linked bylaws couldn't be read"],
+    ["bylaws", "id, bylaw_number, title, full_text", "linked bylaws couldn't be read"],
+    ["source_links", "source_id, sources!inner", "the address's linked sources couldn't be read"],
+    ["source_links", "matter_id, sources!inner", "the linked topics' sources couldn't be read"],
+  ])("reports failed primary evidence read of %s (%s)", async (table, fields, message) => {
+    const db = fakeSupabase(tables(), (t, f) => t === table && f.startsWith(fields));
+    answer(honest());
+    const result = await check(db);
+    expect(result.coverage).toMatch(/^Coverage incomplete: Not every record could be read/);
+    expect(result.coverage).toContain(message);
+  });
+
+  it.each(["all proved", "other note", "unresolved", "final failure"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
+    answer(honest(scenario === "other note" ? { "lead-0": missing } : {}));
+    const original = json.getMockImplementation()!;
+    let gate = 0;
+    json.mockImplementation(async (call: Row) => {
+      const reply = await original(call);
+      if (call.schemaName === "citation_entailment" && (++gate === 1 || scenario === "final failure")) {
+        reply.data.verdicts = reply.data.verdicts.filter((v: Row) => v.id !== "step-6206");
+      }
+      return reply;
+    });
+    research.mockImplementation(async (...args) => {
+      if (scenario !== "unresolved" && (args[1] as string).includes("Council gave the road closure bylaw three readings")) {
+        return { verdict: "supported", citations: ["motion:5101"], explanation: "Reading granted." };
+      }
+      return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
+    });
+    const result = await check();
+    expect(result.flags).toEqual([]);
+    if (scenario === "all proved") expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(scenario === "other note" ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
+  });
 
   it("counts unresolved claims separately from an open contradiction", async () => {
     answer(honest({ "lead-0": missing, "step-6206": missing, "matter-886-stands":

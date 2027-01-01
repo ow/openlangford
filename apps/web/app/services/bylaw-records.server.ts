@@ -77,19 +77,21 @@ export function bylawNumbersIn(...texts: (string | null | undefined)[]): string[
 }
 
 /** The signed bylaws behind a topic (its bylaw link, and any bylaw number its title or identifier names). */
-export async function topicBylaws(supabase: SupabaseClient, matterId: number): Promise<BylawRow[]> {
-  const { data: m } = await supabase.from("matters").select("title, identifier, bylaw_id").eq("id", matterId).maybeSingle();
+export async function topicBylaws(supabase: SupabaseClient, matterId: number, onIncomplete?: () => void): Promise<BylawRow[]> {
+  const { data: m, error: matterError } = await supabase.from("matters").select("title, identifier, bylaw_id").eq("id", matterId).maybeSingle();
+  if (matterError) onIncomplete?.();
   if (!m) return [];
   const numbers = bylawNumbersIn(m.title, m.identifier);
   const filters = [m.bylaw_id ? `id.eq.${m.bylaw_id}` : "", numbers.length ? `bylaw_number.in.(${numbers.join(",")})` : ""].filter(Boolean);
   if (!filters.length) return [];
-  const { data } = await supabase.from("bylaws").select("id, bylaw_number, title, full_text").or(filters.join(",")).order("id");
+  const { data, error } = await supabase.from("bylaws").select("id, bylaw_number, title, full_text").or(filters.join(",")).order("id");
+  if (error) onIncomplete?.();
   return ((data || []) as BylawRow[]);
 }
 
 /** The records block for a topic's signed bylaws, or "" when it has none. */
-export async function bylawRecords(supabase: SupabaseClient, matterId: number): Promise<string> {
-  const rows = await topicBylaws(supabase, matterId).catch(() => [] as BylawRow[]);
+export async function bylawRecords(supabase: SupabaseClient, matterId: number, onIncomplete?: () => void): Promise<string> {
+  const rows = await topicBylaws(supabase, matterId, onIncomplete).catch(() => { onIncomplete?.(); return [] as BylawRow[]; });
   if (!rows.length) return "";
   return [`${SIGNED_BYLAW_NOTE}`, ...rows.map(bylawRecordLine)].join("\n");
 }
