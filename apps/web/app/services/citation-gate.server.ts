@@ -401,7 +401,7 @@ function passages(q: CitationQuestion): CitationQuestion[] {
 
 /** A string match alone is not evidence. Check each independent citation in one bounded, blind
  * call; an absent, malformed, duplicate or unreturned verdict never authorizes a correction. */
-export async function checkCitations(questions: CitationQuestion[], signal?: AbortSignal): Promise<Map<string, CitationVerdict>> {
+export async function checkCitations(questions: CitationQuestion[], signal?: AbortSignal, onIncomplete?: () => void): Promise<Map<string, CitationVerdict>> {
   const verdicts = new Map<string, CitationVerdict>();
   const problems = new Map(questions.map(q => [q, {
     different_file: differentFile(q), record_conflict: contestedStep(q), other_bylaw_heading: otherBylawHeading(q),
@@ -445,9 +445,12 @@ ${JSON.stringify(candidates.map(q => ({ id: q.id, relation: q.relation ?? "suppo
       });
       for (const q of candidates) {
         const found = data.verdicts.filter(v => v.id === q.id);
+        // Still withhold proof on an invalid response, but distinguish it from an actual negative verdict.
+        if (found.length !== 1) onIncomplete?.();
         verdicts.set(q.id, found.length === 1 ? found[0].verdict : "does_not_state");
       }
     } catch {
+      onIncomplete?.();
       for (const q of candidates) verdicts.set(q.id, "does_not_state");
     }
   }

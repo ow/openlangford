@@ -71,10 +71,27 @@ export type PageReview = {
   internal_note_at?: string | null;
 };
 
+type CoverageReview = Pick<PageReview, "ai_checked_at" | "ai_page_issue"> & Partial<Pick<PageReview, "kind">>;
+/** Only the property verifier emits these prefixes. An older "Coverage incomplete"
+ * count alone cannot tell us whether a follow-up actually ran. */
+export function propertyFinding(review?: CoverageReview | null) {
+  if (review?.kind !== "properties" || !review.ai_checked_at || !review.ai_page_issue) return null;
+  const notes = /^Coverage notes \(([1-9]\d*)\): /.exec(review.ai_page_issue);
+  if (notes) return {
+    kind: "notes" as const, label: `Checked · ${notes[1]} ${notes[1] === "1" ? "note" : "notes"}`,
+    detail: review.ai_page_issue.slice(notes[0].length),
+  };
+  const conflict = "Coverage conflict: ";
+  return review.ai_page_issue.startsWith(conflict)
+    ? { kind: "conflict" as const, label: "Review", detail: review.ai_page_issue.slice(conflict.length) } : null;
+}
+
 /** A quick check reports scope and known gaps, never a claim of complete verification. */
-export type ReviewCoverageState = "checked" | "incomplete" | "unverified" | "verified";
-export function coverageState(review?: Pick<PageReview, "ai_checked_at" | "ai_page_issue"> | null): ReviewCoverageState {
+export type ReviewCoverageState = "checked" | "review" | "incomplete" | "unverified" | "verified";
+export function coverageState(review?: CoverageReview | null): ReviewCoverageState {
   if (!review?.ai_checked_at) return "unverified";
+  const finding = propertyFinding(review);
+  if (finding) return finding.kind === "conflict" ? "review" : "checked";
   if (review.ai_page_issue?.startsWith("Coverage verified:")) return "verified";
   if (review.ai_page_issue?.startsWith("Coverage incomplete:")) return "incomplete";
   if (/^Couldn[’']t verify/i.test(review.ai_page_issue || "")) return "unverified";
@@ -85,7 +102,7 @@ export function coverageState(review?: Pick<PageReview, "ai_checked_at" | "ai_pa
   return "checked";
 }
 export const COVERAGE_LABELS: Record<ReviewCoverageState, string> = {
-  checked: "Checked", verified: "Verified", incomplete: "Incomplete", unverified: "Unverified",
+  checked: "Checked", review: "Review", verified: "Verified", incomplete: "Incomplete", unverified: "Unverified",
 };
 export function coverageScope(review: Pick<PageReview, "ai_checked_at" | "ai_page_issue">) {
   const issue = review.ai_page_issue || "";

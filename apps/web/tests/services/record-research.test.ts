@@ -74,3 +74,14 @@ describe("prefetchQueries", () => {
     expect(prefetchQueries("What happened?", "")).toEqual([]);
   });
 });
+
+it("tells an address check when a record read fails, not when a reference simply does not exist", async () => {
+  let calls = 0;
+  const db = createClient("https://test.supabase.co", "key", { global: { fetch: async () =>
+    ++calls === 1 ? Response.json({ message: "read denied" }, { status: 403 }) : Response.json([]) } });
+  const failures: number[] = [];
+  for (const ref of ["motion:101", "motion:102"]) {
+    expect(await readRecord(db, ref, () => failures.push(calls))).toBe(`No record ${ref}.`);
+  }
+  expect(failures).toEqual([1]);
+});

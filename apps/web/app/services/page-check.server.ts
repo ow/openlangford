@@ -7,7 +7,7 @@ import { renderPage } from "../lib/page-render.server";
 import { reviewKind } from "./page-reviews.server";
 import type { FlagProblem, FlagVerdict, PageFlag } from "../lib/page-review-types";
 import { approvedGuidance, examplesFor, recordExample } from "./review-learning.server";
-import { itemRecords, topicItemIds, verifyAgainstRecords, type VerifyState } from "./page-verify.server";
+import { itemRecords, topicItemIds, verifyAgainstRecords, type VerifyCoverage } from "./page-verify.server";
 import { listSuggestions, matterForPath, type Suggestion } from "./page-links.server";
 import { sameSiteTopics } from "./properties";
 
@@ -319,9 +319,13 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
-  const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+  const coverage: VerifyCoverage = { warning: null };
   const verifying = verifyAgainstRecords(supabase, path, page, coverage).catch((error) => {
     if (getAiRequestContext()?.staffStudio) throw error;
+    if (kind === "properties") {
+      delete coverage.propertyFinding;
+      coverage.warning = "The record check failed to finish.";
+    }
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
     return [] as PageFlag[];
   });
@@ -398,10 +402,13 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
       ? "Coverage incomplete: " + coverage.warning
       : "Coverage checked: " + n + (n === 1 ? " entry" : " entries") + " compared with the available records.";
   }
-  // An address or meeting page with a known gap (statements left unverified, a record that couldn't be read) is
-  // incomplete, not clean: the bar reads the prefix (coverageState) and says "Incomplete", never "Checked".
+  // Keep the Studio result shape. Only the verifier can distinguish a completed search
+  // with insufficient proof from a search that never ran. Legacy warnings stay ambiguous.
   if ((kind === "properties" || kind === "meetings") && coverage.warning && !coverage.warning.startsWith("Couldn’t verify this ")) {
-    coverage.warning = "Coverage incomplete: " + coverage.warning;
+    const finding = kind === "properties" && coverage.propertyFinding;
+    const prefix = !finding ? "Coverage incomplete" : finding.kind === "conflict"
+      ? "Coverage conflict" : `Coverage notes (${finding.count})`;
+    coverage.warning = prefix + ": " + coverage.warning;
   }
   return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
 }

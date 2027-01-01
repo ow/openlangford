@@ -39,7 +39,7 @@ const quoteOf = (text: string, query: string) => {
 const meetingOf = (row: any) => (Array.isArray(row?.meetings) ? row.meetings[0] : row?.meetings) || {};
 
 /** Full-text search across the City's records; previews only, `readRecord` returns the whole thing. */
-export async function searchRecords(supabase: SupabaseClient, query: string): Promise<RecordHit[]> {
+export async function searchRecords(supabase: SupabaseClient, query: string, onIncomplete?: () => void): Promise<RecordHit[]> {
   const ts = { type: "websearch" as const, config: "english" };
   const [sections, motions, items, segments, pages, bylaws, sources] = await Promise.all([
     supabase.from("document_sections").select("id, agenda_item_id, section_title, section_text, documents(title, meetings(meeting_date))")
@@ -49,9 +49,10 @@ export async function searchRecords(supabase: SupabaseClient, query: string): Pr
     supabase.from("transcript_segments").select("meeting_id, start_time, speaker_name, text_content, meetings(meeting_date)")
       .textSearch("text_search", query, ts).limit(PER_KIND),
     supabase.from("public_report_pages").select("report_id, page, content, public_reports(year, title)").textSearch("text_search", query, ts).limit(PER_KIND),
-    searchBylaws(supabase, query).catch(() => []),
-    searchSources(supabase, query).catch(() => []),
+    searchBylaws(supabase, query).catch(() => { onIncomplete?.(); return []; }),
+    searchSources(supabase, query).catch(() => { onIncomplete?.(); return []; }),
   ]);
+  if (onIncomplete && [sections, motions, items, segments, pages].some(r => r.error)) onIncomplete();
   const hits: RecordHit[] = [];
   for (const s of sources) {
     hits.push({ ref: `source:${s.id}`, kind: s.origin === "city" ? "City publication outside the meeting record" : `news report (${s.publisher}), outside the meeting record`,
@@ -88,20 +89,22 @@ export async function searchRecords(supabase: SupabaseClient, query: string): Pr
 }
 
 /** The whole record behind a reference from `searchRecords` (or an item id), never an excerpt. */
-export async function readRecord(supabase: SupabaseClient, ref: string): Promise<string> {
+export async function readRecord(supabase: SupabaseClient, ref: string, onIncomplete?: () => void): Promise<string> {
   const [kind, a, b] = ref.split(":");
   const id = Number(a);
   if (kind === "section" && Number.isSafeInteger(id)) {
-    const { data } = await supabase.from("document_sections")
+    const { data, error } = await supabase.from("document_sections")
       .select("section_title, section_text, agenda_item_id, documents(title, meetings(meeting_date, title))").eq("id", id).maybeSingle();
+    if (error) onIncomplete?.();
     if (!data) return `No record ${ref}.`;
     const doc = Array.isArray((data as any).documents) ? (data as any).documents[0] : (data as any).documents;
     return `${doc?.title || "Document"} (${meetingOf(doc).title || "meeting"}, ${meetingOf(doc).meeting_date || "date unknown"})` +
       `${data.agenda_item_id ? `, filed under agenda item ${data.agenda_item_id}` : ""}\n${data.section_title ? `${data.section_title}\n` : ""}${data.section_text}`;
   }
   if (kind === "motion" && Number.isSafeInteger(id)) {
-    const { data } = await supabase.from("motions")
+    const { data, error } = await supabase.from("motions")
       .select("text_content, result, mover, seconder, meta, agenda_item_id, votes(person_id, vote), meetings(meeting_date, title), agenda_items(title)").eq("id", id).maybeSingle();
+    if (error) onIncomplete?.();
     if (!data) return `No record ${ref}.`;
     const counts = completeVoteCounts(data as any);
     // The item's title goes on the heading line: it prints the stage ("(FIRST READING)"), which the motion's own
@@ -112,8 +115,9 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
       `${data.mover ? `; moved by ${data.mover}` : ""}${data.seconder ? `, seconded by ${data.seconder}` : ""}`;
   }
   if (kind === "item" && Number.isSafeInteger(id)) {
-    const { data: item } = await supabase.from("agenda_items")
+    const { data: item, error } = await supabase.from("agenda_items")
       .select("title, meeting_id, discussion_start_time, discussion_end_time, meetings(meeting_date, title)").eq("id", id).maybeSingle();
+    if (error) onIncomplete?.();
     if (!item) return `No record ${ref}.`;
     const [motions, sections] = await Promise.all([
       fetchAll<any>((from, to) => supabase.from("motions").select("id, text_content, result").eq("agenda_item_id", id).order("id").range(from, to)),
@@ -131,9 +135,10 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
   if (kind === "transcript" && Number.isSafeInteger(id)) {
     // The whole discussion the line belongs to: the agenda item whose window holds it, or the 30 minutes around it.
     const at = Number(b);
-    const { data: items } = await supabase.from("agenda_items").select("id, title, discussion_start_time, discussion_end_time")
+    const { data: items, error } = await supabase.from("agenda_items").select("id, title, discussion_start_time, discussion_end_time")
       .eq("meeting_id", id).not("discussion_start_time", "is", null).lte("discussion_start_time", at)
       .order("discussion_start_time", { ascending: false }).limit(1);
+    if (error) onIncomplete?.();
     // An unfiled gap after a timed agenda item belongs to neither discussion.
     // Don't return the previous item's words in place of the actual search hit.
     const nearest = (items || [])[0] as any;
@@ -154,8 +159,9 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
     return (await readSource(supabase, id)) ?? `No record ${ref}.`;
   }
   if (kind === "report" && Number.isSafeInteger(id)) {
-    const { data } = await supabase.from("public_report_pages").select("content, public_reports(year, title)")
+    const { data, error } = await supabase.from("public_report_pages").select("content, public_reports(year, title)")
       .eq("report_id", id).eq("page", Number(b)).maybeSingle();
+    if (error) onIncomplete?.();
     if (!data) return `No record ${ref}.`;
     const r = Array.isArray((data as any).public_reports) ? (data as any).public_reports[0] : (data as any).public_reports;
     return `${r?.title || "Annual report"} ${r?.year || ""}, page ${b}:\n${data.content}`;
@@ -202,7 +208,7 @@ async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3, l
   }
 }
 
-export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean};
+export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean; onIncomplete?: () => void};
 export type ResearchFinding = { verdict: "supported" | "contradicted" | "not_found"; quote: string | null; ref: string | null;
   explanation: string; steps: number; citations?: string[] };
 
@@ -236,11 +242,11 @@ export function prefetchQueries(question: string, context: string): string[] {
  * sections and motions, and the most promising records read in full (sections, motions and signed bylaws first;
  * agenda items, which carry transcripts, are left for the model to ask for). Never cuts a record: it stops adding
  * reads at PREFETCH_CHARS. */
-export async function prefetch(supabase: SupabaseClient, question: string, context: string, tools?: Awaited<ReturnType<typeof createMatterTools>> | null): Promise<{ log: string; used: number; read: string[] }> {
+export async function prefetch(supabase: SupabaseClient, question: string, context: string, tools?: Awaited<ReturnType<typeof createMatterTools>> | null, onIncomplete?: () => void): Promise<{ log: string; used: number; read: string[] }> {
   const queries = prefetchQueries(question, context);
   const [searches, embedding] = await Promise.all([
     Promise.all(queries.map(async (q) => {
-      if(!tools) return {q,hits:await searchRecords(supabase,q),coverage:"Legacy search; totals unavailable."};
+      if(!tools) return {q,hits:await searchRecords(supabase,q,onIncomplete),coverage:"Legacy search; totals unavailable."};
       const r:any=await tools.call("search",{query:q});
       reviewTrace("prefetch-search",{totals:r.totals,refs:r.rows?.map((x:any)=>x.ref),incomplete:r.incomplete||Boolean(r.next)});
       return {q,hits:r.rows as RecordHit[],coverage:JSON.stringify({totals:r.totals,next:r.next,incomplete:r.incomplete})};
@@ -270,7 +276,7 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
   for (const h of byMeaning.slice(0, 4)) want(h);
   for (const { hits } of searches) { want(hits.find(readable)); }
   for (const h of byMeaning.slice(4)) want(h);
-  const texts = await Promise.all(wanted.slice(0, PREFETCH_READS).map(async (ref) => ({ ref, text: await readRecord(supabase, ref).catch(() => "") })));
+  const texts = await Promise.all(wanted.slice(0, PREFETCH_READS).map(async (ref) => ({ ref, text: await readRecord(supabase, ref, onIncomplete).catch(() => { onIncomplete?.(); return ""; }) })));
   let used = observations.reduce((n, o) => n + o.length, 0);
   const read: string[] = [];
   for (const { ref, text } of texts) {
@@ -291,6 +297,7 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
  */
 export async function research(supabase: SupabaseClient, question: string, context: string, maxTurns = 10, signal?: AbortSignal,
   goal: ResearchGoal = CHECK_STATEMENT, deadline?: number, anchor?:ResearchAnchor): Promise<ResearchFinding> {
+  const onIncomplete = anchor?.onIncomplete;
   const log: string[] = [];
   const read = new Set<string>();
   let used = 0;
@@ -303,7 +310,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
     const {data,error}=await supabase.from("agenda_items").select("meeting_id").eq("id",anchor.itemId).maybeSingle();
     if(error) throw error;
     meeting=data?.meeting_id??meeting;
-    const entry=await readRecord(supabase,"item:"+anchor.itemId);
+    const entry=await readRecord(supabase,"item:"+anchor.itemId,onIncomplete);
     if(entry.length<=PREFETCH_CHARS){ log.push("ANCHOR item:"+anchor.itemId+"\n"+entry); used+=entry.length; }
   }
   if(meeting && tools){
@@ -323,6 +330,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
         reviewTrace("transcript-leads", { matterId: anchor.matterId, refs: r.rows.map((h: RecordHit) => h.ref) });
         return JSON.stringify(r.rows);
       } catch {
+        onIncomplete?.();
         reviewTrace("transcript-leads-unavailable", { matterId: anchor.matterId });
         return "";
       }
@@ -335,7 +343,11 @@ export async function research(supabase: SupabaseClient, question: string, conte
       used += index.length;
     }
   }
-  const pre = await prefetch(supabase, question, context, tools).catch(() => {reviewTrace("prefetch-failed",{itemId:anchor?.itemId});return null;});
+  const pre = await prefetch(supabase, question, context, tools, onIncomplete).catch(() => {
+    onIncomplete?.();
+    reviewTrace("prefetch-failed", { itemId: anchor?.itemId });
+    return null;
+  });
   if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
   for (let turn = 1; turn <= maxTurns + 1; turn++) {
     if(signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) break;
@@ -361,6 +373,7 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
     const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1, anchor?.labelledPassages);
     reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
     if (data.finding || !data.actions.length || last) {
+      if (!data.finding) onIncomplete?.();
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };
       return { ...f, steps: turn };
     }
@@ -372,7 +385,7 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
             reviewTrace("research-search",{turn,tool:"search",refs:(result as any).rows?.map((r:any)=>r.ref),totals:(result as any).totals,incomplete:(result as any).incomplete});
             return "SEARCH: "+JSON.stringify(result);
           }
-          const hits = await searchRecords(supabase, act.query);
+          const hits = await searchRecords(supabase, act.query, onIncomplete);
           return `SEARCH "${act.query}":\n` + (hits.length
             ? hits.map((h) => `- ${h.ref} [${h.kind}, ${h.date ?? "date unknown"}] ${h.title}: ${h.preview}`).join("\n")
             : "No records matched. Try other words (fewer, or a number or address).");
@@ -383,15 +396,17 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
           // not fetched and sent again: that doubles the prompt for nothing.
           if (read.has(act.ref) || context.includes(`(${act.ref})`)) return `READ ${act.ref}: already above (see ${context.includes(`(${act.ref})`) ? "THE ENTRY'S OWN RECORDS" : "your research so far"}).`;
           read.add(act.ref);
-          return `READ ${act.ref}:\n${await readRecord(supabase, act.ref)}`;
+          return `READ ${act.ref}:\n${await readRecord(supabase, act.ref, onIncomplete)}`;
         }
         return "That action needs a query (search) or a ref (read).";
       } catch (error) {
+        onIncomplete?.();
         return `${act.type} failed: ${error instanceof Error ? error.message : String(error)}`;
       }
     }));
     used += observations.reduce((n, o) => n + o.length, 0);
     log.push(`Turn ${turn} (${data.thought}):\n${observations.join("\n\n")}`);
   }
+  onIncomplete?.();
   return { verdict: "not_found", quote: null, ref: null, explanation: "Research ended without a finding.", steps: maxTurns };
 }

@@ -208,3 +208,49 @@ it.each([
   expect(byText("Fix 1")).toBeUndefined();
   expect(host.textContent).not.toContain("The agent's fix didn’t hold");
 });
+
+async function propertyBar(issue: string, flags: PageFlag[] = []) {
+  const path = "/properties/2895-west-shore-parkway";
+  const stored = { ...review(flags, "2027-01-01T16:09:00Z"), kind: "properties", path, ai_page_issue: issue };
+  const fetch = vi.fn(async () => Response.json({ path, review: stored, links: null, checkStatus: "succeeded" }));
+  vi.stubGlobal("fetch", fetch);
+  const router = createMemoryRouter([{ path, element: h(PageReviewBar) }], { initialEntries: [path] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  return fetch;
+}
+
+const SALE = "11 of 12 claims verified. Couldn’t verify: “Council sold 33 m² of closed road for $25,000.”";
+it.each([1, 3])("opens %i evidence note(s) on tap, without starting another check", async n => {
+  const fetch = await propertyBar(`Coverage notes (${n}): ${SALE}`);
+  const button = byText(`Checked · ${n} ${n === 1 ? "note" : "notes"}`)!;
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).not.toContain("$25,000");
+  await act(async () => button.click());
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(host.textContent).toContain(SALE);
+  expect(host.textContent).not.toMatch(/Coverage notes|incomplete coverage|No problems flagged/i);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("does not infer completion from a legacy property warning", async () => {
+  await propertyBar("Coverage incomplete: " + SALE);
+  expect(byText("Incomplete")).toBeTruthy();
+  expect(host.textContent).toContain(SALE);
+});
+
+it("asks for review of conflicting records even without a proposed correction", async () => {
+  await propertyBar("Coverage conflict: The minutes disagree.");
+  expect(byText("Review")).toBeTruthy();
+  expect(host.textContent).toContain("Conflicting records");
+  expect(host.textContent).toContain("The minutes disagree.");
+  expect(host.textContent).not.toContain("Coverage conflict:");
+});
+
+it.each(["Coverage notes (1): ", "Coverage incomplete: "])("keeps active flags in front of %s", async prefix => {
+  await propertyBar(prefix + SALE, [flag("step-1", "This is a different property.")]);
+  expect(host.querySelector("button[aria-expanded=true]")?.textContent).toMatch(/Review\s*1/);
+  expect(host.textContent).toContain(SALE);
+  expect(host.textContent).toContain("This is a different property.");
+  if (prefix.includes("incomplete")) expect(host.textContent).toContain("Coverage incomplete");
+});
