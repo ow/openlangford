@@ -105,7 +105,7 @@ app.post("/review", async (c) => {
   } else if (body.status === "reviewed") {
     const current = await getPageReview(supabase, path);
     const coverageAck = typeof body.coverage_ack === "string" ? body.coverage_ack : null;
-    if (!coverageAcknowledged(current, coverageAck)) throw new ApiError(409, "COVERAGE_ACK_REQUIRED", "Acknowledge this check by passing coverage_ack equal to its ai_checked_at (or unchecked if never checked).");
+    if (!coverageAcknowledged(path, current, coverageAck)) throw new ApiError(409, "COVERAGE_ACK_REQUIRED", "Acknowledge this check by passing coverage_ack equal to its ai_checked_at (or unchecked if never checked).");
     const open = unresolvedFlags(current?.ai_flags);
     if (open.length) throw new ApiError(409, "FLAGS_OPEN", `${open.length} ${open.length === 1 ? "flag is" : "flags are"} still open. Rate each one, and fix the ones you agree with.`);
     await setPageReview(supabase, { path, status: "reviewed", coverageAck, userId: c.get("userId")!, title: null, note: null });

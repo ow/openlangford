@@ -97,6 +97,8 @@ export function score(labels: GoldLabel[], outputs: Assessment[]) {
       step.goldId && byPath.get(row.path)!.chronology.some(c => c.id === step.goldId && c.outcome === step.outcome)).length, 0);
     report[arm] = {
       pagesExpected: labels.length, completed: good.length, failed: runs.length-good.length,
+      incomplete: good.filter(r => r.state === "incomplete" || r.state === "unverified").length,
+      completionRate: good.filter(r => r.state === "verified-clean" || r.state === "flagged").length / labels.length,
       verifiedClean: clean.length, missedMaterialOnClean: clean.filter(r => byPath.get(r.path)!.errors.some(e => e.material)).length,
       wrongRemovals: findings.filter(f => f.wrongRemovalDecoyId !== null).length, decoys: labels.reduce((n,l)=>n+l.decoys.length,0),
       removalsMissingCitationAssessment: findings.filter(f => f.removal && f.citationEntails !== true).length,

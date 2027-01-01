@@ -6,7 +6,7 @@ From apps/web, compile:
 node_modules/.bin/esbuild scripts/gold-checks.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.gold-checks.mjs '--define:import.meta.env={}'
 node_modules/.bin/esbuild scripts/gold-evaluate.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.gold-evaluate.mjs
 ```
-Export the established Studio pipeline Python executable (`PIPELINE_PYTHON`) and `PYTHONPATH` (pipeline package root), and supply Supabase URL/key in the environment. Use the existing local Studio worker environment for Ollama. These scripts never require OpenAI credentials and disable DB usage logging. The transport rejects mutations, unknown relations and foreign hosts.
+Export the established Studio pipeline Python executable (`PIPELINE_PYTHON`) and `PYTHONPATH` (pipeline package root), and supply Supabase URL and the matching key: SUPABASE_SECRET_KEY for quick checks, VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY for the investigator. Use explicit --paths on investigator runs. Use the existing local Studio worker environment for Ollama. These scripts never require OpenAI credentials and disable DB usage logging. The transport rejects mutations, unknown relations and foreign hosts.
 
 For live **development only**, use:
 ```sh

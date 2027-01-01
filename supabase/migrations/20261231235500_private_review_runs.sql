@@ -7,6 +7,8 @@ create table langford_inference.review_runs (
   model text not null,
   digest text not null check (digest ~ '^[a-f0-9]{64}$'),
   trace jsonb not null check (jsonb_typeof(trace) = 'object'),
+  -- Text preserves key order so the digest is reproducible. Store only opt-in public page inputs.
+  page_snapshot text,
   shadow_of bigint,
   shadow_result jsonb,
   check ((shadow_of is null) = (shadow_result is null)),

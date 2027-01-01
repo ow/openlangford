@@ -43,10 +43,10 @@ describe("citation safety gates", () => {
       json.mockReset().mockResolvedValueOnce(initial);
       if (found) research.mockResolvedValueOnce(found); else research.mockRejectedValueOnce(new Error("search failed"));
       readRecord.mockResolvedValueOnce("No record section:1.");
-      const flags = await verifyAgainstRecords(db(), "/meetings/meeting");
-      expect(flags).toHaveLength(1);
-      expect(flags[0]).toMatchObject({ reason: expect.stringContaining("Find the source"), research: { verdict: "not_found", verified: false } });
-      expect(flags[0].fix).toBeUndefined();
+      const coverage={warning:null};
+      const flags = await verifyAgainstRecords(db(), "/meetings/meeting", undefined, coverage);
+      expect(flags).toEqual([]);
+      expect(coverage.warning).toContain("1 remains unverified");
     }
   });
 
@@ -57,9 +57,10 @@ describe("citation safety gates", () => {
     json.mockResolvedValueOnce(initial).mockResolvedValueOnce({ data: { verdicts: [
       { id: "item-25", verdict: "does_not_state" }, { id: "item-25:fix", verdict: "does_not_state" },
     ] } });
-    const flags = await verifyAgainstRecords(db(), "/meetings/meeting");
-    expect(flags[0]).toMatchObject({ research: { verdict: "not_found", verified: false } });
-    expect(flags[0].fix).toBeUndefined();
+    const coverage={warning:null};
+    const flags = await verifyAgainstRecords(db(), "/meetings/meeting", undefined,coverage);
+    expect(flags).toEqual([]);
+    expect(coverage.warning).toContain("1 remains unverified");
     expect(json.mock.calls[1][0].prompt).not.toContain("No rates stated");
     expect(json.mock.calls[1][0].prompt).toContain(quote);
   });
@@ -76,12 +77,14 @@ describe("citation safety gates", () => {
     expect(flags[0].fix).toBeUndefined(); // the old suggested removal wasn't proved
   });
 
-  it("leaves an unsupported recheck unresolved even if a model says supported without a source", async () => {
+  it("keeps an applied fix unverified rather than reopening when a model says supported without a source", async () => {
     json.mockResolvedValueOnce({ data: { verdicts: [{ id: "a", verdict: "supported", source: null, reason: "Seems fine" }] } });
     const verdicts = await recheckClaims([{ id: "a", key: null, text: "The rate is 2.95%." }], "The city received the budget.");
     const checked = applyRecheck([{ key: null, problem: "unsupported", reason: "rate", excerpt: "rate", verdict: "agree", fixed: true }],
       [0], new Map([[0, ["a"]]]), verdicts, "now");
-    expect(checked.flags[0]).toMatchObject({ fixed: false, recheck: { holds: false } });
+    expect(checked.flags[0]).toMatchObject({ fixed: true, recheck: { holds: false, checked: false } });
+    expect(checked.incomplete).toHaveLength(1);
+    expect(checked.failed).toEqual([]);
   });
 
   it("leaves a durable rewrite instruction unproved when its quote merely omits the challenged detail", async () => {
@@ -89,5 +92,44 @@ describe("citation safety gates", () => {
     const proofs = await checkCitations([{ id: "rewrite", relation: "correction", claim: "Remove the 2.95% figure",
       quote: "Council received the budget.", record: "Minutes\nCouncil received the budget." }]);
     expect(proofs.get("rewrite")).toBe("does_not_state");
+  });
+
+  it("treats ITEM and RECORD item views of one source as one citation", async () => {
+    const quote = "Approve the conversion | RESULT: CARRIED";
+    const corpus = `ITEM 12 (2016-01-18): Staff report\n  MOTION: ${quote}\n\nRECORD item:12 (read by the fix agent):\n  MOTION: ${quote}`;
+    json.mockResolvedValueOnce({ data: { verdicts: [{ id: "same", verdict: "states" }] } });
+    expect((await checkCitations([{ id: "same", claim: "Council approved the conversion", quote, record: corpus }])).get("same")).toBe("states");
+    expect(json).toHaveBeenCalledTimes(1);
+    json.mockResolvedValueOnce({ data: { verdicts: [{ id: "motion", verdict: "states" }] } });
+    const nested = `ITEM 12 (2016-01-18): Staff report\n  MOTION: ${quote} | MOTION ID: 555\n\nRECORD motion:555 (read by the fix agent):\n${quote}`;
+    expect((await checkCitations([{ id: "motion", claim: "Council approved the conversion", quote, record: nested }])).get("motion")).toBe("states");
+    expect(json).toHaveBeenCalledTimes(2);
+    const distinct = corpus + "\n\nITEM 13 (2016-01-18): Different report\n  MOTION: " + quote;
+    expect((await checkCitations([{ id: "ambiguous", claim: "Council approved the conversion", quote, record: distinct }])).get("ambiguous")).toBe("does_not_state");
+    expect(json).toHaveBeenCalledTimes(2);
+  });
+
+  it("anchors dated bylaw proof to the actual bylaw and blocks considering a reading", async () => {
+    const quote = "adopted June 6, 2022";
+    json.mockResolvedValueOnce({ data: { verdicts: [{ id: "dated", verdict: "states" }] } });
+    expect((await checkCitations([{ id: "dated", claim: "Bylaw 2074 was adopted", quote,
+      record: "ITEM 12 (2022-06-06): Something else\nCARRIED\nDATED BYLAW bylaw:2074 (Bylaw No. 2074): " + quote }])).get("dated")).toBe("states");
+    expect(json.mock.calls[0][0].prompt).toContain('DATED BYLAW bylaw:2074');
+    const proposed = "Council consider giving Road Closure Bylaw 2095 readings. CARRIED";
+    expect((await checkCitations([{ id: "reading", claim: "reading", quote: proposed, record: proposed }])).get("reading")).toBe("only_proposes");
+    expect(json).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reopen when a quoted fact and a general context statement were applied together", async () => {
+    const quote = "Council directed staff to prepare a bylaw.";
+    json.mockResolvedValueOnce({ data: { verdicts: [
+      { id: "fact", verdict: "supported", source: quote, reason: "The motion directed it" },
+      { id: "context", verdict: "supported", source: null, reason: "General context" },
+    ] } }).mockResolvedValueOnce({ data: { verdicts: [{ id: "fact", verdict: "states" }] } });
+    const verdicts = await recheckClaims([{ id: "fact", key: null, text: quote }, { id: "context", key: null, text: "Council considers bylaws at meetings." }], quote);
+    const result = applyRecheck([{ key: null, problem: "wrong_detail", reason: "status", excerpt: "status", verdict: "agree", fixed: true }],
+      [0], new Map([[0, ["fact", "context"]]]), verdicts, "now");
+    expect(result.flags[0]).toMatchObject({ fixed: true, recheck: { checked: false, holds: false } });
+    expect(result.failed).toEqual([]);
   });
 });

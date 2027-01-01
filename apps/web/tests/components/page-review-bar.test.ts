@@ -105,7 +105,9 @@ it.each([null, "queued", "running", "succeeded", "failed"])("keeps an icon-only 
 });
 
 it.each([
-  [null, "Unverified"],
+  [null, "Checked"],
+  ["Coverage checked: 3 claims compared.", "Checked"],
+  ["Couldn’t verify this topic: no records", "Unverified"],
   ["Coverage incomplete: 3 claims compared; later outcomes not examined.", "Incomplete"],
   ["Coverage verified: source records and later outcomes examined.", "Verified"],
 ])("shows %s without overstating coverage and requires explicit acknowledgement where needed", async (issue, label) => {
@@ -121,7 +123,7 @@ it.each([
   expect(byText(label)).toBeTruthy();
   await act(async () => buttons("Mark reviewed")[0].click());
   await settle();
-  if (label !== "Verified") {
+  if (label === "Unverified") {
     expect(post).not.toHaveBeenCalled();
     await act(async () => byText("Acknowledge and mark Reviewed")!.click());
     await settle();
@@ -138,4 +140,20 @@ it("exposes research quotes as text with a safe record link", async () => {
   await settle();
   expect(host.textContent).toContain("Original record text");
   expect(host.querySelector('a[href="/admin/reviews/evidence?path=%2Fmatters%2Fa-topic&ref=motion%3A42"]')).toBeTruthy();
+});
+
+it.each([
+  [true, true, "Fixed · checked against the records"],
+  [true, false, "Fixed · change seen on page"],
+  [false, false, "Applied · not fully verified"],
+])("labels applied fixes based on the source check result (%s, %s)", async (holds, checked, label) => {
+  const stored = review([{...flag("mention-1","A finding"),verdict:"agree",fixed:true,recheck:{holds,checked,at:"2026-11-03T21:00:00Z",reason:"Recheck detail"}}], "2026-11-03T21:00:00Z");
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: PATH, review: stored, links: null })));
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }], { initialEntries: [PATH] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  expect(host.textContent).toContain(label);
+  expect(host.textContent).toContain("Recheck detail");
+  expect(byText("Fix 1")).toBeUndefined();
+  expect(host.textContent).not.toContain("The agent's fix didn’t hold");
 });

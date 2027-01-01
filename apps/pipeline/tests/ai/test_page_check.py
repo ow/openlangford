@@ -32,15 +32,16 @@ def test_shadow_has_no_staff_key_or_public_writes(monkeypatch):
     response = {"shadow": {"status": "complete"}, "digest": digest, "trace": {}, "ai_model": check.MODEL}
     process = MagicMock(return_value=MagicMock(returncode=0, stdout=json.dumps(response)))
     monkeypatch.setattr(check.subprocess, "run", process)
-    assert read_page("/matters/one", shadow_digest=digest) == response
+    assert read_page("/matters/one", shadow_digest=digest, snapshot="{}") == response
+    assert process.call_args.kwargs["input"] == b"{}"
     env = process.call_args.kwargs["env"]
     assert env["OPENAI_API_KEY"] == "" and env["PYTHON_DOTENV_DISABLED"] == "1"
     assert "SUPABASE_SECRET_KEY" not in env and "DATABASE_URL" not in env
     assert "VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY" in env
     with pytest.raises(ValueError, match="did not match"):
-        read_page("/matters/one", shadow_digest="c" * 64)
+        read_page("/matters/one", shadow_digest="c" * 64, snapshot="{}")
     with pytest.raises(ValueError, match="Invalid shadow"):
-        read_page("/meetings/one", shadow_digest=digest)
+        read_page("/meetings/one", shadow_digest=digest, snapshot="{}")
 
 
 def test_shadow_never_updates_review(monkeypatch):
@@ -48,7 +49,7 @@ def test_shadow_never_updates_review(monkeypatch):
     path = "/matters/one"
     mock = MagicMock()
     cur = mock.cursor.return_value.__enter__.return_value
-    cur.fetchone.side_effect = [None, ("a" * 64,), ("1", None), (1,)]
+    cur.fetchone.side_effect = [None, ("a" * 64, "{}"), (1,)]
     cur.rowcount = 1
     monkeypatch.setattr(check, "connect", lambda: mock)
     monkeypatch.setattr(check, "read_page", lambda *args, **kwargs: {
@@ -66,3 +67,23 @@ def test_local_missing_search_does_not_fall_back_to_remote(monkeypatch):
     monkeypatch.setenv("REVIEW_AI_PROVIDER", "openai")
     with pytest.raises(RuntimeError, match="local review model"):
         matter_names.suggest_links(42, local_only=True)
+
+
+def test_shadow_failure_is_counted_and_uses_snapshot_even_after_staff_edits(monkeypatch):
+    import subprocess
+    from pipeline.ai import page_check as check
+    cur = MagicMock(rowcount=1)
+    db = MagicMock()
+    db.cursor.return_value.__enter__.return_value = cur
+    cur.fetchone.side_effect = [None, ("b"*64, '{"page":"original","matter":1}'), (1,)]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    read = MagicMock(side_effect=subprocess.TimeoutExpired("node", 1800))
+    monkeypatch.setattr(check, "read_page", read)
+    result = check.run({"id": 2, "job_type": "investigate_matter", "locked_by": "worker",
+                        "attempt_count": 1, "args": {"quick_job": 1, "path": "/matters/one"}})
+    read.assert_called_once_with("/matters/one", shadow_digest="b"*64, snapshot='{"page":"original","matter":1}')
+    assert result["status"] == "incomplete"
+    assert not any("public.page_reviews" in s.args[0] for s in cur.execute.call_args_list)
+    saved = next(s for s in cur.execute.call_args_list if "insert into langford_inference.review_runs" in s.args[0])
+    assert saved.args[1][4].adapted["kind"] == "TimeoutExpired"
+    assert saved.args[1][6].adapted["findings"] == []

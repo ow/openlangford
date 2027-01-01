@@ -8,7 +8,7 @@ import type { Source } from "../../lib/sources";
 import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
-import { COVERAGE_LABELS, coverageState, coverageToken, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
+import { COVERAGE_LABELS, coverageState, coverageScope, coverageAcknowledged, coverageToken, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
 import { cn } from "../../lib/utils";
 
 type Suggestion = {
@@ -288,6 +288,8 @@ export function PageReviewBar() {
   const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
   const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
   const coverage = coverageState(review);
+  const matter = pathname.startsWith("/matters/");
+  const scope = matter && review?.ai_checked_at ? coverageScope(review) : null;
   const checkLabel = failedCheck ? "Retry" : fixing ? "Fixing…" : review?.status === "fixed" ? "Confirm"
     : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? COVERAGE_LABELS[coverage] : "Check";
   const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries`
@@ -295,7 +297,7 @@ export function PageReviewBar() {
   const markReviewed = (setAside = false) => {
     if (open_ > 0 && !setAside) { setBlocked(true); setOpen(true); return; }
     setBlocked(false);
-    if (coverage !== "verified") {
+    if (!coverageAcknowledged(pathname, review)) {
       setAckPending({ token: coverageToken(review), setAside });
       setOpen(true);
       return;
@@ -311,11 +313,11 @@ export function PageReviewBar() {
           <div className="mb-3 flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-zinc-900">
-                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage" : "Unverified")
+                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage" : coverage === "unverified" ? "Unverified" : "No problems flagged")
                   : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : `All ${flags.length} ${flags.length === 1 ? "flag" : "flags"} resolved`}
               </div>
               {review?.ai_checked_at && (
-                <p className="text-xs text-zinc-500">{readWhat(review)} · {reviewTime(review.ai_checked_at)}</p>
+                <p className="text-xs text-zinc-500">{matter && review.ai_page_issue?.startsWith("Coverage checked:") ? null : <>{matter ? readWhat(review) : readWhat(review).replace("seen", "checked").replace("Page read", "Page checked")} · </>}{reviewTime(review.ai_checked_at)}</p>
               )}
             </div>
             <Tip label={"Close"}>
@@ -325,8 +327,8 @@ export function PageReviewBar() {
             <>
               {ackPending && (
                 <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
-                  <p className="font-semibold">Verification is incomplete</p>
-                  <p className="mt-1 text-xs">Reviewing this page records your decision, not that the check verified every claim or outcome.</p>
+                  <p className="font-semibold">Topic is unverified</p>
+                  <p className="mt-1 text-xs">The check did not establish support from source records. Mark Reviewed only if you are satisfied with the topic yourself.</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" disabled={busy || ackPending.token !== coverageToken(review)}
                       onClick={() => { submit("reviewed", { coverage_ack: ackPending.token, ...(ackPending.setAside ? { set_aside: "1" } : {}) }); setAckPending(null); }}
@@ -414,11 +416,11 @@ export function PageReviewBar() {
                   </div>
                 </form>
               )}
-              {review?.ai_page_issue && (
-                <p className={cn("mb-3 rounded-lg px-2.5 py-2", coverage === "verified" ? "bg-brand-50 text-brand-900" : "bg-amber-50 text-amber-900")}>{plainKeys(review.ai_page_issue)}</p>
+              {matter && scope && (
+                <p className={cn("mb-3 text-xs", coverage === "incomplete" || coverage === "unverified" ? "rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900" : "text-zinc-600")}>{plainKeys(scope)}</p>
               )}
-              {review?.ai_checked_at && coverage !== "verified" && !ackPending && (
-                <p className="mb-3 text-xs text-amber-800">A quick check may miss claims or later outcomes. No flags is not proof the page is accurate.</p>
+              {review?.ai_page_issue && (!matter || (!review.ai_page_issue.startsWith("Coverage ") && coverage === "checked")) && (
+                <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900">{plainKeys(review.ai_page_issue)}</p>
               )}
               {undecidedFlags.length + undecidedFound.length >= 2 && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-600" aria-live="polite">
@@ -493,7 +495,15 @@ export function PageReviewBar() {
                         </div>
                       )}
                       {flag.setAside && <p className="mt-1.5 text-xs font-medium text-amber-800">Set aside by staff · not fixed</p>}
-                      {flag.fixed && <p className="mt-1.5 flex items-center gap-1 text-xs font-medium text-emerald-700"><Check className="h-3.5 w-3.5" />Fixed{flag.recheck?.holds ? (flag.recheck.checked ? " · checked against the records" : " · checked") : ""}</p>}
+                      {flag.fixed && (
+                        <div className={cn("mt-1.5 text-xs", flag.recheck && !flag.recheck.holds ? "text-amber-800" : "text-emerald-700")}>
+                          <p className="flex items-center gap-1 font-medium"><Check className="h-3.5 w-3.5" />
+                            {flag.recheck && !flag.recheck.holds ? "Applied · not fully verified" : flag.recheck?.holds
+                              ? flag.recheck.checked ? "Fixed · checked against the records" : "Fixed · change seen on page" : "Fixed"}
+                          </p>
+                          {flag.recheck?.reason && <p className="mt-1">{flag.recheck.reason}</p>}
+                        </div>
+                      )}
                       {!flag.fixed && !flag.setAside && flag.recheck && !flag.recheck.holds && <p className="mt-1.5 text-xs font-medium text-amber-700">The agent&apos;s fix didn&apos;t hold when checked: {flag.recheck.reason}</p>}
                       {!flag.fixed && !flag.setAside && flag.verdict !== "disagree" && (editing === index ? (
                         <form className="mt-2" onSubmit={(e) => { e.preventDefault(); submit("flag_note", { index: String(index), note }); }}>
@@ -696,7 +706,7 @@ export function PageReviewBar() {
               <button type="button" disabled={busy} aria-expanded={canExpand ? open : undefined}
                 onClick={() => canExpand ? setOpen(!open) : submit("check")}
                 className={cn("flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50",
-                  failedCheck ? "text-red-700" : review?.ai_checked_at && !count && coverage !== "verified" ? "text-amber-800" : "text-brand-800")}>
+                  failedCheck ? "text-red-700" : review?.ai_checked_at && !count && (coverage === "incomplete" || coverage === "unverified") ? "text-amber-800" : "text-brand-800")}>
                 {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
                   : count ? null : <Sparkles className="size-4 shrink-0" />}

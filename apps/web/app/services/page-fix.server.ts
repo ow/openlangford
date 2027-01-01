@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
 import { checkCitations, type CitationQuestion } from "./citation-gate.server";
+import { checkStructuralPairs, proveAgendaDuplicate, type StructuralQuestion } from "./structural-fix-proof.server";
 import { PageMovedError, renderPage } from "../lib/page-render.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { judgeTopics, readPage, type TopicVerdict } from "./page-check.server";
@@ -13,7 +14,7 @@ import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, FOLD_AMENDED_FIELDS, FOLD_AMEND
   decisionLines, decisionsBlock, editSourceOnPage, quoteInRecords, heldByHandLine, loadSources, mappedAddresses, mergeAddress, rewriteDecision, saveEditorNotes, summaryInstruction, unfollowedLine,
   unlinkAddress, writeEntryText } from "./fix-ops.server";
 import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation, type Investigation } from "./fix-investigation.server";
-import { applyRecheck, recheckSummary, flagLabel, type RecheckVerdicts } from "../lib/page-recheck";
+import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel, type RecheckVerdicts } from "../lib/page-recheck";
 import { sameSiteTopics } from "./properties";
 import { logStaffAction } from "./staff.server";
 import { rewriteSummaries } from "./topic-summaries.server";
@@ -67,7 +68,7 @@ const PlanSchema = z.object({
     document_ids: z.array(z.number().int()).nullable().describe("move_documents: the ids (doc-<id>) of the documents attached to the entry that belong to another item. Otherwise null."),
     to_item_id: z.number().int().nullable().describe("move_documents: the id of the item at the same meeting they belong to, from the list given. repoint_mention: the id of the item under the heading that this topic is about. Otherwise null."),
     new_text: z.string().nullable().describe("rewrite_entry: the entry's new one-line description for this topic. rewrite_heading: the entry's new heading. rewrite_summary: the instruction for the summary writer. rewrite_decision: the decision's new plain line. Otherwise null."),
-    source: z.string().nullable().describe("add_motion: the minutes passage word for word, from the motion through its outcome (\"That Council adopt Bylaw No. 1239. Carried.\"). set_stage, unlink_address, merge_address, fold_amended, and where the action rewrites text (rewrite_summary, rewrite_entry, rewrite_heading, rewrite_decision): the record's own words that support the new text, quoted exactly, at most 250 characters: the one sentence or clause that says it, never a whole passage. The summary writer only sees the topic's timeline, so without this quote it can't follow the instruction. For removing or hiding an entry or changing its links, provide the exact positive evidence showing it belongs elsewhere, duplicates another record, or is wrong. Never use a missing source as evidence. Null only for non-factual administrative actions."),
+    source: z.string().nullable().describe("add_motion: the minutes passage word for word, from the motion through its outcome (\"That Council adopt Bylaw No. 1239. Carried.\"). set_stage, unlink_address, merge_address, fold_amended, and where the action rewrites text (rewrite_summary, rewrite_entry, rewrite_heading, rewrite_decision): the record's own words that support the new text, quoted exactly, at most 250 characters: the one sentence or clause that says it, never a whole passage. The summary writer only sees the topic's timeline, so without this quote it can't follow the instruction. For removing or hiding an entry or changing its links, give the exact positive evidence for a factual removal. For a structural duplicate or move, identify both actual record IDs; their records will be compared independently. Never use a missing source as evidence. Null only for non-factual administrative actions."),
     ...EDIT_SOURCE_FIELDS,
     ...REWRITE_DECISION_FIELDS,
     ...UNLINK_ADDRESS_FIELDS,
@@ -170,8 +171,8 @@ reviewed the page "${heading}" and agreed these problems are real:
 ${flags.map((f, i) => `- [${f.key ?? "whole page"}] ${FLAG_PROBLEM_LABELS[f.problem]}: ${f.reason}${f.fix ? `\n  Approved fix (do this): ${f.fix}` : ""}${f.note ? `\n  Editor's instruction for this entry (follow it, over the fix above): ${f.note}` : ""}${f.recheck && !f.recheck.holds ? `\n  An earlier fix didn't hold when checked against the records: ${f.recheck.reason ?? ""} Keep the record's own wording for that point.` : ""}${findings[i] ? `\n  What you found in the City's records: ${findings[i]}` : ""}`).join("\n")}
 ${note ? `\nTheir note: ${note}\n${noteFinding ? `  What you found in the City's records: ${noteFinding}\n` : ""}` : ""}${internalNote ? `\nStaff's internal note on this page (background to keep in mind, not an instruction): ${internalNote}\n` : ""}
 A search that did not find a statement is not evidence the statement is wrong. Never remove, hide, or rewrite a factual statement
-because it was not found. For every proposed correction or removal give a continuous verbatim quote that positively establishes
-the action (for a deletion, what contradicts the existing statement or proves the entry is misplaced or a duplicate).
+because it was not found. For a factual correction or removal give a continuous verbatim quote that positively establishes
+the action. For a structural duplicate or move give the IDs of the entries or topics to compare; independent positive record evidence from both sides is required.
 If no such quote exists, use cannot_fix and ask the editor to find the source. Do not persist a summary instruction based on absence.
 Before planning you searched and read the City's records for each problem ("What you found" above; the records it
 rests on are among the records below). Act on what you found: it is the record's own words, not a guess.
@@ -515,16 +516,73 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // Guard every action that would change factual text, remove text/entries, or store a durable
     // instruction. Only actual records enter the blind citation gate, never the planner's own notes.
     const factualActions = new Set(["rewrite_summary", "rewrite_entry", "rewrite_heading", "rewrite_decision", "set_stage",
-      "remove_entry", "hide_duplicate", "hide_page", "unfile_item", "unlink_related", "edit_source",
-      "unlink_address", "fold_amended", "fold_duplicate", "merge_address", "add_motion",
-      "move_item", "move_motion", "repoint_mention", "move_documents", "file_here", "merge_topic"]);
+      "remove_entry", "hide_page", "unfile_item", "unlink_related", "edit_source",
+      "unlink_address", "fold_amended", "merge_address", "add_motion", "move_item", "move_motion", "repoint_mention",
+      "move_documents", "file_here", "merge_topic"]);
     const citationRecords = [itemText, bylawText, sourceText, researchedRecordText, heldBack, unfiled, headingText,
       ...((reports || []) as any[]).map(r => r.quote || ""), evidenceText, relatedRecords].filter(Boolean).join("\n\n");
+    // Structural changes need positive evidence from two independent sides rather than a bogus single quote.
+    // The destination is read again from the offered IDs, not from the planner's narrative.
+    const pairQuestions: StructuralQuestion[] = [];
+    const pairRequirements = new Map<number, string[]>();
+    const recordCache = new Map<string, Promise<string>>();
+    const itemSide = (id: number) => {
+      const ref = `item:${id}`;
+      if (!recordCache.has(ref)) recordCache.set(ref, itemRecords(supabase, [id]).then(r => r.text));
+      return { ref, records: recordCache.get(ref)! };
+    };
+    const topicSide = (id: number, exclude?: number) => {
+      const ref = `topic:${id}${exclude ? ` excluding item:${exclude}` : ""}`;
+      if (!recordCache.has(ref)) recordCache.set(ref, topicItemIds(supabase, id)
+        .then(ids => itemRecords(supabase, ids.filter(n => n !== exclude))).then(r => r.text));
+      return { ref, records: recordCache.get(ref)! };
+    };
+    const askPair = async (index: number, left: ReturnType<typeof itemSide>, right: ReturnType<typeof itemSide>, relation: StructuralQuestion["relation"]) => {
+      const id = `${index}:${pairRequirements.get(index)?.length ?? 0}`;
+      pairRequirements.set(index, [...(pairRequirements.get(index) || []), id]);
+      try {
+        pairQuestions.push({ id, relation, left: { ref: left.ref, records: await left.records }, right: { ref: right.ref, records: await right.records } });
+      } catch { /* Missing pair evidence: requirement remains unproved. */ }
+    };
+    for (const [i, step] of result.data.actions.entries()) {
+      const id = itemId(step.key);
+      const related = step.to_matter_id || Number(step.key?.match(/^related-(\d+)$/)?.[1]);
+      if (step.action === "merge_topic" && related && lookalikes.some(c => c.id === related)) {
+        const other = step.other_matter_id && step.other_matter_id !== related && lookalikes.some(c => c.id === step.other_matter_id)
+          ? step.other_matter_id : matterId;
+        await askPair(i, topicSide(other), topicSide(related), "same_project");
+      } else if (step.action === "unlink_related" && related && lookalikes.some(c => c.id === related && c.related)) {
+        await askPair(i, topicSide(matterId), topicSide(related), "different_story");
+      } else if (step.action === "file_here" && Number.isSafeInteger(id) && step.key?.startsWith("mention-")) {
+        await askPair(i, itemSide(id), topicSide(matterId, id), "same_project");
+      } else if (step.action === "move_item" && Number.isSafeInteger(id) && step.key && step.to_matter_id &&
+          candidates.get(step.key)?.some(c => c.id === step.to_matter_id) && step.to_matter_id !== matterId) {
+        await askPair(i, itemSide(id), topicSide(step.to_matter_id, id), "same_project");
+        await askPair(i, itemSide(id), topicSide(matterId, id), "different_story");
+      } else if (step.action === "remove_entry" && Number.isSafeInteger(id) && step.key &&
+          /^(mention|background)-/.test(step.key)) {
+        const keepId = itemId(step.keep_key);
+        if (step.keep_key && page.entries.some(e => e.key === step.keep_key) && Number.isSafeInteger(keepId) && keepId !== id) {
+          // A claimed duplicate still needs explicit proof that the repeat is the same recorded
+          // decision, not just an item about the same project.
+          if (await proveAgendaDuplicate(supabase, id, keepId)) {
+            pairRequirements.set(i, []);
+            continue;
+          }
+        }
+        await askPair(i, itemSide(id), topicSide(matterId, id), "different_story");
+      }
+    }
+    const pairProofs = await checkStructuralPairs(pairQuestions, budget);
     const proofQuestions: CitationQuestion[] = result.data.actions.flatMap((step, i) => {
-      if (!factualActions.has(step.action)) return [];
+      if (!factualActions.has(step.action) || pairRequirements.has(i)) return [];
       const original = agreed.filter(f => f.key === step.key).map(f => f.excerpt).filter(Boolean).join(" | ");
+      const changes = [step.new_text, step.new_headline, step.new_quote, step.new_note, step.new_date_label,
+        step.motion_text, step.motion_result, step.stage, step.to_matter_id, step.to_item_id, step.property_id,
+        step.into_property_id, step.decision_id, step.amended_decision_id, step.motion_id, step.document_ids?.join(","),
+        step.source_id, step.keep_key].filter(v => v !== null && v !== undefined).join(" | ");
       return [{ id: String(i), relation: "correction", quote: step.source, record: citationRecords,
-        claim: `Original text: ${original || page.heading}. Proposed change: ${step.action}; ${step.new_text || ""}. ${step.reason}` }];
+        claim: `Original text: ${original || page.heading}. Proposed change: ${step.action}; ${changes}` }];
     });
     const actionProofs = await checkCitations(proofQuestions, budget);
     const onPage = new Set(page.entries.map((e) => e.key));
@@ -560,9 +618,11 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     if (gone.length) answered.push(`Already off the page since it was flagged: ${gone.map((f) => f.key).join(", ")}.`);
     progress(`Making ${result.data.actions.length === 1 ? "1 change" : `${result.data.actions.length} changes`}…`);
     for (const [stepIndex, step] of result.data.actions.entries()) {
-      if (factualActions.has(step.action) && actionProofs.get(String(stepIndex)) !== "states") {
+      const pair = pairRequirements.get(stepIndex);
+      const authorized = pair ? pair.every(id => pairProofs.has(id)) : actionProofs.get(String(stepIndex)) === "states";
+      if (factualActions.has(step.action) && !authorized) {
         blockedKeys.add(step.key ?? null);
-        left.push(`${step.reason} (no verified quotation establishes this correction; find the source, no change made)`);
+        left.push(`${step.reason} (no verified record evidence establishes this correction; find the source, no change made)`);
         continue;
       }
       // A reader flag or an old cached research finding may be only absence. A planner cannot
@@ -634,14 +694,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       }
       if (step.action === "hide_duplicate" && step.key?.startsWith("agenda-") && onPage.has(step.key)
           && step.keep_key?.startsWith("agenda-") && onPage.has(step.keep_key) && step.keep_key !== step.key) {
-        const { data: pair } = await supabase.from("agenda_items").select("id, meeting_id, item_order, title")
-          .in("id", [itemId(step.key), itemId(step.keep_key)]);
-        const [a, b] = (pair || []) as any[];
-        const sameTitle = (x: any, y: any) => String(x?.title || "").split("\n")[0].toLowerCase().replace(/\W+/g, " ").trim()
-          === String(y?.title || "").split("\n")[0].toLowerCase().replace(/\W+/g, " ").trim();
-        if (a && b && a.meeting_id === b.meeting_id && (a.item_order === b.item_order || sameTitle(a, b))) {
-          // One agenda record stored twice: that is merged with the agenda duplicate repair, not hidden.
-          left.push(`${step.reason} (items ${itemId(step.key)} and ${itemId(step.keep_key)} are the same agenda record stored twice; merge them with research/data-integrity/merge_agenda_duplicates_20261030.py --map ${itemId(step.key)}:${itemId(step.keep_key)})`);
+        if (!await proveAgendaDuplicate(supabase, itemId(step.key), itemId(step.keep_key))) {
+          blockedKeys.add(step.key);
+          left.push(`${step.reason} (the kept entry does not demonstrably preserve the same recorded motions and documents; no change made)`);
         } else {
           hidden[String(itemId(step.key))] = { keep: itemId(step.keep_key), reason: step.reason.slice(0, 300), by: requester.id, at: new Date().toISOString() };
           fixedKeys.add(step.key);
@@ -1099,6 +1154,13 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
           const key = flags[i].key;
           const claimIds = !key ? summaryIds : claims.filter(c => c.key === key).map(c => c.id);
           if (claimIds.length) scopes.set(i, claimIds);
+          else if ((!key && summaryScope) || (key && page.entries.some(e => e.key === key) &&
+            result.data.actions.some(step => step.key === key &&
+              ["rewrite_entry", "rewrite_heading", "rewrite_decision", "set_stage", "add_motion", "edit_source"].includes(step.action)))) {
+            // A changed claim with no extracted statement is not a structural removal.
+            // Keep it applied but explicitly unverified instead of calling it checked.
+            scopes.set(i, [`missing-recheck-${i}`]);
+          }
         }
         const records = [covered.text, bylawText, sourceText, ...((reports || []) as any[]).map((r) => `REPORT ENTRY report-${r.id} (annual report page ${r.page}): ${r.quote}`),
           evidenceText, researchedRecordText].filter(Boolean).join("\n\n");
@@ -1113,15 +1175,12 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       } catch (error) {
         console.error("[page-fix] re-check failed:", error instanceof Error ? error.message : error);
         checkedNote = "Not re-checked: the check itself failed. Press Check to look again.";
-        recheckFailed = true;
       }
     } else if (newlyFixed.length) {
       checkedNote = "Not re-checked: the fix used up its time. Press Check to look again.";
-      recheckFailed = true;
     }
-    if (recheckFailed && newlyFixed.length && checkedNote.startsWith("Not re-checked:")) {
-      finalFlags = finalFlags.map((f, i) => newlyFixed.includes(i)
-        ? { ...f, fixed: false, recheck: { holds: false, checked: false, at: new Date().toISOString(), reason: checkedNote } } : f);
+    if (newlyFixed.length && checkedNote.startsWith("Not re-checked:")) {
+      finalFlags = markRecheckIncomplete(finalFlags, newlyFixed, new Date().toISOString(), checkedNote);
     }
     const note = [
       done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : answered.length ? "" : result.data.actions.length

@@ -38,7 +38,7 @@ export async function getPageReview(supabase: SupabaseClient, path: string): Pro
   return review;
 }
 
-export const COVERAGE_ACK_REQUIRED = "Acknowledge the incomplete or unverified check before marking Reviewed.";
+export const COVERAGE_ACK_REQUIRED = "Acknowledge that this topic is unverified before marking Reviewed.";
 export async function setPageReview(supabase: SupabaseClient, review: {
   path: string; title: string | null; status: PageReviewStatus; note: string | null; userId: string; coverageAck?: string | null; setAside?: boolean;
 }) {
@@ -53,7 +53,7 @@ export async function setPageReview(supabase: SupabaseClient, review: {
   };
   if (review.status === "reviewed") {
     const current = await getPageReview(supabase, review.path);
-    if (!coverageAcknowledged(current, review.coverageAck)) throw new Error(COVERAGE_ACK_REQUIRED);
+    if (!coverageAcknowledged(review.path, current, review.coverageAck)) throw new Error(COVERAGE_ACK_REQUIRED);
     const open = unresolvedFlags(current?.ai_flags);
     const canSetAside = review.setAside && current?.status === "fixed" && open.every(f => f.verdict === "agree");
     if (open.length && !canSetAside) throw new Error("Could not save: flags are still open.");

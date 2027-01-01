@@ -138,17 +138,24 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
       .map((s) => `${s.section_title ? `${s.section_title}: ` : ""}${s.section_text || ""}`).join(" ").replace(/\s+/g, " ");
     if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
     const pattern = subjectPattern(item.title);
+    const identifiers = legislativeIdentifiers(item.title ?? "");
+    // Each loose section needs an independent subject match. A carried motion
+    // elsewhere in the same minutes is not a decision on this item. Exact
+    // legislative identifiers still catch shortened, un-ingested bylaw headings
+    // such as the Strandlund adoption under 12.14, distinct from item 9.5.
+    const namesSubject = (text: string) => Boolean(pattern?.test(text) ||
+      legislativeIdentifiers(text).some(id => identifiers.includes(id)));
     {
       // Each unattached minutes or report section of the same meeting that names the item's subject, whole (once: a
       // second item at the same meeting points back to it).
-      for (const t of (loose.get(item.meeting_id) || []).filter((t) => (pattern?.test(t.text) || (t.minutes && /\b(?:CARRIED|DEFEATED|TABLED|WITHDRAWN|RESOLVED|motion)\b/i.test(t.text))))) {
+      for (const t of (loose.get(item.meeting_id) || []).filter(t => namesSubject(t.text))) {
         const flat = t.text.replace(/\s+/g, " ");
         const before = shown.get(flat);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING: the same text as given under ITEM ${before}.`);
         else { shown.set(flat, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${flat}`); }
       }
     }
-    if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| (loose.get(item.meeting_id)??[]).some(t=>pattern?.test(t.text))) covered.add(item.id);
+    if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| (loose.get(item.meeting_id)??[]).some(t=>namesSubject(t.text))) covered.add(item.id);
     else lines.push("  (no minutes, motions or reports found for this item)");
     out.push(lines.join("\n"));
   }
@@ -335,7 +342,10 @@ The topic's status badge does refer to the topic as a whole. "No activity since"
 not whether a project has been built or abandoned. The report and bylaw parts of the same step may be folded together. Consider all motions for the same bylaw at the same meeting. Do not confuse a separate hearing with a vote. Judge facts, not style. What follows from what something is, or from how a city council works, needs no record
 (development cost charges pay for growth's roads and parks; a public hearing is where residents speak; a bylaw
 adopted is in force): call it supported. Check what is specific to this item: its numbers, dates, places, steps,
-purpose and outcome. Quote the record's words in "source" whenever you can.
+purpose and outcome. Quote the record's words in "source" whenever you can. A factual supported verdict requires a direct
+quotation establishing this exact subject, date and action. Do not infer outcomes from neighbouring items
+or a proposal. When a general explanatory statement has no quote, leave source null; it will remain
+unverified rather than be flagged for removal.
 A certified DATED BYLAW line is the bylaw's own record of its readings and adoption: it outranks a motion's wording
 in the minutes (a "first reading" motion on the day the signed bylaw says it was adopted means it was adopted), so a
 statement that the bylaw was adopted on that date is supported, and one that it only got a first reading is
@@ -359,7 +369,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const warnings = new Set<string>();
   const warn = (why: string) => {
     warnings.add(why);
-    if (coverage && matter) coverage.warning = [...warnings].join(" ");
+    if (coverage) coverage.warning = [...warnings].join(" ");
   };
   if (!input || !input.claims.length || !input.records) {
     warn("Couldn’t verify this topic: no supporting records were found for its statements.");
@@ -379,9 +389,26 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   }
   reviewTrace("page_verify", result.data.verdicts.map(({ id, verdict }) => ({ id, verdict })));
   const byId = new Map(input.claims.map((c) => [c.id, c]));
-  const doubted = result.data.verdicts.filter((v) => v.verdict !== "supported" && byId.has(v.id));
-  // Ask independently, not to defend the first model's finding or suggested fix. Incomplete records
-  // and cannot_check need research as much as an apparent contradiction.
+  const supported = result.data.verdicts.filter(v => v.verdict === "supported" && byId.has(v.id));
+  const initialSupport = await checkCitations(supported.map(v => {
+    const claim = byId.get(v.id)!;
+    // An item-specific assertion may not borrow a quote from an unrelated
+    // neighbour or from another year's record. The blind gate also sees the
+    // exact passage and has to establish its relation to the claim.
+    const itemId = claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1];
+    const record = itemId ? input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
+      .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "" : input.records;
+    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const};
+  }));
+  const priority = (verdict: string) => verdict === "contradicted" ? 0 : verdict === "not_in_record" ? 1 : verdict === "cannot_check" ? 2 : 3;
+  const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
+    .sort((a,b) => priority(a.verdict)-priority(b.verdict));
+  // Page-level budget, not one unbounded loop per sentence. Four sessions with
+  // two action turns and a final finding, concurrent, share one wall clock.
+  // Remainders are coverage, never a pile of actionable flags.
+  const doubted = pending.slice(0, 4);
+  const deadline = Date.now() + 120_000;
+  const signal = AbortSignal.timeout(120_000);
   const findings = await mapLimit(doubted, 4, async (v) => {
     const claim = byId.get(v.id)!;
     const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1]) || undefined;
@@ -390,9 +417,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
         "Find the dated record for this exact claim. A missing passage is not a contradiction.",
-        10, undefined, CHECK_STATEMENT, undefined, { matterId: input.matterId, meetingIds: input.meetingIds, itemId, entry });
+        2, signal, CHECK_STATEMENT, deadline, { matterId: input.matterId, meetingIds: input.meetingIds, itemId, entry });
       if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
-      const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref));
+      const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref)).slice(0,4);
       const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
       return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
@@ -419,11 +446,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     reviewTrace("research_verdict", { id: v.id, verdict: found?.verdict ?? "not_found", verified, ref: found?.ref ?? null });
     if (verified && found?.verdict === "supported") return [];
     const contradicted = verified && found?.verdict === "contradicted";
-    if (!contradicted) {
-      const explanation = "No source establishing or contradicting this statement was verified. Find the source; do not remove or rewrite the statement on this basis.";
-      return [{ key: claim.key, problem: "unsupported" as const, verdict: null, reason: "Find the source. " + explanation,
-        excerpt: claim.text, research: { verdict: "not_found" as const, explanation, quote: null, ref: null, verified: false } }];
-    }
+    if (!contradicted) return [];
     const explanation = found.explanation;
     return [{
       key: claim.key, problem: "unsupported" as const, verdict: null,
@@ -433,10 +456,10 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       research: { verdict: "contradicted" as const, explanation, quote: found.quote, ref: found.ref, verified: true },
     }];
   });
-  const unverified = flags.filter(f => f.research?.verdict === "not_found").length;
+  const unverified = pending.length - doubted.filter(v => proofs.get(v.id) === "states").length;
   const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
   const checkedCount = input.claims.length - missingVerdicts;
-  reviewTrace("verification_coverage", { checked: checkedCount, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
+  reviewTrace("verification_coverage", { checked: checkedCount, researched: doubted.length, budgetSkipped: pending.length - doubted.length, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
   if (warnings.size || unverified || missingVerdicts) {
     const remaining = unverified + missingVerdicts;
     const count = input.claims.length;

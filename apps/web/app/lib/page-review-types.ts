@@ -56,20 +56,29 @@ export type PageReview = {
   internal_note_at?: string | null;
 };
 
-/** A successful quick check alone is not evidence of complete verification. Historical runs are unverified. */
-export type ReviewCoverageState = "verified" | "incomplete" | "unverified";
+/** A quick check reports scope and known gaps, never a claim of complete verification. */
+export type ReviewCoverageState = "checked" | "incomplete" | "unverified" | "verified";
 export function coverageState(review?: Pick<PageReview, "ai_checked_at" | "ai_page_issue"> | null): ReviewCoverageState {
   if (!review?.ai_checked_at) return "unverified";
   if (review.ai_page_issue?.startsWith("Coverage verified:")) return "verified";
   if (review.ai_page_issue?.startsWith("Coverage incomplete:")) return "incomplete";
-  return "unverified";
+  if (/^Couldn[’']t verify/i.test(review.ai_page_issue || "")) return "unverified";
+  // Legacy results were quick checks too, but didn't record the scope.
+  return "checked";
 }
 export const COVERAGE_LABELS: Record<ReviewCoverageState, string> = {
-  verified: "Verified", incomplete: "Incomplete", unverified: "Unverified",
+  checked: "Checked", verified: "Verified", incomplete: "Incomplete", unverified: "Unverified",
 };
+export function coverageScope(review: Pick<PageReview, "ai_checked_at" | "ai_page_issue">) {
+  const issue = review.ai_page_issue || "";
+  const scope = issue.replace(/^Coverage (?:checked|verified|incomplete):\s*/, "");
+  if (scope !== issue) return scope.charAt(0).toUpperCase() + scope.slice(1);
+  if (coverageState(review) === "checked") return "Quick check · detailed scope not recorded.";
+  return issue || null;
+}
 export const coverageToken = (review?: Pick<PageReview, "ai_checked_at"> | null) => review?.ai_checked_at ?? "unchecked";
-export function coverageAcknowledged(review: PageReview | null, token?: string | null) {
-  return coverageState(review) === "verified" || token === coverageToken(review);
+export function coverageAcknowledged(path: string, review: PageReview | null | undefined, token?: string | null) {
+  return !path.startsWith("/matters/") || coverageState(review) !== "unverified" || token === coverageToken(review);
 }
 export function recordEvidenceHref(path: string, research: FlagResearch) {
   return research.ref && /^(?:section|motion|item|bylaw|source):[1-9]\d*$|^report:[1-9]\d*:[0-9]+$|^transcript:[1-9]\d*:[0-9]+(?:\.[0-9]+)?$/.test(research.ref)

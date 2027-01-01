@@ -51,6 +51,12 @@ const same = (a: Flag, b: Flag) => a.key === b.key && a.problem === b.problem;
 const label = (f: Flag) => `${f.key ?? "page"} ${f.problem}: ${f.reason.slice(0, 90)}`;
 
 async function main() {
+  const arm = opt("--arm") ?? "quick";
+  if (!["quick", "investigator"].includes(arm)) throw Error("Unknown arm");
+  if (arm === "investigator") {
+    if (!only?.length) throw Error("Use explicit paths for investigator evaluation.");
+    delete process.env.SUPABASE_SECRET_KEY;
+  }
   const { setPageRenderer, renderPage } = await import("../app/lib/page-render.server");
   const { runCheck, readPage } = await import("../app/services/page-check.server");
   const recording = opt("--capture-evidence");
@@ -64,8 +70,9 @@ async function main() {
     : replaying ? GoldCassette.load(replaying, "replay") : null;
   // Replay substitutes an inert URL and key. The cassette is the only transport.
   const url = replaying ? "http://127.0.0.1:1" : process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const key = replaying ? "offline-placeholder" : process.env.SUPABASE_SECRET_KEY;
-  if (!url || !key || !process.env.PIPELINE_PYTHON) throw new Error("SUPABASE_URL, SUPABASE_SECRET_KEY and PIPELINE_PYTHON are needed.");
+  const key = replaying ? "offline-placeholder" : arm === "investigator"
+    ? process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY : process.env.SUPABASE_SECRET_KEY;
+  if (!url || !key || !process.env.PIPELINE_PYTHON) throw new Error("Set SUPABASE_URL, the appropriate public or staff key and PIPELINE_PYTHON.");
   const { runWithAiRequestContext } = await import("../app/services/ai/usage-sink.server");
   const supabase = createClient(url, key, { auth: { persistSession: false }, global: { fetch: readOnlyFetch(url, cassette ? cassette.wrap("database",fetch) : fetch, reason => cassette?.gaps.push(reason)) } });
   if (origin !== "https://openlangford.ca") throw new Error("Use the public origin and --fixtures for offline HTML");
@@ -82,14 +89,12 @@ async function main() {
   const hand = JSON.parse(readFileSync(resolve(here, "../tests/gold/page-checks.json"), "utf8")).cases as HandCase[];
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
   // Avoid a wall-clock-dependent request in frozen evaluation, and don't include historical ratings in gold.
-  const { data: rows } = cassette ? {data: [] as any[]} : await supabase.from("page_reviews").select("path, status, ai_flags, ai_checked_at").like("path", "/matters/%")
+  const { data: rows } = cassette || arm === "investigator" ? {data: [] as any[]} : await supabase.from("page_reviews").select("path, status, ai_flags, ai_checked_at").like("path", "/matters/%")
     .gte("ai_checked_at", since).order("ai_checked_at", { ascending: false }).limit(400);
   const rated = (rows || []).filter((r: any) => (r.ai_flags as Flag[]).some((f) => f.verdict !== null)).map((r: any) => r.path as string);
   const paths = [...new Set([...(only ?? [...rated, ...hand.map((c) => c.path)])])].filter((p) => !only || only.includes(p)).slice(0, only ? undefined : limit);
   console.log(`${paths.length} pages (${rated.length} with staff ratings in the last ${days} days, ${hand.length} hand cases); ${runs} run(s) each; origin ${origin}`);
 
-  const arm = opt("--arm") ?? "quick";
-  if (!["quick", "investigator"].includes(arm)) throw Error("Unknown arm");
   const { withReviewTrace } = await import("../app/services/review-trace.server");
   const { investigateMatter } = await import("../app/services/matter-investigator.server");
   const { matterForPath } = await import("../app/services/page-links.server");

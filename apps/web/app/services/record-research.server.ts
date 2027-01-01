@@ -181,13 +181,13 @@ const StepSchema = z.object({
 });
 
 /** One research turn. A reply that doesn't parse is asked again. */
-async function nextStep(prompt: string, signal?: AbortSignal): Promise<z.infer<typeof StepSchema>> {
+async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3): Promise<z.infer<typeof StepSchema>> {
   for (let attempt = 1; ; attempt++) {
     try {
       const { data } = await getAiClient().json({ stage: "review", prompt, schema: StepSchema, schemaName: "record_research", signal });
       return data;
     } catch (error) {
-      if (attempt >= 3 || signal?.aborted) throw error;
+      if (attempt >= maxAttempts || signal?.aborted) throw error;
     }
   }
 }
@@ -328,6 +328,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
   const pre = await prefetch(supabase, question, context, tools).catch(() => {reviewTrace("prefetch-failed",{itemId:anchor?.itemId});return null;});
   if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
   for (let turn = 1; turn <= maxTurns + 1; turn++) {
+    if(signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) break;
     const last = turn > maxTurns || used > RESEARCH_BUDGET || (deadline !== undefined && Date.now() > deadline - FINISH_MARGIN_MS);
     const prompt = `You research Langford City council's own records to ${goal.task}. Search with specific words (an
 address, a bylaw or file number, a name, a figure) and read the records that look relevant in full; run several
@@ -347,13 +348,13 @@ WHAT IS ALREADY KNOWN:
 ${context}
 
 ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not searched yet."}`;
-    const data = await nextStep(prompt, signal);
+    const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1);
     reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
     if (data.finding || !data.actions.length || last) {
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };
       return { ...f, steps: turn };
     }
-    const observations = await Promise.all(data.actions.map(async (act) => {
+    const observations = await Promise.all(data.actions.slice(0, deadline===undefined?6:4).map(async (act) => {
       try {
         if (act.type === "search" && act.query) {
           if(tools){

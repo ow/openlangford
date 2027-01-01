@@ -6,7 +6,7 @@ import { getSupabaseAdminClient } from "../lib/supabase.server";
 import { adminCard, adminLink } from "../components/admin/audience-layout";
 import { PageHeader } from "../components/ui/page-header";
 import { cn } from "../lib/utils";
-import { COVERAGE_LABELS, coverageState, PRECHECK_MAX, reviewTime, unresolvedFlags } from "../lib/page-review-types";
+import { COVERAGE_LABELS, coverageState, coverageScope, PRECHECK_MAX, reviewTime, unresolvedFlags } from "../lib/page-review-types";
 import { listPageReviews, reviewCoverage, type ReviewFilter } from "../services/page-reviews.server";
 import { decideGuidance, draftGuidance, learningOverview } from "../services/review-learning.server";
 import { precheckState, queuePrecheck } from "../services/page-precheck.server";
@@ -166,13 +166,14 @@ export default function AdminReviews({ loaderData }: Route.ComponentProps) {
                       </span>
                     )}
                     {r.ai_checked_at && (
-                      flags.length === 0 ? <span className={coverageState(r) === "verified" ? "text-emerald-700" : "text-amber-700"}>{COVERAGE_LABELS[coverageState(r)]} · no flags</span>
+                      flags.length === 0 ? <span className={coverageState(r) === "checked" ? "text-zinc-500" : coverageState(r) === "verified" ? "text-emerald-700" : "text-amber-700"}>{COVERAGE_LABELS[coverageState(r)]} · no flags</span>
                         : open === 0 ? <span className="text-emerald-700">{flags.length} {flags.length === 1 ? "flag" : "flags"}, all resolved</span>
                         : <span className="text-amber-700">{open} of {flags.length} {flags.length === 1 ? "flag" : "flags"} open{unrated ? ` · ${unrated} unrated` : ""}</span>
                     )}
                   </p>
                   <p className="truncate text-xs text-zinc-500">{r.path}</p>
-                  {r.ai_page_issue && <p className="mt-1 text-sm text-amber-800">Whole page: {r.ai_page_issue}</p>}
+                  {r.kind === "matters" && r.ai_checked_at && coverageScope(r) && <p className={cn("mt-1 text-sm", coverageState(r) === "checked" ? "text-zinc-600" : "text-amber-800")}>{coverageScope(r)}</p>}
+                  {r.ai_page_issue && r.kind !== "matters" && open > 0 && <p className="mt-1 text-sm text-amber-800">Whole page: {r.ai_page_issue}</p>}
                   {r.ai_summary && (
                     <p className="mt-1 text-sm text-zinc-600">
                       <span className="text-xs font-medium text-zinc-500">The check, {reviewTime(r.ai_checked_at)}: </span>{r.ai_summary}

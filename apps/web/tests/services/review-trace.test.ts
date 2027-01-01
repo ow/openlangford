@@ -19,3 +19,16 @@ it("keeps verdicts, links and metrics per run, not raw responses, requests or st
     expect(trace.events[3].detail).toMatchObject({ ok: false });
   }
 });
+
+import { sameRecommendation } from "~/services/page-check.server";
+import type { PageFlag } from "~/lib/page-review-types";
+it("does not reuse a vote when the recommendation or its proof changes", () => {
+  const voted: PageFlag = { key: null, problem: "unsupported", excerpt: "Claim", verdict: "agree",
+    reason: "Find the source", research: { verdict: "not_found", verified: false, ref: null, quote: null, explanation: "" } };
+  const proposed: PageFlag = { ...voted, fix: "Correct the amount", research: { ...voted.research!,
+    verdict: "contradicted", verified: true, ref: "item:1", quote: "The total is $34" } };
+  expect(sameRecommendation(voted, proposed)).toBe(false);
+  expect(sameRecommendation(proposed, { ...proposed, fix: "Delete the amount" })).toBe(false);
+  expect(sameRecommendation(proposed, { ...proposed, research: { ...proposed.research!, ref: "item:2" } })).toBe(false);
+  expect(sameRecommendation(proposed, { ...proposed, verdict: null } as PageFlag)).toBe(true);
+});

@@ -7,7 +7,7 @@ import { readPage } from "../../app/services/page-check.server";
 import { claimsAndRecords, verifyAgainstRecords, visibleAgendaClaims, visibleBadgeClaim } from "../../app/services/page-verify.server";
 import { applyRecheck } from "../../app/lib/page-recheck";
 
-const { json, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), research: vi.fn(async () => null as any), readRecord: vi.fn(async () => "") }));
+const { json, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), research: vi.fn(async (..._args: unknown[]) => null as any), readRecord: vi.fn(async () => "") }));
 vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({ json }) }));
 vi.mock("../../app/services/record-research.server", () => ({ research, readRecord, CHECK_STATEMENT: {} }));
 import { itemRecords } from "../../app/services/page-verify.server";
@@ -80,6 +80,57 @@ describe("itemRecords and the meeting's minutes", () => {
     expect(text).toContain("West Shore Parks and Recreation Society 2020 Budget: received.");
   });
 
+  it("retains same-day Strandlund adoption by exact bylaw number without unrelated minutes", async () => {
+    const fixture = {
+      agenda_items: [{ id:4204, meeting_id:1423, title:"9.5 Consider Adopting Road Closure Bylaw No. 2074 (Strandlund Avenue)", meetings:{meeting_date:"2022-06-06"}}],
+      motions:[{id:2,agenda_item_id:4204,text_content:"THAT Council consider adopting Bylaw No. 2074.",result:"CARRIED",votes:[]}],
+      documents:[{id:3425,meeting_id:1423,category:"Minutes"}],
+      document_sections:[
+        {id:100,document_id:3425,agenda_item_id:null,section_text:"12.14 BYLAW NO. 2074 — THATCouncil adopt Bylaw No. 2074. Motion CARRIED."},
+        {id:101,document_id:3425,agenda_item_id:null,section_text:"12.15 BYLAW NO. 2095 — THATCouncil adopt Bylaw No. 2095. Motion CARRIED."},
+      ],
+    };
+    const {text}=await itemRecords(fakeSupabase(fixture),[4204]);
+    expect(text).toContain("THATCouncil adopt Bylaw No. 2074. Motion CARRIED.");
+    expect(text).not.toContain("2095");
+  });
+
+  it("does not attach unrelated carried loose minutes to an item at the same meeting", async () => {
+    const records={...tables, documents:[{id:228,meeting_id:73,category:"Minutes"}],
+      document_sections:[{id:5132,document_id:228,agenda_item_id:null,section_text:minutes}]};
+    const {text}=await itemRecords(fakeSupabase(records),[974]);
+    expect(text).not.toContain("Council approve Council Policy POL-0155-ADMIN");
+  });
+
+  it("caps research and folds twelve unknown claims into one coverage note without flags", async () => {
+    const summary=Array.from({length:12},(_,i)=>"Staff said "+i+" permits were issued.").join(" ");
+    const page=readPage("<main><h1>Test</h1></main>");
+    const records={matters:[{id:500,slug:"test",plain_english_summary:summary,meta:{}}],
+      agenda_items:[{id:973,matter_id:500,meeting_id:73,title:"Report",meetings:{meeting_date:"2020-01-20"}}]};
+    const coverage={warning:null};
+    research.mockReset().mockResolvedValue(null);
+    json.mockReset().mockResolvedValueOnce({data:{verdicts:Array.from({length:12},(_,i)=>({id:"summary-"+i,verdict:"cannot_check",source:null,reason:"Missing records",fix:null}))}});
+    const flags=await verifyAgainstRecords(fakeSupabase(records),"/matters/test",page,coverage);
+    expect(research).toHaveBeenCalledTimes(4);
+    expect(research.mock.calls.map(call=>call[3])).toEqual([2,2,2,2]);
+    expect(flags).toEqual([]);
+    expect(coverage.warning).toContain("12 remain unverified");
+  });
+
+  it("does not count a neighbour's quote as verified support for the wrong item", async () => {
+    const page=readPage('<main><h1>Test</h1></main>');
+    const records={...tables, matters:[{id:500,slug:"test",plain_english_summary:"Council adopted the Public Hearing Policy.",meta:{}}], agenda_items:tables.agenda_items.map(i=>({...i,matter_id:500}))};
+    const quote="That Council receive the 2020 budget.";
+    json.mockReset().mockResolvedValueOnce({data:{verdicts:[{id:"summary-0",verdict:"supported",source:quote,reason:"Motion carried",fix:null}]}})
+      .mockResolvedValueOnce({data:{verdicts:[{id:"summary-0",verdict:"does_not_state"}]}});
+    research.mockReset().mockResolvedValue(null);
+    const coverage={warning:null};
+    const flags=await verifyAgainstRecords(fakeSupabase(records),"/matters/test",page,coverage);
+    expect(json.mock.calls[1][0].prompt).toContain(quote);
+    expect(coverage.warning).toContain("1 remains unverified");
+    expect(flags).toEqual([]);
+  });
+
   it("gives a section that names two items in full once, and points back to it", async () => {
     const both = { ...tables, agenda_items: [...tables.agenda_items,
       { id: 975, meeting_id: 73, title: "Public Hearing Policy - Presentation", meetings: { meeting_date: "2020-01-20" } }] };
@@ -125,7 +176,7 @@ describe("visible matter agenda claims", () => {
     expect(input?.records).toContain("Approved the proposed strata titling");
     expect(input?.records).toContain("CARRIED.");
     const quote = "Approved the proposed strata titling of 1092 and 1096 Penwood Road";
-    research.mockResolvedValueOnce({ verdict: "contradicted", explanation: "The minutes record approval.", quote, ref: "section:352", steps: 1 });
+    research.mockReset().mockResolvedValueOnce({ verdict: "contradicted", explanation: "The minutes record approval.", quote, ref: "section:352", steps: 1 });
     readRecord.mockResolvedValueOnce(tables.document_sections[0].section_text);
     json.mockReset().mockImplementationOnce(async ({ prompt }) => {
       expect(prompt).toContain("[body-1674] Timeline description for item 1674: " + description);

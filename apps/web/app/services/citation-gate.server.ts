@@ -39,11 +39,46 @@ export function quoteBacked(quote: string | null | undefined, record: string): b
     normalizeCitation(primaryRecord(record)).includes(q);
 }
 
-/** Locate the record heading rather than giving the judge an unanchored repeated sentence. */
+/** Group duplicate views of the same source by its canonical ref. Two different refs remain
+ * ambiguous; the same ITEM and RECORD item:n are not two independent sources. */
 function citationHeadings(q: CitationQuestion): string[] {
   if (q.heading) return [q.heading];
-  const chunks = q.record.split(/(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |SOURCE ))/m);
-  return [...new Set(chunks.filter(chunk => quoteBacked(q.quote, chunk)).map(chunk => chunk.split("\n")[0]))];
+  const chunks = q.record.split(/(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |DATED BYLAW |BYLAW COPY \(|SOURCE ))/m);
+  const hits: { ref: string; container: string; heading: string }[] = [];
+  for (const chunk of chunks) {
+    if (!quoteBacked(q.quote, chunk)) continue;
+    const heading = chunk.split("\n")[0];
+    const native = heading.match(/^(ITEM|MOTION|SECTION) (\d+) \(/);
+    const container = native ? native[1].toLowerCase() + ":" + native[2]
+      : heading.match(/^RECORD ([a-z]+:\d+(?::[\d.]+)?)/)?.[1]
+      ?? heading.match(/^(?:SIGNED BYLAW|DATED BYLAW|BYLAW COPY \(adoption not established\)) (bylaw:\d+)/)?.[1]
+      ?? heading.match(/^SOURCE (source:\d+)/)?.[1]
+      ?? heading;
+    // An item block can render the same primary motion or unattached section which research
+    // separately returns under RECORD motion:n / section:n. Collapse only an explicitly
+    // labelled matching subrecord; an unrelated quote elsewhere in the item is not an alias.
+    const subrefs = new Set<string>();
+    if (container.startsWith("item:")) {
+      const parts = chunk.split(/(?=^\s*(?:MOTION(?::| motion:)|MINUTES OR REPORT TEXT|NOTES |DOCUMENT(?: TEXT| )|VIDEO TRANSCRIPT))/m);
+      for (const part of parts) {
+        if (!quoteBacked(q.quote, part)) continue;
+        const motionId = part.match(/^\s*MOTION motion:(\d+):/)?.[1] ??
+          (/^\s*MOTION:/.test(part) ? part.match(/\| MOTION ID: (\d+)/)?.[1] : undefined);
+        const sectionId = part.match(/^\s*MINUTES OR REPORT TEXT[^\n]*?\(section:(\d+)[;)]/)?.[1];
+        if (motionId) subrefs.add("motion:" + motionId);
+        if (sectionId) subrefs.add("section:" + sectionId);
+      }
+    }
+    if (subrefs.size) for (const ref of subrefs) hits.push({ ref, container, heading: heading + " [" + ref + "]" });
+    else hits.push({ ref: container, container, heading });
+  }
+  const headings = new Map<string, string>();
+  for (const hit of hits) {
+    const aliases = [...new Set(hits.filter(h => h.container === hit.container && h.ref !== hit.container).map(h => h.ref))];
+    const ref = hit.ref === hit.container && aliases.length === 1 ? aliases[0] : hit.ref;
+    if (!headings.has(ref)) headings.set(ref, hit.heading);
+  }
+  return [...headings.values()];
 }
 
 /** A carried motion to consider or recommend adoption is not adoption. This guard is deliberately
@@ -51,7 +86,7 @@ function citationHeadings(q: CitationQuestion): string[] {
 export function onlyProposes(quote: string, claim: string) {
   const q = normalizeCitation(quote);
   return /\b(?:consider(?:s|ed|ing)?|recommend(?:s|ed|ing)?|propos(?:e|es|ed|ing))\b[^.!?;]{0,65}\b(?:adopt\w*|approv\w*|giv\w*|readings?)\b/i.test(q) &&
-    /\b(?:adopted|approved|passed|gave (?:first|second|third)|final approval|adoption completed)\b/i.test(claim) &&
+    /\b(?:adopted|approved|passed|gave (?:first|second|third)|readings?|final approval|adoption completed)\b/i.test(claim) &&
     !/\b(?:consider(?:ed|ing)?|recommend(?:ed|ing)?|propos(?:ed|ing))\b/i.test(claim);
 }
 

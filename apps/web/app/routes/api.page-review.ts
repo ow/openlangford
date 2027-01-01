@@ -264,7 +264,7 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
     else if (intent === "reviewed") {
       const current = await getPageReview(supabase, path);
       const coverageAck = String(form.get("coverage_ack") || "");
-      if (!coverageAcknowledged(current, coverageAck)) return bad(COVERAGE_ACK_REQUIRED);
+      if (!coverageAcknowledged(path, current, coverageAck)) return bad(COVERAGE_ACK_REQUIRED);
       const setAside = form.get("set_aside") === "1";
       const open = unresolvedFlags(current?.ai_flags);
       if (open.length && !(setAside && current?.status === "fixed" && open.every(f => f.verdict === "agree"))) {

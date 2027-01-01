@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { readOnlyFetch } from "./gold-readonly";
 /** Local worker entrypoint, not an HTTP server. Python owns the lease, retries and guarded write. */
@@ -48,10 +48,12 @@ async function main() {
       const marker = process.env.REVIEW_PAUSE_FILE;
       while (marker && existsSync(marker)) await wait(1000, undefined, { signal });
     };
-    const matter = await matterForPath(db, path);
-    if (!matter) throw new Error("No matter to investigate");
-    const page = readPage(await load());
-    if (digest !== process.argv[4]) throw new Error("Page changed since the quick check");
+    // An editor may have fixed the live page since the first pass. Investigate
+    // the original public text, never mis-score the editor's correction.
+    const { matter, page } = JSON.parse(readFileSync(0, "utf8"));
+    digest = createHash("sha256").update(JSON.stringify(page)).digest("hex");
+    if (!Number.isSafeInteger(matter) || !page.heading || digest !== process.argv[4])
+      throw new Error("Missing or inconsistent trial snapshot");
     const { value, trace } = await withReviewTrace(() => runWithAiRequestContext(
       { job: "worker:investigate_matter", staffStudio: { local } }, () => investigateMatter(db, matter, page, { yieldToInteractive })));
     // Shadow suggestions never flow back through page_reviews or the fix agent.
@@ -64,6 +66,8 @@ async function main() {
   const { page, flags, history, summary, model, guidanceVersion, coverage } = value;
   if (model !== STUDIO_MODEL || !page.heading) throw new Error("Unrecognized review");
   process.stdout.write(JSON.stringify({
+    snapshot: process.argv[3] === "--capture" ?
+      JSON.stringify({ page, matter: await matterForPath(db, path) }) : null,
     trace, digest, kind: reviewKind(path), title: page.heading, ai_flags: flags, ai_rated_history: history, ai_page_issue: coverage,
     ai_summary: summary, ai_guidance_version: guidanceVersion, ai_entries: page.entries.length, ai_model: model,
   }));

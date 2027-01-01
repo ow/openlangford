@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ReadPage } from "~/services/page-check.server";
 import type { ProviderRequest } from "~/services/ai/providers/types";
 import { STUDIO_MODEL } from "~/services/ai/providers/studio.server";
 import { runWithAiRequestContext } from "~/services/ai/usage-sink.server";
@@ -49,7 +50,7 @@ const close = { ...blank, steps: [step] };
 const answer = { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1"], looked: "" }] };
 const states = { verdict: "states", reason: "Explicit decision" };
 const issue = { key: "page", kind: "contradicted_detail", detail: "Council did approve it.", citations: ["s1"] };
-async function replay(replies: unknown[], options: InvestigationOptions = {}, input = page) {
+async function replay(replies: unknown[], options: InvestigationOptions = {}, input: ReadPage = page) {
   const requests: ProviderRequest[] = [];
   const local = async (req: ProviderRequest) => {
     requests.push(req);
@@ -87,6 +88,125 @@ describe("matter shadow entry point", () => {
   });
   it("requires a local provider before touching records", async () => {
     await expect(investigateMatter(db, 1, page)).rejects.toThrow("local Studio");
+  });
+  it("resolves selectors from a read, not a preview, and sends the verifier no adjacent text or topic title", async () => {
+    const { result, requests } = await replay([
+      discovery,
+      read,
+      { ...close, steps: [{ ...step, quote: "L3-L4" }] },
+      answer,
+      states,
+      { findings: [issue] },
+    ]);
+    expect(result.status).toBe("complete");
+    expect(result.notes.steps[0].quote).toBe("Approved with conditions. Registration.");
+    expect(requests[2].prompt).toContain("L3: Approved with conditions.");
+    expect(requests[4].prompt).not.toContain("Penwood");
+    expect(requests[4].prompt).not.toContain("Council April 1");
+    expect(requests[4].prompt).toContain("Approved with conditions. Registration.");
+  });
+  it("does not take a line from the wrong record, or use a neighbouring figure even if a model would approve", async () => {
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "read")
+          return {
+            ref: args.ref,
+            text: args.ref === "section:8" ? "Council considered 9.5." : "Council approved 12.14.",
+          };
+        return { rows: [{ ref: "section:8" }, { ref: "section:9" }] };
+      },
+    };
+    const claim = (quote: string) => ({ ...close, steps: [{ ...step, action: "Council approved 12.14.", quote }] });
+    const { result, requests } = await replay(
+      [
+        read,
+        { ...read, calls: [call("read", { ref: "section:9" })] },
+        claim("L2"),
+        claim("L1"),
+        answer,
+        { findings: [] },
+      ],
+      { tools },
+    );
+    expect(requests[3].prompt).toContain("Read and quote verbatim");
+    expect(result.status).toBe("incomplete");
+    expect(result.verification[0]).toMatchObject({
+      verdict: "does_not_state",
+      reason: expect.stringContaining("number"),
+    });
+    expect(requests.at(-1)?.prompt).not.toContain("12.14");
+  });
+  it("doesn't treat a search for something else as looking for this claim", async () => {
+    const none = { ...blank, answers: [{ key: "page", verdict: "not found", steps: [], looked: "Waterfront Park" }] };
+    const { result, requests } = await replay([
+      discovery,
+      read,
+      close,
+      { ...blank, calls: [call("search", { query: "Waterfront Park" })] },
+      none,
+      none,
+      states,
+      { findings: [] },
+    ]);
+    expect(result.unmet).toContain("Answer page");
+    expect(requests.at(-1)?.prompt).not.toContain("Waterfront Park");
+  });
+  it("requires the right entry meeting, complete pagination and a relevant read before accepting a negative search", async () => {
+    for (const variant of ["valid", "wrong meeting", "truncated", "unread"]) {
+      const tools = {
+        call: async (name: string, args: Record<string, unknown>) => {
+          if (name === "topic") return { rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+          if (name === "meeting_outline") return { rows: [{ ref: "meeting:3" }, { ref: "section:8" }] };
+          if (name === "read") return { ref: args.ref, text: step.quote };
+          if (name === "search")
+            return {
+              rows: [{ ref: variant === "unread" ? "section:9" : "section:8" }],
+              next: variant === "truncated" ? "25" : null,
+            };
+          return { rows: [] };
+        },
+      };
+      const none = {
+        ...answer,
+        answers: [...answer.answers, { key: "agenda-1", verdict: "not found", steps: [], looked: "Penwood" }],
+      };
+      const { result } = await replay(
+        [
+          discovery,
+          read,
+          close,
+          {
+            ...blank,
+            calls: [
+              call("search", { query: "Penwood", meeting: variant === "wrong meeting" ? "meeting:3" : "meeting:2" }),
+            ],
+          },
+          none,
+          ...(variant === "valid" ? [] : [none]),
+          states,
+          { findings: [] },
+        ],
+        { tools },
+        { ...page, entries: [{ key: "agenda-1", text: "Penwood registration" }] },
+      );
+      if (variant === "valid") expect(result.status).toBe("complete");
+      else expect(result.unmet).toContain("Answer agenda-1");
+    }
+  });
+  it("can discharge a phase-one omission while checking page claims", async () => {
+    const noHistory = { ...discovery, calls: [call("meeting_outline", { meeting: "meeting:2" })] };
+    const { result } = await replay([
+      noHistory,
+      read,
+      close,
+      close,
+      { ...blank, calls: [call("history", { identifier: "Z-10-14" })] },
+      answer,
+      states,
+      { findings: [] },
+    ]);
+    expect(result.unmet).toEqual([]);
+    expect(result.status).toBe("complete");
   });
   it("investigates blind, grounds a revised step, then checks the page and judges separately", async () => {
     const bad = { ...close, steps: [{ ...step, quote: "Do not cite the search preview." }] };
@@ -261,13 +381,15 @@ describe("matter shadow entry point", () => {
     expect(flags[0]).toMatchObject({
       key: null,
       verdict: null,
-      research: { verified: true, ref: "motion:7", quote: now.quote },
+      pageDigest: result.pageDigest,
+      research: { verified: false, ref: "motion:7", quote: now.quote },
     });
     expect(flags[0].fix).toContain(now.action);
     expect(flags[0].research?.explanation).toContain(then.quote);
     expect(investigationToFlags({ ...result, status: "incomplete" }, page)).toEqual([]);
     expect(investigationToFlags({ ...result, verification: [result.verification[0]] }, page)).toEqual([]);
     expect(investigationToFlags({ ...result, ledger: [] }, page)).toEqual([]);
+    expect(investigationToFlags(result, { ...page, body: "Fixed after quick check" })).toEqual([]);
   });
   it("suspends before tool batches and model calls, and cancels even if a yield stalls", async () => {
     const yieldToInteractive = vi.fn(async () => {});
@@ -280,12 +402,26 @@ describe("matter shadow entry point", () => {
       verdict: null,
       key: null,
       excerpt: page.body,
-      research: { verdict: "contradicted", verified: true, quote: step.quote },
+      research: { verdict: "contradicted", verified: false, quote: step.quote },
     });
-    const paused = await replay([], { yieldToInteractive: () => new Promise(() => {}), timeoutMs: 10 });
+    const paused = await replay([], { yieldToInteractive: () => new Promise(() => {}), wallTimeoutMs: 10 });
     expect(paused.result.status).toBe("incomplete");
     expect(paused.requests).toHaveLength(0);
     expect(paused.tools.call).not.toHaveBeenCalled();
+  });
+  it("charges interactive waits to the wall clock, not to the inference budget", async () => {
+    const yieldToInteractive = vi
+      .fn(async () => {})
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+    const { result } = await replay([discovery, read, close, answer, states, { findings: [] }], {
+      yieldToInteractive,
+      timeoutMs: 45,
+    });
+    expect(result.status).toBe("complete");
+    expect(result.timing.pausedMs).toBeGreaterThanOrEqual(55);
+    expect(result.timing.activeMs + result.timing.pausedMs).toBe(result.timing.wallMs);
   });
   it("coalesces identical reads but records every requested call in the ledger", async () => {
     const { result, tools, requests } = await replay([
