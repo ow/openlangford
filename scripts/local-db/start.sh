@@ -3,7 +3,9 @@
 # the public data if it has been exported (seed.sh --export). Prints the local URLs.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-if ! local_db_running; then
+if [ "$LOCAL_DB_NATIVE" = 1 ]; then
+  "$LOCAL_DB_DIR/native.sh" up   # no Docker here: the same stack as plain processes
+elif ! local_db_running; then
   supa start
 fi
 # A fresh database has no recorded migrations yet: build it.
@@ -15,4 +17,4 @@ else
   # Pick up migrations added since the last run.
   "$LOCAL_DB_DIR/apply-migrations.sh"
 fi
-supa status
+if [ "$LOCAL_DB_NATIVE" = 1 ]; then "$LOCAL_DB_DIR/native.sh" status; else supa status; fi

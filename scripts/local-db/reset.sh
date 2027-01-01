@@ -3,8 +3,12 @@
 # (load-seed.sh, from the last export) and the local admin account. Local only.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-local_db_running || supa start
-supa db reset --no-seed --yes
+if [ "$LOCAL_DB_NATIVE" = 1 ]; then
+  "$LOCAL_DB_DIR/native.sh" reset
+else
+  local_db_running || supa start
+  supa db reset --no-seed --yes
+fi
 "$LOCAL_DB_DIR/apply-migrations.sh"
 if [ -f "$LOCAL_DB_DIR/data/tables.txt" ]; then
   "$LOCAL_DB_DIR/load-seed.sh"

@@ -6,34 +6,42 @@ investigation's findings in the review bar runs on one machine with no productio
 | File | What it is |
 | --- | --- |
 | `seed.sql` | Two invented topics. Every name, number and date is made up. It needs an **empty** database with the migrations applied. |
-| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. |
+| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. |
 | `workers.sh` | The check, investigation and quick consumers against a local stack. It never reads the checkout's `.env`. |
 
 The two topics mirror real cases without copying them:
 
 * `/matters/rockland-road-rezoning-bylaw-3011`: the page says the bylaw is one step from final approval. The adoption
   is filed under another topic, in an item that also adopts Bylaw 3027. Expect one "Status out of date" finding that
-  rests on the third reading and the adoption.
+  rests on the third reading and the adoption, and the adoption of Bylaw 3027 listed under "About another topic or
+  bylaw" with nothing proposed.
 * `/matters/harvest-fair-funding-2010`: the second entry shares file 1770-01 but its own record is another society's
-  request. Expect one "Different subject" finding on that entry.
+  request. Expect one "Different subject" finding on that entry. With `--reader-flags` the reader flags that entry
+  first; the investigation then adds no second flag and its record appears under the reader's.
 
-In both, the ordinary check raises no flag, so the finding can only come from the investigation.
+Without `--reader-flags` the ordinary check raises no flag on either page, so a finding can only come from the
+investigation.
 
 ## Steps
 
-With the repository's Docker stack (`scripts/local-db/README.md`). **This empties the local database**, including
-any copy of the public data you loaded.
+**This empties the local database**, including any copy of the public data you loaded. `data/` must hold no export,
+or `reset.sh` loads it and the seed's ids collide (in an orb there is none).
 
 ```bash
-source scripts/local-db/lib.sh
-supa start && supa db reset --no-seed --yes
-scripts/local-db/apply-migrations.sh
-lpsql < scripts/local-db/investigation-replay/seed.sql
-scripts/local-db/create-admin.sh
+scripts/local-db/reset.sh                                                                 # empty schema and the local admin
+source scripts/local-db/lib.sh && lpsql -q < scripts/local-db/investigation-replay/seed.sql
 
 python3 scripts/local-db/investigation-replay/glimmer_stand_in.py --log /tmp/model-calls.jsonl &   # or real Ollama
 STAFF_GLIMMER_MODEL=muse-glimmer-1.5:latest LOCAL_CRON=false scripts/local-db/dev.sh &             # web on :5173
 scripts/local-db/investigation-replay/workers.sh                                                    # the three consumers
+```
+
+In an Amp orb, run the three long-lived commands as supervised services instead of background jobs:
+
+```bash
+amp orb service start glimmer-stand-in --port 11434 --command 'exec python3 scripts/local-db/investigation-replay/glimmer_stand_in.py --log /tmp/model-calls.jsonl'
+amp orb service start langford-web --port 5173 --command 'STAFF_GLIMMER_MODEL=muse-glimmer-1.5:latest LOCAL_CRON=false exec scripts/local-db/dev.sh --port 5173 --host 127.0.0.1'
+amp orb service start langford-review-workers --command 'exec scripts/local-db/investigation-replay/workers.sh'
 ```
 
 Then, in a browser:
@@ -59,9 +67,9 @@ Fix with a real plan needs the real model.
 
 ## What was and was not run
 
-The steps above from `glimmer_stand_in.py` onward were run in an Amp orb against Postgres 17, PostgREST and GoTrue
-started by hand, because Docker does not run there. The `supa` and `lpsql` lines are the repository's usual way to
-get the same empty local database and were not executed in the orb.
+Every step above was run in an Amp orb on the Docker-free stack (`scripts/local-db/native.sh`), from `reset.sh` to
+the findings in the review bar. On a machine with Docker the same commands use the Supabase CLI stack; that path
+was not executed here.
 
 With real Glimmer, skip the stand-in and have Ollama serve `muse-glimmer-1.5:latest` on its usual port. The seed's
 two findings then depend on the model, which is the point of that run.
