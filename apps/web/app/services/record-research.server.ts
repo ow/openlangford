@@ -100,10 +100,13 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
   }
   if (kind === "motion" && Number.isSafeInteger(id)) {
     const { data } = await supabase.from("motions")
-      .select("text_content, result, mover, seconder, meta, agenda_item_id, votes(person_id, vote), meetings(meeting_date, title)").eq("id", id).maybeSingle();
+      .select("text_content, result, mover, seconder, meta, agenda_item_id, votes(person_id, vote), meetings(meeting_date, title), agenda_items(title)").eq("id", id).maybeSingle();
     if (!data) return `No record ${ref}.`;
     const counts = completeVoteCounts(data as any);
-    return `Motion at ${meetingOf(data).title || "a meeting"} (${meetingOf(data).meeting_date || "date unknown"}), agenda item ${data.agenda_item_id}:\n` +
+    // The item's title goes on the heading line: it prints the stage ("(FIRST READING)"), which the motion's own
+    // words do not. The citation gate never takes a heading line as a quote.
+    const item = (Array.isArray((data as any).agenda_items) ? (data as any).agenda_items[0] : (data as any).agenda_items)?.title;
+    return `Motion at ${meetingOf(data).title || "a meeting"} (${meetingOf(data).meeting_date || "date unknown"}), agenda item ${data.agenda_item_id}:${item ? ` ${String(item).replace(/\s+/g, " ").trim()}` : ""}\n` +
       `${data.text_content}\nRESULT: ${data.result || "not recorded"}${counts ? ` (vote ${counts.yes}–${counts.no})` : ""}` +
       `${data.mover ? `; moved by ${data.mover}` : ""}${data.seconder ? `, seconded by ${data.seconder}` : ""}`;
   }

@@ -7,7 +7,7 @@ still builds every push on its own and does not wait for, or depend on, these jo
 | Check | When | What |
 | --- | --- | --- |
 | `web` | code changes | `pnpm install --frozen-lockfile`, `pnpm typecheck`, `npx vitest run` in `apps/web`. The two Postgres suites run against a throwaway `supabase/postgres` container. |
-| `pipeline` | code changes | `uv sync --frozen`, `uv run pytest -q --no-cov -p no:cacheprovider` in `apps/pipeline` (poppler installed so the original-PDF tests run). |
+| `pipeline` | code changes | `uv sync --frozen`, `uv run pytest -q --no-cov -p no:cacheprovider` in `apps/pipeline` (poppler installed so the original-PDF tests run). The record ledger's Postgres tests run against a throwaway `postgres:17` container. |
 | `migrations-check` | pull requests touching `supabase/migrations/**` | `.github/scripts/lint-migrations.sh`: name is `<14-digit UTC timestamp>_<snake_name>.sql`, timestamp is above every existing one, no `CONCURRENTLY`, applied files not edited. Lint only; nothing is applied. |
 
 Notes

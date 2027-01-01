@@ -1,0 +1,94 @@
+{
+  "about": "The record as it stood before the 2844 Millstream correction, reduced to the cases the census must get right. Matter, property, agenda item, motion and section ids named in the review are real (1017, 4204, 8267, 20857, 1857, 321, 2466, 1595, 11626, 943, 680, 3706, 2172, 2493, 2512). Motion and minutes wording for Bylaws 2074 and 1748, the WSPR budget and TUP19-0007 is copied from the official minutes. Everything else (other ids, the meeting dates other than 2022-06-06, 2018-02-19 and 2019-08-19, the content of matters 2493 and 2512, bylaw copy text, coordinates, the Bellamy lots) is synthetic and only shapes the controls.",
+  "municipality_id": 1,
+  "meetings": [
+    { "id": 500, "meeting_date": "2017-11-14", "title": "Planning, Zoning and Affordable Housing Committee" },
+    { "id": 62, "meeting_date": "2017-12-04", "title": "Regular Council" },
+    { "id": 364, "meeting_date": "2018-01-15", "title": "Regular Council" },
+    { "id": 152, "meeting_date": "2018-02-19", "title": "Regular Council" },
+    { "id": 57, "meeting_date": "2019-07-15", "title": "Regular Council" },
+    { "id": 101, "meeting_date": "2019-08-19", "title": "Regular Council" },
+    { "id": 76, "meeting_date": "2020-07-20", "title": "Regular Council" },
+    { "id": 193, "meeting_date": "2022-05-16", "title": "Regular Council" },
+    { "id": 248, "meeting_date": "2022-06-06", "title": "Regular Council" },
+    { "id": 610, "meeting_date": "2023-09-18", "title": "Regular Council" },
+    { "id": 640, "meeting_date": "2024-04-15", "title": "Regular Council" }
+  ],
+  "matters": [
+    { "id": 1017, "title": "Road Closure Bylaw No. 2074 (Strandlund Avenue)", "identifier": "Bylaw 2074", "status": "Active", "first_seen": "2022-05-16", "last_seen": "2022-06-06", "merged_into": null, "hidden": false },
+    { "id": 1857, "title": "Application to Rezone 2844 Millstream Avenue from RR2 to RM7A", "identifier": null, "status": "Active", "first_seen": "2017-11-14", "last_seen": "2017-11-14", "merged_into": null, "hidden": false },
+    { "id": 321, "title": "BYLAW NO. 1748 \"Langford Zoning Bylaw, Amendment No. 514, (2844 Millstream Rd), 2017\"", "identifier": "Bylaw 1748", "status": "Adopted", "first_seen": "2017-12-04", "last_seen": "2018-02-19", "merged_into": null, "hidden": false },
+    { "id": 2493, "title": "Development Variance Permit DVP23-0011 - 2844 Millstream Road", "identifier": "DVP 23-0011", "status": "Active", "first_seen": "2023-09-18", "last_seen": "2023-09-18", "merged_into": null, "hidden": false },
+    { "id": 2512, "title": "Temporary Use Permit TUP24-0003 - 2844 Millstream Road", "identifier": "TUP 24-0003", "status": "Active", "first_seen": "2024-04-15", "last_seen": "2024-04-15", "merged_into": null, "hidden": false },
+    { "id": 700, "title": "West Shore Parks and Recreation 2020 Budget", "identifier": null, "status": "Active", "first_seen": "2020-07-20", "last_seen": "2020-07-20", "merged_into": null, "hidden": false },
+    { "id": 1825, "title": "Temporary Use Permit TUP19-0007 - 3680 Trans-Canada Highway", "identifier": "TUP 19-0007", "status": "Active", "first_seen": "2019-07-15", "last_seen": "2019-08-19", "merged_into": null, "hidden": false },
+    { "id": 1826, "title": "2019 Capital Budget - 3680 Trans-Canada Highway", "identifier": null, "status": "Active", "first_seen": "2019-07-15", "last_seen": "2019-07-15", "merged_into": null, "hidden": false },
+    { "id": 1827, "title": "Security measures at 3680 Trans-Canada Highway", "identifier": null, "status": "Active", "first_seen": "2024-04-15", "last_seen": "2024-04-15", "merged_into": null, "hidden": false },
+    { "id": 810, "title": "Application to Rezone 100 Bellamy Close", "identifier": null, "status": "Active", "first_seen": "2023-09-18", "last_seen": "2023-09-18", "merged_into": null, "hidden": false },
+    { "id": 811, "title": "BYLAW NO. 2150 (100 Bellamy Road)", "identifier": "Bylaw 2150", "status": "Active", "first_seen": "2024-04-15", "last_seen": "2024-04-15", "merged_into": null, "hidden": false }
+  ],
+  "agenda_items": [
+    { "id": 9001, "meeting_id": 500, "matter_id": 1857, "item_order": "4.a", "title": "Application to Rezone 2844 Millstream Avenue from RR2 to RM7A" },
+    { "id": 2400, "meeting_id": 62, "matter_id": 321, "item_order": "9.b", "title": "BYLAW NO. 1748 (FIRST READING)" },
+    { "id": 2430, "meeting_id": 364, "matter_id": 321, "item_order": "9.d", "title": "BYLAW NO. 1748 (SECOND AND THIRD READINGS)" },
+    { "id": 2466, "meeting_id": 152, "matter_id": 321, "item_order": "9.c", "title": "BYLAW NO. 1748 (ADOPTION)" },
+    { "id": 5701, "meeting_id": 57, "matter_id": 1825, "item_order": "8.2", "title": "Temporary Use Permit TUP19-0007 - 3680 Trans-Canada Highway" },
+    { "id": 5702, "meeting_id": 57, "matter_id": 1826, "item_order": "8.5", "title": "2019 Capital Budget - 3680 Trans-Canada Highway" },
+    { "id": 10101, "meeting_id": 101, "matter_id": 1825, "item_order": "7.1", "title": "Temporary Use Permit TUP19-0007 - 3680 Trans-Canada Highway" },
+    { "id": 974, "meeting_id": 76, "matter_id": 700, "item_order": "8.3", "title": "West Shore Parks and Recreation 2020 Budget" },
+    { "id": 4100, "meeting_id": 193, "matter_id": 1017, "item_order": "8.4", "title": "Road Closure Bylaw No. 2074 (Strandlund Avenue)" },
+    { "id": 4204, "meeting_id": 248, "matter_id": 1017, "item_order": "9.5", "title": "9.5 Consider Adopting Road Closure Bylaw No. 2074 (Strandlund Avenue)" },
+    { "id": 6101, "meeting_id": 610, "matter_id": 2493, "item_order": "8.1", "title": "Development Variance Permit DVP23-0011 - 2844 Millstream Road" },
+    { "id": 6102, "meeting_id": 610, "matter_id": 810, "item_order": "8.2", "title": "Application to Rezone 100 Bellamy Close" },
+    { "id": 6401, "meeting_id": 640, "matter_id": 2512, "item_order": "8.1", "title": "Temporary Use Permit TUP24-0003 - 2844 Millstream Road" },
+    { "id": 6402, "meeting_id": 640, "matter_id": 1827, "item_order": "8.2", "title": "Security measures at 3680 Trans-Canada Highway" },
+    { "id": 6403, "meeting_id": 640, "matter_id": 811, "item_order": "12.1", "title": "BYLAW NO. 2150 (100 Bellamy Road)" }
+  ],
+  "motions": [
+    { "id": 9001, "meeting_id": 500, "agenda_item_id": 9001, "result": "CARRIED", "disposition": null, "text_content": "That the Planning, Zoning and Affordable Housing Committee recommend that Council direct staff to prepare a bylaw to amend the zoning designation of the property located at 2844 Millstream Avenue from RR2 to RM7A." },
+    { "id": 1500, "meeting_id": 62, "agenda_item_id": 2400, "result": "CARRIED", "disposition": null, "text_content": "That Council give Bylaw No. 1748 First Reading." },
+    { "id": 1550, "meeting_id": 364, "agenda_item_id": 2430, "result": "CARRIED", "disposition": null, "text_content": "That Council give Bylaw No. 1748 Second and Third Readings." },
+    { "id": 1595, "meeting_id": 152, "agenda_item_id": 2466, "result": "CARRIED", "disposition": null, "text_content": "That Council adopt Bylaw No. 1748." },
+    { "id": 5710, "meeting_id": 57, "agenda_item_id": 5701, "result": "CARRIED", "disposition": null, "text_content": "That Council: Direct staff to prepare notices of Council's Intention to consider issuance of Temporary Use Permit No. TUP19-0007 to the City of Langford for the purpose of establishing Eco-Tourism and Recreation uses on the property located by 3680 Trans-Canada Highway subject to the following terms" },
+    { "id": 5711, "meeting_id": 57, "agenda_item_id": 5702, "result": "CARRIED", "disposition": null, "text_content": "That Council approve the 2019 capital budget amendment of $825,000 for 3680 Trans-Canada Highway." },
+    { "id": 10110, "meeting_id": 101, "agenda_item_id": 10101, "result": "CARRIED", "disposition": null, "text_content": "THAT Council issue TUP 19-0007 to the City of Langford for a period of 3 years, with the following annendments: remove \"campsite\" and \"hotel\" as permitted uses, and add \"overnight accommodation for employees\" as a permitted use;" },
+    { "id": 9740, "meeting_id": 76, "agenda_item_id": 974, "result": "CARRIED", "disposition": null, "text_content": "That Council approve the amendment to the West Shore Parks and Recreation 2020 Budget." },
+    { "id": 8100, "meeting_id": 193, "agenda_item_id": 4100, "result": "CARRIED", "disposition": null, "text_content": "THAT Council: Consider 1st, 2nd, and 3rd readings to Road Closure Bylaw No. 2074 (Strandlund Avenue), 2022; and 1. Authorize Mayor and CAO to enter into the Purchase and Sale Agreement;" },
+    { "id": 8101, "meeting_id": 193, "agenda_item_id": 4100, "result": "CARRIED", "disposition": null, "text_content": "THAT Council give Bylaw No. 2074 first, second and third readings." },
+    { "id": 8267, "meeting_id": 248, "agenda_item_id": 4204, "result": "CARRIED", "disposition": null, "text_content": "THAT Council consider adopting Road Closure Bylaw No. 2074, 2022 (639 & 641 Strandlund Avenue)." },
+    { "id": 6110, "meeting_id": 610, "agenda_item_id": 6101, "result": "CARRIED", "disposition": null, "text_content": "That Development Variance Permit No. DVP23-0011 be issued by Council for the City of Langford to vary the rear setback at 2844 Millstream Road, subject to the following terms and conditions:" },
+    { "id": 6120, "meeting_id": 610, "agenda_item_id": 6102, "result": "CARRIED", "disposition": null, "text_content": "That Council direct staff to prepare a bylaw to amend the zoning designation of 100 Bellamy Close." },
+    { "id": 6410, "meeting_id": 640, "agenda_item_id": 6401, "result": "CARRIED", "disposition": null, "text_content": "THAT Temporary Use Permit No. TUP24-0003 be issued by the Council for the City of Langford to permit a food truck at 2844 Millstream Road for a period of three years." },
+    { "id": 6420, "meeting_id": 640, "agenda_item_id": 6402, "result": "CARRIED", "disposition": null, "text_content": "That Council direct staff to work with residents to assess and install security measures at 3680 Trans-Canada Highway." },
+    { "id": 6430, "meeting_id": 640, "agenda_item_id": 6403, "result": "CARRIED", "disposition": null, "text_content": "That Council give Bylaw No. 2150 first reading." }
+  ],
+  "sections": [
+    { "id": 20857, "document_id": 3425, "meeting_id": 248, "agenda_item_id": null, "section_text": "12.13   BYLAW NO. 2068\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2068 first reading.\n\n                                                                                  Motion CARRIED.\n\n\n\n\n12.14   BYlJ^W NO. 2074\n\n        MOVED BY: WADE\n        SECONDED: SEATON\n\n        THATCouncil adopt Bylaw No. 2074.\n\n                                                                                  Motion CARRIED.\n\n\n\n12.15   BYLAW NO. 2077\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2077 second and third readings.\n\n                                                                                   Motion CARRIED.\n\n\n\n12.16   BYLAW NO. 2079" },
+    { "id": 11626, "document_id": 900, "meeting_id": 152, "agenda_item_id": 2466, "section_text": "MOVED BY:          COUNCILLOR BLACKWELL\nSECONDED:          COUNCILLOR WADE\n\n\n            That Council adopt Bylaw No. 1748.\n\n                                                                                                            CARRIED.\n\n\n10.        IN CAMERA RESOLUTION" }
+  ],
+  "bylaws": [
+    { "id": 41, "bylaw_number": "2074", "title": "Road Closure Bylaw No. 2074 (Strandlund Avenue), 2022", "full_text": "CITY OF LANGFORD BYLAW NO. 2074 ... READ A FIRST, SECOND AND THIRD TIME this 16th day of May, 2022. ADOPTED this 6th day of June, 2022. MAYOR (Certified Correct) CORPORATE OFFICER" },
+    { "id": 42, "bylaw_number": "1748", "title": "Langford Zoning Bylaw, Amendment No. 514, (2844 Millstream Rd), 2017", "full_text": "CITY OF LANGFORD BYLAW NO. 1748 ... READ A FIRST TIME this 4th day of December, 2017. ADOPTED this ___ day of ______, 2018." },
+    { "id": 43, "bylaw_number": "1999", "title": "Synthetic Bylaw No. 1999", "full_text": "READ A FIRST, SECOND AND THIRD TIME this 18th day of February, 2019. ADOPTED this 4th day of March, 2019." }
+  ],
+  "properties": [
+    { "id": 943, "slug": "2844-millstream-avenue", "address": "2844 Millstream Avenue", "civic_number": "2844", "street": "Millstream Avenue", "hidden": false, "merged_into": null, "lat": 48.47301, "lng": -123.51011 },
+    { "id": 680, "slug": "2844-millstream-road", "address": "2844 Millstream Road", "civic_number": "2844", "street": "Millstream Road", "hidden": false, "merged_into": null, "lat": 48.47301, "lng": -123.51011 },
+    { "id": 3706, "slug": "millstream-avenue", "address": "Millstream Avenue", "civic_number": "", "street": "Millstream Avenue", "hidden": false, "merged_into": null, "lat": null, "lng": null },
+    { "id": 2172, "slug": "millstream-road", "address": "Millstream Road", "civic_number": "", "street": "Millstream Road", "hidden": false, "merged_into": null, "lat": null, "lng": null },
+    { "id": 5, "slug": "3680-trans-canada-highway", "address": "3680 Trans-Canada Highway", "civic_number": "3680", "street": "Trans-Canada Highway", "hidden": false, "merged_into": null, "lat": 48.4402, "lng": -123.5599 },
+    { "id": 800, "slug": "100-bellamy-close", "address": "100 Bellamy Close", "civic_number": "100", "street": "Bellamy Close", "hidden": false, "merged_into": null, "lat": 48.4611, "lng": -123.5211 },
+    { "id": 801, "slug": "100-bellamy-road", "address": "100 Bellamy Road", "civic_number": "100", "street": "Bellamy Road", "hidden": false, "merged_into": null, "lat": 48.4611, "lng": -123.5211 }
+  ],
+  "property_links": [
+    { "property_id": 943, "matter_id": 1857, "agenda_item_id": null, "hidden": false },
+    { "property_id": 680, "matter_id": 321, "agenda_item_id": null, "hidden": false },
+    { "property_id": 680, "matter_id": 2493, "agenda_item_id": null, "hidden": false },
+    { "property_id": 680, "matter_id": 2512, "agenda_item_id": null, "hidden": false },
+    { "property_id": 5, "matter_id": 1825, "agenda_item_id": null, "hidden": false },
+    { "property_id": 5, "matter_id": 1826, "agenda_item_id": null, "hidden": false },
+    { "property_id": 5, "matter_id": 1827, "agenda_item_id": null, "hidden": false },
+    { "property_id": 800, "matter_id": 810, "agenda_item_id": null, "hidden": false },
+    { "property_id": 801, "matter_id": 811, "agenda_item_id": null, "hidden": false }
+  ]
+}

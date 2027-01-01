@@ -1,0 +1,707 @@
+{
+  "about": "Cases both rule sets must read the same way: apps/pipeline/pipeline/ledger/rules.py and apps/web/app/services/record-decisions.server.ts. Motion and minutes text is copied from Langford's official minutes (research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json) unless a case says it is synthetic. Cases added from the December 2026 production census review say where their wording is from: the inventory, the review's description, or made up.",
+  "claims": [
+    {
+      "name": "Strandlund: a carried motion to consider adoption is a proposal (June 6, 2022, item 9.5)",
+      "text": "THAT Council consider adopting Road Closure Bylaw No. 2074, 2022 (639 & 641\n             Strandlund Avenue).",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "proposed",
+          "proposes": "adopted",
+          "instruments": [
+            "Bylaw 2074"
+          ],
+          "stages": [],
+          "decided": false,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Strandlund: the adoption itself, with the OCR join THATCouncil (June 6, 2022, minutes 12.14)",
+      "text": "THATCouncil adopt Bylaw No. 2074.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2074"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Strandlund: considering three readings, with an unrelated authorization in the next clause",
+      "text": "THAT Council:\n\n             Consider 1st, 2nd, and 3rd readings to Road Closure Bylaw No. 2074 (Strandlund\n             Avenue), 2022; and\n\n             1.   Authorize IVlayor and CAO to enter into the Purchase and Sale Agreement;",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "proposed",
+          "proposes": "reading",
+          "instruments": [
+            "Bylaw 2074"
+          ],
+          "stages": [
+            "first",
+            "second",
+            "third"
+          ],
+          "decided": false,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Strandlund: the three readings as given",
+      "text": "THAT Council give Bylaw No. 2074 first, second and third readings.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "reading",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2074"
+          ],
+          "stages": [
+            "first",
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Millstream: adoption recorded in the minutes (February 19, 2018)",
+      "text": "That Council adopt Bylaw No. 1748.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1748"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Millstream: second and third readings",
+      "text": "That Council give Bylaw No. 1748 Second and Third Readings.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "reading",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1748"
+          ],
+          "stages": [
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Proceeding with a reading is a direction, not the reading",
+      "text": "THATCouncil proceed with First Reading of Bylaw No. 2028 as amended, which includes the altered parking ratio",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "proposed",
+          "proposes": "reading",
+          "instruments": [
+            "Bylaw 2028"
+          ],
+          "stages": [
+            "first"
+          ],
+          "decided": false,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: a defeated adoption is recorded as defeated, never as adopted",
+      "text": "That Council adopt Bylaw No. 1999.",
+      "result": "DEFEATED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1999"
+          ],
+          "stages": [],
+          "decided": false,
+          "conditional": false,
+          "defeated": true
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: an adoption tied to a condition is two claims, and the adoption is not yet decided",
+      "text": "That Council adopt Bylaw No. 1888 subject to registration of the road closure plan at the Land Title Office.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1888"
+          ],
+          "stages": [],
+          "decided": false,
+          "conditional": true,
+          "quote": "That Council adopt Bylaw No. 1888"
+        },
+        {
+          "kind": "condition",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1888"
+          ],
+          "stages": [],
+          "decided": false,
+          "conditional": false,
+          "quote": "subject to registration of the road closure plan at the Land Title Office."
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: adopting a report about a bylaw is not adopting the bylaw",
+      "text": "That Council adopt the recommendations of the staff report regarding Bylaw No. 1900.",
+      "result": "CARRIED",
+      "expect": []
+    },
+    {
+      "name": "A variance of the city-wide zoning bylaw names no instrument of its own",
+      "text": "That Council vary Section 6.22.06 of Zoning Bylaw No. 300 to reduce the rear lot line setback.",
+      "result": "CARRIED",
+      "expect": []
+    },
+    {
+      "name": "WSPR 2020 budget amendment: a real decision with no bylaw or file (non-bylaw control)",
+      "text": "That Council approve the amendment to the West Shore Parks and Recreation 2020 Budget.",
+      "result": "CARRIED",
+      "expect": []
+    },
+    {
+      "name": "3680 Trans-Canada Highway: directing staff to prepare notices for a permit is a proposal",
+      "text": "That Council: Direct staff to prepare notices of Council's Intention to consider issuance of Temporary Use Permit No. TUP19-0007 to the City of Langford for the purpose of establishing Eco-Tourism and Recreation uses on the property located by 3680 Trans-Canada Highway subject to the following terms",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "proposed",
+          "proposes": "issued",
+          "instruments": [
+            "TUP 19-0007"
+          ],
+          "stages": [],
+          "decided": false,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Two bylaws in two clauses stay separate",
+      "text": "THAT Council: 1. Give Bylaw No. 2101 first reading; AND THAT Council adopt Bylaw No. 2095.",
+      "result": "CARRIED UNANIMOUSLY",
+      "expect": [
+        {
+          "kind": "reading",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2101"
+          ],
+          "stages": [
+            "first"
+          ],
+          "decided": true,
+          "conditional": false
+        },
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2095"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "3680 Trans-Canada Highway: the permit as issued (August 19, 2019); the City's purchase of the lot is not in any motion",
+      "text": "THAT Council issue TUP 19-0007 to the City of Langford for a period of 3 years, with the following annendments: remove \"campsite\" and \"hotel\" as permitted uses, and add \"overnight accommodation for employees\" as a permitted use;",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "issued",
+          "proposes": null,
+          "instruments": [
+            "TUP 19-0007"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "A variance permit issued by resolution, with the permit's own terms",
+      "text": "That Development Variance Permit No. DVP22-0007 be issued by Council for the City of Langford to 1289877 BC Ltd. to increase the maximum height of a principal building, subject to the following terms and conditions:",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "issued",
+          "proposes": null,
+          "instruments": [
+            "DVP 22-0007"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Consent to another body's bylaw is not adoption (CRD Bylaw 4719), and the numbers in its title are not bylaws",
+      "text": "THAT Council consent to the Capital Regional District Board adopting Bylaw No. 4719, \"Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025\".",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "consent",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 4719"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Giving consent to the adoption of a CRD bylaw is not adoption (CRD Bylaw 4166)",
+      "text": "That Council give consent to the adoption of CRD Bylaw No. 4166, Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 4, 2017 (for the Constable Sarah Beckett Memorial Scholarship).",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "consent",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 4166"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "An agreement to be signed after adoption adopts nothing; the readings in the next clause stand (Bylaw 2143)",
+      "text": "THAT Council approve the Mantle Heights DCC Agreement No. CON24-0019 and authorize the Mayor and CAO, or Corporate Officer, to execute the agreement after adoption of Bylaw No. 2143, 2024; AND THAT Council give first, second and third readings to the Mantle Heights Development Cost Charge Agreement (Project 10 Goldstream Business Park) Approval Bylaw No. 2143, 2024 and Mantle Heights DCC Agreement No. CON24-0019.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "reading",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2143"
+          ],
+          "stages": [
+            "first",
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "The same bylaw's real adoption is still read (Bylaw 2143)",
+      "text": "THAT Council adopt the Mantle Heights Development Cost Charge Agreement (Project 10 Goldstream Business Park) Approval Bylaw No. 2143, 2024 and Mantle Heights DCC Agreement No. CON24-0019.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2143"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "An amending bylaw's title names its parent first: only the amending bylaw is adopted (1819 / 2267)",
+      "text": "THAT Council adopt “Elections Bylaw No. 1819, Amendment No. 2, Bylaw No. 2267, 2026\".",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2267"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "The same for readings (Sewer Utility Bylaw 1600 / 2036)",
+      "text": "THAT Council give Sewer Utility Bylaw No. 1600, Amendment No. 4 Bylaw No. 2036, 2022 first, second and third reading;",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "reading",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2036"
+          ],
+          "stages": [
+            "first",
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Wording as described in review: Permissive Tax Exemption Bylaw 2147, Amendment No. 1, Bylaw 2207",
+      "text": "THAT Council adopt City of Langford Permissive Tax Exemption Bylaw No. 2147, Amendment No. 1, Bylaw No. 2207, 2024.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2207"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: the amending bylaw named first, its parent after \"Amendment No. 1 to\"",
+      "text": "That Council adopt Bylaw No. 2207, Amendment No. 1 to Permissive Tax Exemption Bylaw No. 2147.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2207"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: a genuine joint adoption keeps both bylaws",
+      "text": "THAT Council adopt Bylaw No. 2068 and Bylaw No. 2074.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 2068",
+            "Bylaw 2074"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: two amending bylaws adopted together, each with its amendment number",
+      "text": "That Council adopt Bylaw No. 1748, Amendment No. 514 and Bylaw No. 1749, Amendment No. 515.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1748",
+            "Bylaw 1749"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    },
+    {
+      "name": "Wording as described in review: a deadline counted from adoption is not adoption (Bylaw 2028)",
+      "text": "That Council require that all invasive species be removed from the lands within one year of adoption of Bylaw No. 2028.",
+      "result": "CARRIED",
+      "expect": []
+    },
+    {
+      "name": "Adding an adoption to the agenda is not the adoption (Bylaw 2276)",
+      "text": "THAT Council approve the agenda with the addition of item 12.5 adoption of \"Bylaw No. 2276 Sewer Utility Bylaw No. 1600, 2016 Amendment No. 9, Bylaw No. 2276, 2026\".",
+      "result": "CARRIED",
+      "expect": []
+    },
+    {
+      "name": "Synthetic: the noun adopts when Council gives it",
+      "text": "That Council give final reading and adoption to Bylaw No. 1999.",
+      "result": "CARRIED",
+      "expect": [
+        {
+          "kind": "adopted",
+          "proposes": null,
+          "instruments": [
+            "Bylaw 1999"
+          ],
+          "stages": [],
+          "decided": true,
+          "conditional": false
+        }
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "name": "June 6, 2022 minutes: the Bylaws section around 12.14, as printed (one unattached section holding several bylaws)",
+      "text": "12.13   BYLAW NO. 2068\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2068 first reading.\n\n                                                                                  Motion CARRIED.\n\n\n\n\n12.14   BYlJ^W NO. 2074\n\n        MOVED BY: WADE\n        SECONDED: SEATON\n\n        THATCouncil adopt Bylaw No. 2074.\n\n                                                                                  Motion CARRIED.\n\n\n\n12.15   BYLAW NO. 2077\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2077 second and third readings.\n\n                                                                                   Motion CARRIED.\n\n\n\n12.16   BYLAW NO. 2079",
+      "expect": [
+        {
+          "body": "THAT Council give Bylaw No. 2068 first reading.",
+          "result": "CARRIED"
+        },
+        {
+          "body": "THATCouncil adopt Bylaw No. 2074.",
+          "result": "CARRIED"
+        },
+        {
+          "body": "THAT Council give Bylaw No. 2077 second and third readings.",
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "The same passage flattened to one line, as a stored section may be",
+      "text": "12.14 BYlJ^W NO. 2074 MOVED BY: WADE SECONDED: SEATON THATCouncil adopt Bylaw No. 2074. Motion CARRIED. 12.15 BYLAW NO. 2077 MOVED BY: WADE SECONDED: STEWART THAT Council give Bylaw No. 2077 second and third readings. Motion CARRIED.",
+      "expect": [
+        {
+          "body": "THATCouncil adopt Bylaw No. 2074.",
+          "result": "CARRIED"
+        },
+        {
+          "body": "THAT Council give Bylaw No. 2077 second and third readings.",
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "February 19, 2018 minutes: the Bylaw 1748 adoption, older layout",
+      "text": "MOVED BY:          COUNCILLOR BLACKWELL\nSECONDED:          COUNCILLOR WADE\n\n\n            That Council adopt Bylaw No. 1748.\n\n                                                                                                            CARRIED.\n\n\n10.        IN CAMERA RESOLUTION",
+      "expect": [
+        {
+          "body": "That Council adopt Bylaw No. 1748.",
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "An outcome with nothing operative before it is reported, not read",
+      "text": "The Mayor called the question.\n\n                 CARRIED.",
+      "expect": [
+        {
+          "body": null,
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "Prose is not an outcome",
+      "text": "Staff noted the balance was carried forward from 2019 and the matter was tabled informally.",
+      "expect": []
+    },
+    {
+      "name": "Minutes since 2023 print the outcome in mixed case",
+      "text": "MOVED BY: SZPAK\n              SECONDED: YACUCHA\n\n              THAT the Committee approve the agenda as presented.\n\n                                                                                  Motion Carried Unanimously\n\n\n4.   PRESENTATIONS",
+      "expect": [
+        {
+          "body": "THAT the Committee approve the agenda as presented.",
+          "result": "CARRIED UNANIMOUSLY"
+        }
+      ]
+    },
+    {
+      "name": "Minutes of 2013 to 2016 are stored as Markdown and print the outcome in bold mixed case (section 42150)",
+      "text": "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**\n\n### k) Bylaw No. 1597\n\n“Langford Zoning Bylaw, Amendment No. 440, (3416 Hazelwood Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council adopt Bylaw No. 1597.\n\n**Carried.**",
+      "expect": [
+        {
+          "body": "That Council adopt Bylaw No. 1596.",
+          "result": "CARRIED"
+        },
+        {
+          "body": "That Council adopt Bylaw No. 1597.",
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: a mixed-case outcome alone on its line, and a bold defeat",
+      "text": "Moved by: Councillor Wade\nSeconded by: Acting Mayor Seaton\n\nThat Council give Bylaw No. 1500 first reading.\n\nCarried Unanimously.  \n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Seaton\n\nThat Council adopt Bylaw No. 1501.\n\n**Defeated.**",
+      "expect": [
+        {
+          "body": "That Council give Bylaw No. 1500 first reading.",
+          "result": "CARRIED UNANIMOUSLY"
+        },
+        {
+          "body": "That Council adopt Bylaw No. 1501.",
+          "result": "DEFEATED"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: the same words in a sentence are not outcomes, in bold or at the start of a line",
+      "text": "That Council adopt Bylaw No. 1502.\nCarried interest on the loan was discussed. The motion was **carried over** to November, and the earlier bylaw, Defeated in 2014, was not revived.\n**Carried forward** from the 2014 budget.\nNot Carried over from the last meeting.",
+      "expect": []
+    }
+  ],
+  "records": [
+    {
+      "name": "Synthetic, upper-case layout: a FIRST READING heading over a carried motion to adopt is a conflict, not an adoption (Bylaw 1596), and the next bylaw's readings stand",
+      "text": "b) BYLAW NO. 1596\n\"Langford Zoning Bylaw, Amendment No. 443, 2015\". (FIRST READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council adopt Bylaw No. 1596.\n\nCARRIED.\n\nc) BYLAW NO. 1608\n\"Langford Zoning Bylaw, Amendment No. 444, (Omnibus No. 43 —Various Amendments to General Regulations), 2015\". (SECOND AND THIRD READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council give Bylaw No. 1608 second and third readings.\n\nCARRIED.",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1596"
+          ],
+          "decided": false,
+          "conflict": "the heading over this motion says FIRST READING"
+        },
+        {
+          "kind": "reading",
+          "instruments": [
+            "Bylaw 1608"
+          ],
+          "stages": [
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conflict": null
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: headings that agree with their motions, one naming readings and adoption together",
+      "text": "d) BYLAW NO. 1610 (ADOPTION)\nMOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\nThat Council adopt Bylaw No. 1610.\nCARRIED.\n\ne) BYLAW NO. 1611 (First, Second and Third Readings)\nMOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\nThat Council give Bylaw No. 1611 first reading.\nCARRIED.\n\nf) BYLAW NO. 1612\n(THIRD READING AND ADOPTION)\nMOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\nThat Council adopt Bylaw No. 1612.\nCARRIED.",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1610"
+          ],
+          "decided": true,
+          "conflict": null
+        },
+        {
+          "kind": "reading",
+          "instruments": [
+            "Bylaw 1611"
+          ],
+          "stages": [
+            "first"
+          ],
+          "decided": true,
+          "conflict": null
+        },
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1612"
+          ],
+          "decided": true,
+          "conflict": null
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: an ADOPTION heading over a motion that only gives a reading is a conflict too",
+      "text": "g) BYLAW NO. 1613 (ADOPTION)\nMOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\nThat Council give Bylaw No. 1613 third reading.\nCARRIED.",
+      "expect": [
+        {
+          "kind": "reading",
+          "instruments": [
+            "Bylaw 1613"
+          ],
+          "decided": false,
+          "conflict": "the heading over this motion says ADOPTION"
+        }
+      ]
+    },
+    {
+      "name": "Section 42150 as stored (October 19, 2015 minutes, Markdown): (First Reading) over carried motions to adopt Bylaws 1596 and 1597. Both were really adopted in 2016",
+      "text": "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**\n\n### k) Bylaw No. 1597\n\n“Langford Zoning Bylaw, Amendment No. 440, (3416 Hazelwood Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council adopt Bylaw No. 1597.\n\n**Carried.**",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1596"
+          ],
+          "result": "CARRIED",
+          "decided": false,
+          "conflict": "the heading over this motion says FIRST READING"
+        },
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1597"
+          ],
+          "result": "CARRIED",
+          "decided": false,
+          "conflict": "the heading over this motion says FIRST READING"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic, in the layout of section 41675 (October 7, 2013): a genuine adoption under an (Adoption) heading, with the outcome in bold mixed case (Bylaw 1481)",
+      "text": "### c) Bylaw No. 1481\n\n“Langford Zoning Bylaw, Amendment No. 397, (Omnibus No. 35), 2013”.  \n**(Adoption)**\n\n**Moved by:** Councillor Seaton  \n**Seconded:** Councillor Sifert\n\nThat Council adopt Bylaw No. 1481.\n\n**Carried.**",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1481"
+          ],
+          "result": "CARRIED",
+          "decided": true,
+          "conflict": null
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,425 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+
+/**
+ * /properties/2895-west-shore-parkway, as it was on 2027-01-01: a check of the page read its 16 entries once and
+ * never compared a statement with the records, then reported "no supporting records were found". The ids are the
+ * real ones (property 735; topic 886, Bylaw 1891, items 6206 and 2486; minutes section 11654; topic 1802, DVP17-0017,
+ * items 930, 7277 and 1472). The adoption motion is the minutes' own words. Every other text, the meeting ids and
+ * the neighbouring lot are made up for the test.
+ */
+const { json, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), research: vi.fn(async (..._args: unknown[]) => null as any), readRecord: vi.fn(async (..._args: unknown[]) => "") }));
+vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({ json }) }));
+vi.mock("../../app/services/record-research.server", () => ({ research, readRecord, CHECK_STATEMENT: {} }));
+vi.mock("../../app/services/review-learning.server", () => ({
+  examplesFor: async () => [], approvedGuidance: async () => ({ rules: [], version: null }), recordExample: async () => {},
+}));
+
+import { PropertyTimeline } from "../../app/components/property/property-timeline";
+import { setPageRenderer } from "../../app/lib/page-render.server";
+import { runCheck } from "../../app/services/page-check.server";
+import { claimsAndRecords, notComparedReason, verifyAgainstRecords, verifyInputState, type VerifyState } from "../../app/services/page-verify.server";
+import { coverageState } from "../../app/lib/page-review-types";
+import { refInContext } from "../../app/services/property-evidence.server";
+import { propertyTimeline } from "../../app/services/property-timeline.server";
+
+type Row = Record<string, any>;
+const at = (row: Row, path: string): unknown => path === "meta->>hidden" ? row.meta?.hidden ?? null
+  : path.split(".").reduce<any>((v, k) => (Array.isArray(v) ? v[0] : v)?.[k], row) ?? null;
+const like = (pattern: string) => new RegExp("^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$", "is");
+
+/** A read-only stand-in for the Supabase query builder over in-memory tables. Embedded rows (meetings, documents)
+ * are stored on the row; a filter on "documents.category" follows them. */
+function fakeSupabase(tables: Record<string, Row[]>) {
+  return {
+    from(table: string) {
+      let rows = [...(tables[table] || [])];
+      let from = 0, to = Infinity;
+      const keep = (f: (r: Row) => boolean) => { rows = rows.filter(f); return q; };
+      const q: any = {
+        select: () => q,
+        in: (col: string, vals: unknown[]) => keep((r) => vals.includes(at(r, col))),
+        eq: (col: string, val: unknown) => keep((r) => at(r, col) === val),
+        neq: (col: string, val: unknown) => keep((r) => at(r, col) !== val),
+        is: (col: string, val: unknown) => keep((r) => at(r, col) === val),
+        not: (col: string, _op: string, val: unknown) => keep((r) => at(r, col) !== val),
+        ilike: (col: string, pattern: string) => keep((r) => like(pattern).test(String(at(r, col) ?? ""))),
+        textSearch: (_col: string, term: string) => keep((r) => `${r.text_content ?? ""} ${r.section_text ?? ""}`.toLowerCase().includes(term.toLowerCase())),
+        // "a.ilike."%x%",b.in.(1,2)": any of the listed conditions.
+        or: (filters: string) => {
+          const tests = [...filters.matchAll(/(\w+)\.(ilike|eq|in)\.(?:"([^"]*)"|\(([^)]*)\)|([^,]+))/g)].map((m) => (r: Row) =>
+            m[2] === "ilike" ? like(m[3] ?? m[5]).test(String(r[m[1]] ?? ""))
+              : m[2] === "in" ? m[4].split(",").includes(String(r[m[1]])) : String(r[m[1]]) === (m[3] ?? m[5]));
+          return keep((r) => tests.some((t) => t(r)));
+        },
+        contains: (col: string, val: Row) => keep((r) => Object.entries(val).every(([k, v]) => (r[col] || {})[k] === v)),
+        order: () => q,
+        limit: (n: number) => { to = Math.min(to, from + n - 1); return q; },
+        range: (a: number, b: number) => { from = a; to = b; return q; },
+        maybeSingle: () => Promise.resolve({ data: rows[0] || null, error: null }),
+        single: () => Promise.resolve({ data: rows[0] || null, error: null }),
+        then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
+          Promise.resolve({ data: rows.slice(from, to + 1), error: null, count: rows.length }).then(resolve, reject),
+      };
+      return q;
+    },
+  } as any;
+}
+
+// ---------- The records ----------
+
+const meetings = {
+  march: { id: 601, slug: "2018-03-12-planning", title: "Planning, Zoning and Affordable Housing Committee", meeting_date: "2018-03-12", type: "Committee", municipality_id: 1 },
+  april: { id: 612, slug: "2018-04-16-council", title: "Regular Council", meeting_date: "2018-04-16", type: "Regular Council", municipality_id: 1 },
+  may: { id: 618, slug: "2018-05-07-council", title: "Regular Council", meeting_date: "2018-05-07", type: "Regular Council", municipality_id: 1 },
+  june8: { id: 808, slug: "2020-06-08-council", title: "Regular Council", meeting_date: "2020-06-08", type: "Regular Council", municipality_id: 1 },
+  // The same night Council adopted Bylaw 1891 it also met behind closed doors about land: the page shows that row.
+  june29: { id: 829, slug: "2020-06-29-council", title: "Regular Council", meeting_date: "2020-06-29", type: "Regular Council", municipality_id: 1,
+    closed_session: { sessions: [{ reason_labels: ["the acquisition, disposition or expropriation of land"] }] } },
+};
+const ADOPTION = "That Council adopt Bylaw 1891.";
+const MINUTES_9A = `9. BYLAWS\n\na) BYLAW NO. 1891\n"Road Closure Bylaw No. 1891 (West Shore Parkway), 2020" (ADOPTION)\n\nMOVED BY: COUNCILLOR SZPAK\nSECONDED: COUNCILLOR SEATON\n\n${ADOPTION}\n\nCARRIED.`;
+const NEIGHBOUR = `b) BYLAW NO. 1895\n"Road Closure Bylaw No. 1895 (2901 West Shore Parkway), 2020"\n\nMOVED BY: COUNCILLOR SZPAK\nSECONDED: COUNCILLOR SEATON\n\nThat Council adopt Bylaw No. 1895.\n\nCARRIED.`;
+const IN_CAMERA = "14. IN CAMERA RESOLUTION\n\nMOVED BY: COUNCILLOR SEATON\nSECONDED: COUNCILLOR WADE\n\nThat Council close the meeting to the public pursuant to section 90(1)(e) of the Community Charter to consider the acquisition, disposition or expropriation of land.\n\nCARRIED.";
+const READINGS = "That Council give Bylaw No. 1891 first, second and third readings.";
+const PERMIT = "That Council authorize the issuance of Development Variance Permit No. DVP17-0017 for 2895 West Shore Parkway to reduce the interior side lot line setback from 3.0 m to 1.5 m.";
+const RECOMMEND = "That the Committee recommend that Council consider issuing Development Variance Permit No. DVP17-0017.";
+
+const matters: Row[] = [
+  { id: 886, slug: "road-closure-bylaw-1891", municipality_id: 1, title: "Road Closure Bylaw No. 1891 (West Shore Parkway)", identifier: "Bylaw 1891", status: "Active",
+    category: "Roads", first_seen: "2020-06-08", last_seen: "2020-06-29", merged_into: null, bylaw_id: null,
+    plain_english_summary: "The City moved to close an unused strip of road beside 2895 West Shore Parkway. Council gave the bylaw three readings.",
+    meta: { status_line: "One step from final approval.", timeline_headlines: { "6206": "Council gave the road closure bylaw three readings", "2486": "The road closure bylaw came back for adoption" } } },
+  { id: 1802, slug: "dvp17-0017-2895-west-shore-parkway", municipality_id: 1, title: "Development Variance Permit DVP17-0017 - 2895 West Shore Parkway", identifier: "DVP17-0017", status: "Approved",
+    category: "Development", first_seen: "2018-03-12", last_seen: "2018-05-07", merged_into: null, bylaw_id: null,
+    plain_english_summary: "The owner asked to build closer to the side lot line than the zoning allows.",
+    meta: { status_line: "Council approved the setback variance in May 2018.", timeline_headlines: { "1472": "Council approved a smaller side setback" } } },
+  // The lot next door and its own bylaw: on the street, never on this page.
+  { id: 999, slug: "road-closure-bylaw-1895", municipality_id: 1, title: "Road Closure Bylaw No. 1895 (2901 West Shore Parkway)", identifier: "Bylaw 1895", status: "Adopted",
+    first_seen: "2020-06-29", last_seen: "2020-06-29", merged_into: null, bylaw_id: null, plain_english_summary: "Closed a strip of road beside 2901 West Shore Parkway.", meta: {} },
+];
+const item = (id: number, matter_id: number, meeting: Row, title: string, motions: Row[] = []): Row =>
+  ({ id, matter_id, meeting_id: meeting.id, title, plain_english_summary: null, discussion_start_time: null, discussion_end_time: null, meetings: meeting, motions });
+const motion = (id: number, agenda_item_id: number, matter_id: number, meeting: Row, text_content: string): Row =>
+  ({ id, agenda_item_id, meeting_id: meeting.id, text_content, result: "CARRIED", disposition: null, mover: null, seconder: null, meta: {}, votes: [], meetings: meeting, agenda_items: { matter_id } });
+const motions: Row[] = [
+  motion(5101, 6206, 886, meetings.june8, READINGS),
+  motion(3301, 930, 1802, meetings.march, RECOMMEND),
+  motion(3402, 1472, 1802, meetings.may, PERMIT),
+];
+const agenda_items: Row[] = [
+  item(6206, 886, meetings.june8, "BYLAWS a) BYLAW NO. 1891 - Road Closure Bylaw No. 1891 (West Shore Parkway)", [motions[0]]),
+  // The adoption night: the item exists, and no motion row was ever filed under it.
+  item(2486, 886, meetings.june29, "BYLAWS a) BYLAW NO. 1891 - Road Closure Bylaw No. 1891 (West Shore Parkway) (ADOPTION)"),
+  item(930, 1802, meetings.march, "Development Variance Permit DVP17-0017 - 2895 West Shore Parkway", [motions[1]]),
+  item(7277, 1802, meetings.april, "Notice of Intent - Development Variance Permit DVP17-0017 - 2895 West Shore Parkway"),
+  item(1472, 1802, meetings.may, "Development Variance Permit DVP17-0017 - 2895 West Shore Parkway", [motions[2]]),
+  item(6300, 999, meetings.june29, "BYLAWS b) BYLAW NO. 1895 - Road Closure Bylaw No. 1895 (2901 West Shore Parkway)"),
+];
+const minutes = { id: 4011, meeting_id: 829, category: "Minutes", meetings: meetings.june29 };
+const notice = { id: 3300, meeting_id: 612, category: "Minutes", meetings: meetings.april };
+const section = (id: number, doc: Row, agenda_item_id: number | null, section_text: string, section_order: number): Row =>
+  ({ id, document_id: doc.id, agenda_item_id, section_title: null, section_text, section_order, documents: doc });
+const document_sections: Row[] = [
+  section(11654, minutes, null, MINUTES_9A, 1),
+  section(11655, minutes, null, NEIGHBOUR, 2),
+  section(11660, minutes, null, IN_CAMERA, 3),
+  section(9410, notice, 7277, "Notice of Intent to issue Development Variance Permit DVP17-0017 for 2895 West Shore Parkway was received.", 1),
+];
+const tables = (over: Record<string, Row[]> = {}): Record<string, Row[]> => ({
+  properties: [
+    { id: 735, slug: "2895-west-shore-parkway", address: "2895 West Shore Parkway", civic_number: "2895", street: "West Shore Parkway", hidden: false, municipality_id: 1,
+      meta: { summary: "Council gave a road closure bylaw beside this lot three readings in June 2020. Mentioned in council meetings 5 times from 2018 to 2020." } },
+    { id: 736, slug: "2901-west-shore-parkway", address: "2901 West Shore Parkway", civic_number: "2901", street: "West Shore Parkway", hidden: false, municipality_id: 1, meta: {} },
+    { id: 740, slug: "2899-west-shore-parkway", address: "2899 West Shore Parkway", civic_number: "2899", street: "West Shore Parkway", hidden: false, municipality_id: 1, meta: {} },
+  ],
+  property_links: [
+    { id: 1, property_id: 735, matter_id: 886, agenda_item_id: null, hidden: false },
+    { id: 2, property_id: 735, matter_id: 1802, agenda_item_id: null, hidden: false },
+    ...[6206, 2486, 930, 7277, 1472].map((id, i) => ({ id: 3 + i, property_id: 735, matter_id: null, agenda_item_id: id, hidden: false })),
+    { id: 20, property_id: 736, matter_id: 999, agenda_item_id: null, hidden: false },
+  ],
+  matters, agenda_items, motions, document_sections, documents: [minutes, notice], extracted_documents: [],
+  ...over,
+});
+
+/** The address page as a visitor gets it: the real timeline component over the real timeline builder, and the
+ * topic cards as routes/property-detail.tsx marks them up. */
+async function renderAddress(db: any, slug = "2895-west-shore-parkway") {
+  const { data: property } = await db.from("properties").select("*").eq("slug", slug).maybeSingle();
+  const { data: links } = await db.from("property_links").select("*").eq("property_id", property.id);
+  const shown = matters.filter((m) => links.some((l: Row) => l.matter_id === m.id));
+  const entries = await propertyTimeline(db, property, shown, []);
+  const timeline = renderToStaticMarkup(h(MemoryRouter, null, h(PropertyTimeline, { entries })));
+  const cards = shown.map((m) => `<li id="timeline-matter-${m.id}" data-review-entry="matter-${m.id}"><a><p><span>${m.first_seen} – ${m.last_seen}</span><span>· ${m.category}</span><span>${m.status}</span></p>` +
+    `<p>${m.title}</p><p>${m.plain_english_summary.split(". ")[0].replace(/\.?$/, ".")}</p><p>${m.meta.status_line}</p></a></li>`).join("");
+  return `<html><head><title>${property.address} | Open Langford</title></head><body><main><h1>${property.address}</h1><p>${property.meta.summary || ""}</p>` +
+    `<section>${timeline}</section><section><h2>Topics at this address</h2><ol>${cards}</ol></section></main></body></html>`;
+}
+
+const verifyCalls = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "page_verify");
+/** The model calls a check makes, answered by what each is asked: the reader finds nothing, the blind citation check
+ * accepts whatever the quote gate let through, and the verifier answers as the test says. */
+function answer(verdicts: (prompt: string) => Row[]) {
+  json.mockReset().mockImplementation(async (call: Row) => {
+    if (call.schemaName === "page_check") return { model: "test", data: { summary: "One address, two proposals.", page_issue: null, flags: [] } };
+    if (call.schemaName === "page_verify") return { model: "test", data: { verdicts: verdicts(call.prompt) } };
+    if (call.schemaName === "citation_entailment") {
+      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as { id: string }[];
+      return { model: "test", data: { verdicts: cases.map((c) => ({ id: c.id, verdict: "states" })) } };
+    }
+    throw new Error("unexpected model call " + call.schemaName);
+  });
+}
+const statementIds = (prompt: string) => [...prompt.slice(prompt.indexOf("\nSTATEMENTS\n"), prompt.indexOf("\nRECORDS\n")).matchAll(/^\[([^\]]+)\]/gm)].map((m) => m[1]);
+/** Every statement backed from its own context, except the one the test overrides. */
+const honest = (override: Record<string, Row> = {}) => (prompt: string) => statementIds(prompt).map((id) => override[id] ? { id, ...override[id] } : {
+  id, verdict: "supported", reason: "The record says so.", fix: null,
+  source: /^(matter-1802|step-1472)/.test(id) ? PERMIT : id === "step-930" ? RECOMMEND : id === "step-7277" ? "Notice of Intent to issue Development Variance Permit DVP17-0017" : id === "step-2486" ? ADOPTION : READINGS,
+});
+const PATH = "/properties/2895-west-shore-parkway";
+
+beforeEach(() => { research.mockReset().mockResolvedValue(null); readRecord.mockReset().mockResolvedValue(""); });
+
+describe("checking an address page against its records", () => {
+  it("compares the page's statements with the records: the check used to read the page and stop", async () => {
+    const db = fakeSupabase(tables());
+    const html = await renderAddress(db);
+    setPageRenderer(async () => new Response(html));
+    answer(honest({ "matter-886-stands": { verdict: "contradicted", source: ADOPTION, reason: "The minutes record the adoption.", fix: "Rewrite the status to say Council adopted Bylaw 1891 on June 29, 2020." } }));
+    research.mockResolvedValue({ verdict: "contradicted", quote: ADOPTION, ref: "section:11654", explanation: "Council adopted Bylaw 1891 on June 29, 2020." });
+    readRecord.mockImplementation(async (_db, ref) => ref === "section:11654" ? `RECORD section:11654 (2020-06-29, Regular Council minutes)\n${MINUTES_9A}` : "");
+
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+
+    // The page really is the two proposals, the closed-doors row and the five steps.
+    const keys = result.page.entries.map((e) => e.key);
+    expect(keys).toEqual(expect.arrayContaining(["step-6206", "step-2486", "step-930", "step-7277", "step-1472", "closed-829", "matter-886", "matter-1802"]));
+    // The verifier ran, once, on this page's statements.
+    expect(verifyCalls()).toHaveLength(1);
+    const prompt: string = verifyCalls()[0].prompt;
+    expect(statementIds(prompt)).toEqual(["lead-0", "matter-886-badge", "matter-886-summary", "matter-886-stands", "matter-1802-badge", "matter-1802-summary", "matter-1802-stands",
+      ...keys.filter((k) => k.startsWith("step-"))]);
+    expect(prompt).toContain("[matter-886-stands] (about CONTEXT matter-886) Where the page says the topic \"Road Closure Bylaw No. 1891 (West Shore Parkway)\" stands: One step from final approval.");
+    expect(prompt).toContain("[step-1472] (about CONTEXT matter-1802) Timeline row for item 1472");
+    // The adoption has no motion row. It reaches the closure bylaw's context from the unattached minutes, by rule.
+    expect(prompt).toContain(`RECORD section:11654 (2020-06-29; DECISION on Bylaw 1891, read by rule: adopted; CARRIED; not filed under this topic's own items): "${ADOPTION}"`);
+    expect(prompt).toContain(`RECORD motion:5101 (2020-06-08; DECISION on Bylaw 1891, read by rule: reading first second third; CARRIED): "${READINGS}"`);
+    // The committee's recommendation stays a proposal; the permit's own decision is the Council motion.
+    expect(prompt).toContain("RECORD motion:3301 (2018-03-12; PROPOSAL ONLY, not the step it proposes on DVP 17-0017, read by rule: proposed; CARRIED)");
+    expect(prompt).toContain("RECORD motion:3402 (2018-05-07; DECISION on DVP 17-0017, read by rule: issued; CARRIED)");
+    // One flag, on the closure bylaw's card, citing the minutes. The permit's statements stand.
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags[0]).toMatchObject({ key: "matter-886", problem: "unsupported", excerpt: expect.stringContaining("One step from final approval."),
+      research: { verdict: "contradicted", ref: "section:11654", quote: ADOPTION, verified: true } });
+    expect(result.coverage).toBeNull();
+  });
+
+  it("keeps the two proposals apart and leaves out the lot next door and the closed meeting", async () => {
+    const db = fakeSupabase(tables());
+    const input = (await claimsAndRecords(db, PATH))!;
+    expect([...input.contexts!.keys()]).toEqual(["matter-886", "matter-1802"]);
+    const closure = input.contexts!.get("matter-886")!, permit = input.contexts!.get("matter-1802")!;
+    expect(closure).toContain("ITEM 6206 (2020-06-08)");
+    expect(closure).toContain("ITEM 2486 (2020-06-29)");
+    expect(closure).toContain(`MINUTES OR REPORT TEXT FROM THIS MEETING (section:11654; may concern other items)`);
+    expect(closure).not.toMatch(/DVP|setback/);
+    expect(permit).toContain(`MOTION: ${PERMIT} | RESULT: CARRIED`);
+    expect(permit).not.toMatch(/1891|Road Closure/);
+    // Same street, same minutes, same night: none of it is this address's record.
+    expect(input.records).not.toMatch(/1895|2901 West Shore|close the meeting to the public|expropriation/);
+    // Nothing says the land was sold, and the verifier is told an adoption doesn't show it.
+    expect(input.records).not.toMatch(/\bsold\b|\bsale\b/i);
+    answer(honest());
+    await verifyAgainstRecords(db, PATH);
+    expect(verifyCalls()[0].prompt).toContain("does not show land was sold, transferred,\nsubdivided or built on");
+  });
+
+  it("does not let one proposal's record, a neighbour's or a closed meeting's prove a statement about another", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    // The verifier backs the permit's row with the closure bylaw's adoption, then a search cites three records that
+    // are not the permit's: the closure bylaw's minutes, the neighbour's bylaw and the in-camera resolution.
+    answer(honest({ "step-1472": { verdict: "supported", source: ADOPTION, reason: "Adopted.", fix: null } }));
+    research.mockResolvedValue({ verdict: "contradicted", quote: ADOPTION, ref: "section:11654; section:11655; section:11660", explanation: "The bylaw was adopted." });
+    readRecord.mockImplementation(async (_db, ref) => `RECORD ${ref}\n${MINUTES_9A}`);
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(readRecord).not.toHaveBeenCalled();
+    expect(result.flags).toEqual([]);
+    const claims = statementIds(verifyCalls()[0].prompt).length;
+    expect(result.coverage).toBe(`Coverage incomplete: Checked ${claims} of ${claims} submitted claims; 1 remains unverified.`);
+  });
+
+  it("holds the page's lead to this address's records too", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    // A search backs a doubted lead with the neighbour's bylaw: not this address's record, so no flag comes of it.
+    answer(honest({ "lead-0": { verdict: "contradicted", source: "That Council adopt Bylaw No. 1895.", reason: "Adopted.", fix: "Say the bylaw was adopted." } }));
+    research.mockResolvedValue({ verdict: "contradicted", quote: "That Council adopt Bylaw No. 1895.", ref: "section:11655", explanation: "The neighbouring bylaw was adopted." });
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(readRecord).not.toHaveBeenCalled();
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: .*1 remains unverified\.$/);
+  });
+
+  it("gives a meeting item linked straight to the address a context of its own", async () => {
+    const t = tables();
+    t.agenda_items = [...t.agenda_items, item(5000, null as any, meetings.may, "Monthly Accounts Payable - April 2018")];
+    t.motions = [...t.motions, { ...motion(3500, 5000, 0, meetings.may, "That Council receive the accounts payable report, including survey costs for 2895 West Shore Parkway."), agenda_items: { matter_id: null } }];
+    t.property_links = [...t.property_links, { id: 30, property_id: 735, matter_id: null, agenda_item_id: 5000, hidden: false }];
+    const input = (await claimsAndRecords(fakeSupabase(t), PATH, [{ key: "item-5000", text: "Discussed · Monthly Accounts Payable - April 2018" }, { key: "item-6206", text: "not a mention: a step of a topic" }]))!;
+    // The five items that are steps of the two topics stay in their topics; only the stray item stands alone.
+    expect([...input.contexts!.keys()]).toEqual(["matter-886", "matter-1802", "item-5000"]);
+    expect(input.contexts!.get("item-5000")).toContain("ITEM 5000 (2018-05-07): Monthly Accounts Payable - April 2018");
+    expect(input.contexts!.get("matter-1802")).not.toContain("accounts payable");
+    expect(input.claims.filter((c) => c.key?.startsWith("item-"))).toEqual([
+      { id: "item-5000", key: "item-5000", context: "item-5000", subject: expect.stringContaining("ITEM 5000 (2018-05-07)"),
+        text: "Timeline row for meeting item 5000: Discussed · Monthly Accounts Payable - April 2018" }]);
+    expect(input.incomplete).toEqual([]);
+  });
+
+  // 988 McCallum Road, from the review of #143: topic 436 groups two permits. Item 3104 (motion 2013, 2023-11-20) issued
+  // TUP20-0006; item 13767 (motion 9620, 2026-12-08) only gave notice of TUP26-0007. The ids are real, the wording and
+  // the property id are made up. Both motions are the topic's own records, so the context alone cannot tell them apart.
+  describe("two permits in one topic", () => {
+    const nov = { id: 920, slug: "2023-11-20-council", title: "Regular Council", meeting_date: "2023-11-20", type: "Regular Council", municipality_id: 1 };
+    const dec = { id: 1480, slug: "2026-12-08-council", title: "Regular Council", meeting_date: "2026-12-08", type: "Regular Council", municipality_id: 1 };
+    const ISSUED = "That Council issue Temporary Use Permit No. TUP20-0006 for 988 McCallum Road for a period of three years.";
+    const NOTICE = "That Council direct staff to provide notice that Council will consider issuing Temporary Use Permit No. TUP26-0007 for 988 McCallum Road.";
+    const issue = motion(2013, 3104, 436, nov, ISSUED), notice = motion(9620, 13767, 436, dec, NOTICE);
+    const mccallum = () => {
+      const t = tables();
+      t.properties = [...t.properties, { id: 2100, slug: "988-mccallum-road", address: "988 McCallum Road", civic_number: "988", street: "McCallum Road", hidden: false, municipality_id: 1, meta: {} }];
+      t.matters = [...t.matters, { id: 436, slug: "temporary-use-permits-988-mccallum-road", municipality_id: 1, title: "Temporary Use Permits - 988 McCallum Road", identifier: "TUP20-0006; TUP26-0007",
+        status: "Active", first_seen: "2023-11-20", last_seen: "2026-12-08", merged_into: null, bylaw_id: null, plain_english_summary: "A storage yard at 988 McCallum Road runs on temporary permits.", meta: {} }];
+      t.agenda_items = [...t.agenda_items, item(3104, 436, nov, "Temporary Use Permit - 988 McCallum Road", [issue]), item(13767, 436, dec, "Notice of Intent - Temporary Use Permit - 988 McCallum Road", [notice])];
+      t.motions = [...t.motions, issue, notice];
+      t.property_links = [...t.property_links, { id: 40, property_id: 2100, matter_id: 436, agenda_item_id: null, hidden: false }];
+      return fakeSupabase(t);
+    };
+    const MCCALLUM = "/properties/988-mccallum-road";
+    // The rows as the page shows them: the 2026 row names its permit, the 2023 row does not.
+    const rows = [{ key: "step-13767", text: "Dec 8, 2026 · Council issued permit TUP26-0007 for three years" }, { key: "step-3104", text: "Nov 20, 2023 · Council issued a three-year permit" }];
+    const citationCases = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
+      .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string }[]).map((c) => c.id);
+    const verdict = (id: string, source: string) => ({ id, verdict: "supported", reason: "The record says so.", fix: null, source });
+
+    it("does not prove the 2026 notice row with the 2020 permit's issuance, in the first quote or after a search", async () => {
+      const db = mccallum();
+      const input = (await claimsAndRecords(db, MCCALLUM, rows))!;
+      // Both motions are in the one context, and the context check accepts both: it is not the guard.
+      expect([...input.contexts!.keys()]).toEqual(["matter-436"]);
+      for (const ref of ["motion:2013", "motion:9620"]) expect(refInContext(ref, input.contexts!.get("matter-436")!)).toBe(true);
+      expect(input.claims.find((c) => c.id === "step-13767")?.subject).toBe("Dec 8, 2026 · Council issued permit TUP26-0007 for three years");
+      // The 2023 row names no permit, so its own item's title and motion say which one it means.
+      expect(input.claims.find((c) => c.id === "step-3104")?.subject).toContain("TUP20-0006");
+
+      // First quote: the verifier backs both rows with the 2023 issuance.
+      answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
+      // The search then cites the same motion for the 2026 row, once as support and once as a contradiction.
+      research.mockResolvedValue({ verdict: "supported", quote: ISSUED, ref: "motion:2013", explanation: "Council issued the permit." });
+      readRecord.mockImplementation(async (_db, ref) => `RECORD ${ref} (2023-11-20, Regular Council)\n${ISSUED} | RESULT: CARRIED`);
+      const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      // Only the 2023 row's own proof ever reached the blind check; the 2026 row was refused by rule both times.
+      expect(citationCases()).toEqual(["step-3104"]);
+      expect(readRecord).toHaveBeenCalledWith(db, "motion:2013");
+      expect(coverage.warning).toBe("Checked 2 of 2 submitted claims; 1 remains unverified.");
+
+      answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
+      research.mockResolvedValue({ verdict: "contradicted", quote: ISSUED, ref: "motion:2013", explanation: "The permit was issued in 2023." });
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      expect(citationCases()).toEqual(["step-3104"]);
+    });
+
+    it("still proves each row from its own permit's motion", async () => {
+      const db = mccallum();
+      answer(() => [verdict("step-13767", NOTICE), verdict("step-3104", ISSUED)]);
+      const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      expect(citationCases()).toEqual(["step-13767", "step-3104"]);
+      expect(coverage.warning).toBeNull();
+      expect(research).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a later adoption of the same bylaw provable from unattached minutes (section 11654)", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    answer(honest());
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
+      .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
+    // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
+    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION);
+    expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toBeNull();
+  });
+
+  it("knows which records are a context's own", () => {
+    const context = `ITEM 6206 (2020-06-08): BYLAWS\n  MOTION: x | RESULT: CARRIED | MOTION ID: 5101\nRECORD section:11654 (2020-06-29; DECISION): "y"\nSOURCE source:31 (City publication)`;
+    for (const ref of ["item:6206", "motion:5101", "section:11654", "source:31"]) expect(refInContext(ref, context)).toBe(true);
+    for (const ref of ["item:620", "motion:510", "section:1165", "section:116540", "bylaw:4", "transcript:829:12.5", "section:"]) expect(refInContext(ref, context)).toBe(false);
+  });
+});
+
+describe("why nothing was compared", () => {
+  const run = async (path: string, db: any, page?: any) => {
+    const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+    answer(honest());
+    const flags = await verifyAgainstRecords(db, path, page, coverage);
+    return { ...coverage, flags, verified: verifyCalls().length };
+  };
+
+  it("says a page kind has no record check, instead of saying no records were found", async () => {
+    expect(await run("/bylaws/1891", fakeSupabase(tables()))).toEqual({ state: "unsupported_type", flags: [], verified: 0,
+      warning: "Couldn’t verify this page: the record check doesn’t cover this kind of page, so none of its statements were compared with the records." });
+  });
+
+  it("says an address that doesn't exist wasn't found", async () => {
+    expect(await run("/properties/1-nowhere-road", fakeSupabase(tables()))).toMatchObject({ state: "not_found", verified: 0,
+      warning: "Couldn’t verify this address: it wasn’t found in the database, so there was nothing to compare." });
+  });
+
+  it("says an address with nothing linked to it has no records", async () => {
+    expect(await run("/properties/2899-west-shore-parkway", fakeSupabase(tables()))).toMatchObject({ state: "no_records", verified: 0,
+      warning: "Couldn’t verify this address: no supporting records were found for its statements." });
+  });
+
+  it("says a page that shows nothing testable has no statements, though its records were found", async () => {
+    const bare = tables();
+    bare.properties[0] = { ...bare.properties[0], meta: {} };
+    expect(await run(PATH, fakeSupabase(bare), [])).toMatchObject({ state: "no_claims", verified: 0,
+      warning: "Couldn’t verify this address: its records were found, but the page makes no statements they can be compared with." });
+  });
+
+  it("compares what it can and reports the gap when a row on the page has no records behind it", async () => {
+    // The notice of intent loses its minutes text: the row is still on the page, with nothing to check it against.
+    const db = fakeSupabase(tables({ document_sections: document_sections.filter((s) => s.id !== 9410) }));
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    const result = await (async () => { answer(honest()); return runCheck(db, "https://openlangford.test", PATH); })();
+    expect(verifyCalls()).toHaveLength(1);
+    expect(statementIds(verifyCalls()[0].prompt)).not.toContain("step-7277");
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: Not every record could be read: 1 row on the page has no minutes, motions or reports behind it\. Checked \d+ of \d+ submitted claims\.$/);
+  });
+
+  it("shows each of them in the review bar as unverified or incomplete, never as checked", () => {
+    const shown = (issue: string) => coverageState({ ai_checked_at: "2027-01-01T00:00:00Z", ai_page_issue: issue });
+    for (const state of ["unsupported_type", "not_found", "no_records", "no_claims"] as const) expect(shown(notComparedReason(PATH, state)!)).toBe("unverified");
+    expect(shown("Coverage incomplete: Not every record could be read: 1 row on the page has no minutes, motions or reports behind it.")).toBe("incomplete");
+    expect(notComparedReason(PATH, "incomplete")).toBeNull();
+    expect(notComparedReason(PATH, "compared")).toBeNull();
+    expect(verifyInputState("/people/someone", null)).toBe("unsupported_type");
+    expect(verifyInputState(PATH, { claims: [{ id: "a", key: null, text: "x" }], records: "r", incomplete: ["a gap"] })).toBe("incomplete");
+    expect(verifyInputState(PATH, { claims: [{ id: "a", key: null, text: "x" }], records: "r", incomplete: [] })).toBe("compared");
+  });
+
+  it("keeps the old wording for a topic with no records", async () => {
+    const db = fakeSupabase({ matters: [{ id: 5, slug: "empty", title: "Empty", identifier: null, plain_english_summary: "Something happened.", meta: {} }] });
+    expect(await run("/matters/empty", db)).toMatchObject({ state: "no_records", warning: "Couldn’t verify this topic: no supporting records were found for its statements." });
+  });
+});

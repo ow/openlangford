@@ -218,3 +218,217 @@ describe("matter tools", () => {
     expect(f.requests).toHaveLength(1);
   });
 });
+
+// The pre-correction record: real ids and minutes wording for Bylaws 2074 and 1748 (shared/fixtures/legislative-decisions.json).
+describe("decisions and site tools", () => {
+  const bylawsSection =
+    "12.13   BYLAW NO. 2068\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2068 first reading.\n\n                    Motion CARRIED.\n\n12.14   BYlJ^W NO. 2074\n\n        MOVED BY: WADE\n        SECONDED: SEATON\n\n        THATCouncil adopt Bylaw No. 2074.\n\n                    Motion CARRIED.\n\n12.15   BYLAW NO. 2077\n\n        MOVED BY: WADE\n        SECONDED: STEWART\n\n        THAT Council give Bylaw No. 2077 second and third readings.\n\n                    Motion CARRIED.";
+  const june6 = { meeting_date: "2022-06-06", municipality_id: 1 };
+
+  it("lists the proposal and the adoption of Bylaw 2074 as separate cited claims, oldest first", async () => {
+    const f = fixture(
+      { data: { id: 1017, municipality_id: 1, title: "Road Closure Bylaw No. 2074", identifier: "Bylaw 2074" } },
+      {
+        table: "motions",
+        count: 2,
+        data: [
+          {
+            id: 8267,
+            agenda_item_id: 4204,
+            meeting_id: 248,
+            result: "CARRIED",
+            text_content: "THAT Council consider adopting Road Closure Bylaw No. 2074, 2022 (639 & 641 Strandlund Avenue).",
+            meetings: june6,
+            agenda_items: { matter_id: 1 },
+          },
+          {
+            id: 8101,
+            agenda_item_id: 4100,
+            meeting_id: 193,
+            result: "CARRIED",
+            text_content: "THAT Council give Bylaw No. 2074 first, second and third readings.",
+            meetings: { meeting_date: "2022-05-16", municipality_id: 1 },
+            agenda_items: { matter_id: 1 },
+          },
+        ],
+      },
+      {
+        table: "document_sections",
+        count: 1,
+        data: [{ id: 20857, agenda_item_id: null, section_text: bylawsSection, documents: { id: 3425, category: "Minutes", meeting_id: 248, meetings: june6 } }],
+      },
+    );
+    const tools = await f.tools();
+    const found: any = await tools.call("decisions", { identifier: "Bylaw No. 2074" });
+    expect(found.instrument).toBe("Bylaw 2074");
+    expect(found.rows.map((r: any) => [r.ref, r.date, r.kind, r.proposes, r.decided, r.filed_under_this_topic])).toEqual([
+      ["motion:8101", "2022-05-16", "reading", null, true, true],
+      ["motion:8267", "2022-06-06", "proposed", "adopted", false, true],
+      // In the minutes only, under no agenda item: found, cited, and not treated as filed here.
+      ["section:20857", "2022-06-06", "adopted", null, true, false],
+    ]);
+    expect(found.rows[2]).toMatchObject({ quote: "THAT Council adopt Bylaw No. 2074.", meeting: "meeting:248", item: null, result: "CARRIED" });
+    // The section's other bylaws are not rows for this one.
+    expect(JSON.stringify(found.rows)).not.toMatch(/2068|2077/);
+    expect(found.note).toContain("not a complete history");
+    expect(found.incomplete).toBe(false);
+    const sections = f.requests.find((r) => r.pathname.endsWith("/document_sections"))!;
+    expect(sections.searchParams.get("documents.category")).toBe("ilike.%minut%");
+    expect(sections.searchParams.get("text_search")).toContain("2074");
+  });
+
+  it("asks for exactly one bylaw or file and never searches on a city-wide bylaw", async () => {
+    const tools = await fixture(own).tools();
+    await expect(tools.call("decisions", { identifier: "2844 Millstream" })).rejects.toThrow("one bylaw or file");
+    await expect(tools.call("decisions", { identifier: "Zoning Bylaw No. 300" })).rejects.toThrow("one bylaw or file");
+    await expect(tools.call("decisions", { identifier: "Bylaw 1748 and Bylaw 2074" })).rejects.toThrow("one bylaw or file");
+  });
+
+  it("marks a heading that contradicts its motion as a conflict, and consent to a CRD bylaw as consent (review of #143)", async () => {
+    const sept8 = { meeting_date: "2015-09-08", municipality_id: 1 };
+    const conflicted =
+      'b) BYLAW NO. 1596\n"Langford Zoning Bylaw, Amendment No. 443, 2015". (FIRST READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council adopt Bylaw No. 1596.\n\nCARRIED.';
+    const zoning = fixture(
+      { data: { id: 7, municipality_id: 1, title: "Bylaw No. 1596", identifier: "Bylaw 1596" } },
+      { table: "motions", count: 0, data: [] },
+      {
+        table: "document_sections",
+        count: 1,
+        data: [{ id: 42150, agenda_item_id: null, section_text: conflicted, documents: { id: 1, category: "Minutes", meeting_id: 9, meetings: sept8 } }],
+      },
+    );
+    const found: any = await (await zoning.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(found.rows.map((r: any) => [r.ref, r.kind, r.decided, r.conflict])).toEqual([
+      ["section:42150", "adopted", false, "the heading over this motion says FIRST READING"],
+    ]);
+    expect(found.note).toContain("proves neither step");
+
+    const crd = fixture(
+      { data: { id: 8, municipality_id: 1, title: "Traffic Safety Commission", identifier: null } },
+      {
+        table: "motions",
+        count: 1,
+        data: [
+          {
+            id: 3146,
+            agenda_item_id: 1,
+            meeting_id: 9,
+            result: "CARRIED",
+            text_content:
+              'THAT Council consent to the Capital Regional District Board adopting Bylaw No. 4719, "Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025".',
+            meetings: { meeting_date: "2025-06-16", municipality_id: 1 },
+            agenda_items: { matter_id: 8 },
+          },
+        ],
+      },
+      { table: "document_sections", count: 0, data: [] },
+    );
+    const crdTools = await crd.tools();
+    const consent: any = await crdTools.call("decisions", { identifier: "Bylaw 4719" });
+    expect(consent.rows.map((r: any) => [r.ref, r.kind, r.conflict])).toEqual([["motion:3146", "consent", null]]);
+    expect(consent.note).toContain("never Council adopting it");
+    // "Establishment Bylaw No. 1" in the CRD bylaw's title is not a bylaw to look decisions up under.
+    await expect(crdTools.call("decisions", { identifier: "Bylaw No. 1" })).rejects.toThrow("one bylaw or file");
+  });
+
+  it("holds the October 2015 rows of Bylaw 1596 as conflicts and keeps the later adoption (section 42150, motion 7188)", async () => {
+    // The section text and the motion wording are the record's. The 2016 meeting, its date and the item ids are made up.
+    const stored =
+      "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**";
+    const oct19 = { meeting_date: "2015-10-19", municipality_id: 1 };
+    const row = (id: number, meeting_id: number, meetings: object, title: string) => ({
+      id, agenda_item_id: id + 10000, meeting_id, result: "CARRIED", text_content: "That Council adopt Bylaw No. 1596.", meetings, agenda_items: { matter_id: 7, title },
+    });
+    const section = { table: "document_sections", count: 1, data: [{ id: 42150, agenda_item_id: null, section_text: stored, documents: { id: 1, category: "Minutes", meeting_id: 900, meetings: oct19 } }] };
+    const topic = { data: { id: 7, municipality_id: 1, title: "Bylaw No. 1596", identifier: "Bylaw 1596" } };
+    const f = fixture(topic, {
+      table: "motions", count: 2,
+      data: [row(7188, 900, oct19, "j) Bylaw No. 1596 (FIRST READING)"), row(7688, 960, { meeting_date: "2016-01-18", municipality_id: 1 }, "j) Bylaw No. 1596 (ADOPTION)")],
+    }, section);
+    const found: any = await (await f.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(found.rows.map((r: any) => [r.ref, r.date, r.decided, r.conflict, r.other_adoption_dates])).toEqual([
+      ["motion:7188", "2015-10-19", false, "the heading over this motion says FIRST READING", []],
+      ["section:42150", "2015-10-19", false, "the heading over this motion says FIRST READING", []],
+      // One clean adoption, on one date.
+      ["motion:7688", "2016-01-18", true, null, []],
+    ]);
+    expect(f.requests.find((r) => r.pathname.endsWith("/motions"))!.searchParams.get("select")).toContain("agenda_items(matter_id,title)");
+
+    // A motion row whose item title prints no stage still takes the conflict of the same step in that night's minutes.
+    const plain = fixture(topic, { table: "motions", count: 1, data: [row(7188, 900, oct19, "BYLAWS")] }, section);
+    const spread: any = await (await plain.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(spread.rows.map((r: any) => [r.ref, r.decided, r.conflict])).toEqual([
+      ["motion:7188", false, "the heading over this motion says FIRST READING (section:42150, the same step at the same meeting)"],
+      ["section:42150", false, "the heading over this motion says FIRST READING"],
+    ]);
+
+    // With no heading to contradict either, two adoption dates are shown on both rows and neither is settled.
+    const twice = fixture(topic, {
+      table: "motions", count: 2,
+      data: [row(7188, 900, oct19, "BYLAWS"), row(7688, 960, { meeting_date: "2016-01-18", municipality_id: 1 }, "BYLAWS")],
+    }, { table: "document_sections", count: 0, data: [] });
+    const both: any = await (await twice.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(both.rows.map((r: any) => [r.date, r.decided, r.other_adoption_dates])).toEqual([
+      ["2015-10-19", true, ["2016-01-18"]],
+      ["2016-01-18", true, ["2015-10-19"]],
+    ]);
+    expect(both.note).toContain("the date is not settled by either row");
+  });
+
+  it("shows the other topics on a lot and on its other spelling without linking any of them", async () => {
+    const f = fixture(
+      // The fixture answers requests for a named table in order: the topic itself, its visibility, then the site's topics.
+      { table: "matters", data: { id: 1857, municipality_id: 1, title: "Application to Rezone 2844 Millstream Avenue" } },
+      { table: "matters", data: [{ id: 1857 }] },
+      { table: "property_links", data: [{ property_id: 943 }] },
+      { table: "properties", data: [{ id: 943, address: "2844 Millstream Avenue", civic_number: "2844", street: "Millstream Avenue" }] },
+      {
+        table: "properties",
+        data: [
+          { id: 680, address: "2844 Millstream Road", civic_number: "2844", street: "Millstream Road" },
+          // A longer street name that merely starts the same way is a different street.
+          { id: 999, address: "2844 Millstream Lake Road", civic_number: "2844", street: "Millstream Lake Road" },
+        ],
+      },
+      {
+        table: "property_links",
+        data: [
+          { property_id: 943, matter_id: 1857 },
+          { property_id: 680, matter_id: 321 },
+          { property_id: 680, matter_id: 2493 },
+          { property_id: 680, matter_id: 2512 },
+        ],
+      },
+      {
+        table: "matters",
+        data: [
+          { id: 2512, title: "Temporary Use Permit TUP24-0003", identifier: "TUP 24-0003", first_seen: "2024-04-15", last_seen: "2024-04-15" },
+          { id: 321, title: "BYLAW NO. 1748", identifier: "Bylaw 1748", first_seen: "2017-12-04", last_seen: "2018-02-19" },
+          { id: 2493, title: "Development Variance Permit DVP23-0011", identifier: "DVP 23-0011", first_seen: "2023-09-18", last_seen: "2023-09-18" },
+        ],
+      },
+    );
+    const tools = await f.tools();
+    const found: any = await tools.call("site", {});
+    expect(found.lots).toEqual(["2844 Millstream Avenue"]);
+    expect(found.rows.map((r: any) => [r.ref, r.identifier, r.relation, r.addresses])).toEqual([
+      ["topic:321", "Bylaw 1748", "address_differs_in_street_type", ["2844 Millstream Road"]],
+      ["topic:2493", "DVP 23-0011", "address_differs_in_street_type", ["2844 Millstream Road"]],
+      ["topic:2512", "TUP 24-0003", "address_differs_in_street_type", ["2844 Millstream Road"]],
+    ]);
+    expect(found.note).toContain("Where, not what");
+    expect(found.note).toContain("unconfirmed");
+    // Only public, unhidden links are read, and nothing is written.
+    const linkRequests = f.requests.filter((r) => r.pathname.endsWith("/property_links"));
+    expect(linkRequests.every((r) => r.searchParams.get("hidden") === "eq.false")).toBe(true);
+    expect(f.requests.every((r) => r.pathname.startsWith("/rest/v1/"))).toBe(true);
+  });
+
+  it("says so when a topic has no address instead of implying a clean site", async () => {
+    const f = fixture({ table: "matters", ...own }, { table: "matters", data: [{ id: 1 }] }, { table: "property_links", data: [] });
+    const found: any = await (await f.tools()).call("site", {});
+    expect(found.rows).toEqual([]);
+    expect(found.note).toContain("not evidence");
+  });
+});
+
