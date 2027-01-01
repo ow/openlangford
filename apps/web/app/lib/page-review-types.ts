@@ -78,6 +78,9 @@ export function coverageState(review?: Pick<PageReview, "ai_checked_at" | "ai_pa
   if (review.ai_page_issue?.startsWith("Coverage verified:")) return "verified";
   if (review.ai_page_issue?.startsWith("Coverage incomplete:")) return "incomplete";
   if (/^Couldn[’']t verify/i.test(review.ai_page_issue || "")) return "unverified";
+  // Meeting checks stored before 2027 carry the note without the prefix. A note that says statements remain
+  // unverified, or that a record couldn't be read, is an incomplete check whatever it starts with.
+  if (/\bremains? unverified\b|^Not every record could be read\b/.test(review.ai_page_issue || "")) return "incomplete";
   // Legacy results were quick checks too, but didn't record the scope.
   return "checked";
 }

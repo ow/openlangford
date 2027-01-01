@@ -10,7 +10,7 @@
  * shared/fixtures/legislative-decisions.json; change them together.
  */
 
-export const RULE_VERSION = "legislative-decisions-v3";
+export const RULE_VERSION = "legislative-decisions-v4";
 
 export type ClaimKind =
   | "proposed"
@@ -48,7 +48,13 @@ export type DecisionBlock = {
   /** The stage the minutes print in the heading over this motion, when they print one. */
   heading: HeadingStage | null;
 };
-export type HeadingStage = { label: string; adoption: boolean; stages: string[] };
+export type HeadingStage = {
+  label: string;
+  adoption: boolean;
+  stages: string[];
+  /** The bylaws the heading names. When it names some and none is the motion's, it is not that motion's heading. */
+  bylaws: string[];
+};
 
 const PASSED = new Set(["CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"]);
 const FAILED = new Set(["DEFEATED", "NOT CARRIED"]);
@@ -106,9 +112,10 @@ const PARENT_BEFORE =
 const PARENT_AFTER =
   /\bAmendment(?:\s+Bylaw)?(?:\s+No\.?\s*\d+)?\s+(?:to|of)\s+(?:the\s+)?[^;,]{0,80}?\bBylaws?\s+(?:No\.?\s*)?(\d+)/gi;
 // The stage a minutes heading prints over a motion: "(FIRST READING)", "(SECOND AND THIRD READING)", "(ADOPTION)".
+// Scanned minutes join words: "(SECOND, THIRD READINGS ANDADOPTION)" prints adoption too.
 const ORDINAL = "(?:FIRST|SECOND|THIRD|1ST|2ND|3RD)";
 const HEADING_STAGE = new RegExp(
-  `\\b${ORDINAL}(?:\\s*(?:,|AND|&)\\s*(?:AND\\s+)?${ORDINAL})*\\s+READINGS?\\b|\\b(?:FINAL\\s+)?ADOPTION\\b|` +
+  `\\b${ORDINAL}(?:\\s*(?:,|AND|&)\\s*(?:AND\\s+)?${ORDINAL})*\\s+READINGS?\\b|(?:\\b|(?<=AND))(?:FINAL\\s+)?ADOPTION\\b|` +
     "\\((?:(?:[Ff]irst|[Ss]econd|[Tt]hird)(?:\\s*(?:,|and|&)\\s*(?:and\\s+)?(?:[Ff]irst|[Ss]econd|[Tt]hird))*\\s+[Rr]eadings?|(?:[Ff]inal\\s+)?[Aa]doption)\\)",
   "g",
 );
@@ -332,7 +339,7 @@ export function headingStage(heading: string): HeadingStage | null {
   if (!labels.length) return null;
   const label = [...new Set(labels)].join(" / ");
   const stages = stagesOf(labels.filter((text) => text.includes("READING")).join(" ").toLowerCase());
-  return { label, adoption: label.includes("ADOPTION"), stages };
+  return { label, adoption: label.includes("ADOPTION"), stages, bylaws: instruments(heading).filter((name) => name.startsWith("Bylaw ")) };
 }
 
 /**
@@ -356,6 +363,9 @@ export function motionClaims(text: string | null | undefined, result: string | n
 function againstHeading(claims: AtomicClaim[], heading: HeadingStage | null): AtomicClaim[] {
   if (!heading) return claims;
   for (const claim of claims) {
+    // A heading that names only other bylaws is not this motion's heading: the text between them was lost, or the
+    // minutes misprint a number. It says nothing about the stage of the bylaw the motion names.
+    if (heading.bylaws.length && !heading.bylaws.some((name) => claim.instruments.includes(name))) continue;
     const disagrees =
       (claim.kind === "adopted" && !heading.adoption) ||
       (claim.kind === "reading" &&
@@ -368,8 +378,32 @@ function againstHeading(claims: AtomicClaim[], heading: HeadingStage | null): At
   return claims;
 }
 
+/**
+ * A heading that names one of `names` over a motion whose adoption or reading names only other bylaws ("l) Bylaw
+ * No. 1576 … (First Reading)" over "That Council adopt Bylaw No. 1561."). Such a passage records no step on the
+ * heading's bylaw: text was lost between the two, or one number is misprinted, and the rules cannot tell which.
+ * Null when any motion among the blocks names one of `names`; the other rules read that.
+ */
+export function headingOverAnotherBylaw(blocks: DecisionBlock[], names: string[]): { heading: string[]; motion: string[] } | null {
+  const read = blocks.filter((block) => block.body).map((block) => ({ block, claims: blockClaims(block) }));
+  if (!names.length || read.some(({ claims }) => claims.some((claim) => claim.instruments.some((name) => names.includes(name))))) return null;
+  for (const { block, claims } of read) {
+    const heading = block.heading?.bylaws ?? [];
+    const steps = claims.filter((claim) => claim.kind === "adopted" || claim.kind === "reading");
+    const motion = [...new Set(steps.flatMap((claim) => claim.instruments).filter((name) => name.startsWith("Bylaw ")))];
+    if (heading.some((name) => names.includes(name)) && motion.length && !motion.some((name) => heading.includes(name)))
+      return { heading: heading.filter((name) => names.includes(name)), motion };
+  }
+  return null;
+}
+
 /** The first line of an item or motion record as the tools print it; what follows the colon is the item's title. */
-const RECORD_TITLE = /^(?:Agenda item \d+:|Motion at .*?, agenda item \d+:|ITEM \d+ \([^)]*\):)(.*)$/;
+const RECORD_TITLE = /^(?:Agenda item \d+:|Motion at .*?, agenda item \d+:|ITEM \d+ \([^)]*\):|MOTION \d+ \([^)]*\):.*?\bIts agenda item:)(.*)$/;
+
+/** The agenda item title a record's first line carries, or null when the line is not an item's or a motion's. */
+export function recordTitle(firstLine: string): string | null {
+  return RECORD_TITLE.exec(firstLine)?.[1] ?? null;
+}
 
 export type RecordDecision = AtomicClaim & { blockStart: number; passage: string };
 
@@ -452,7 +486,8 @@ function extraAssertions(claim: { outcome: string; action: string }, proofs: Ato
  * "states" proves only `statement`: every instrument the claim names is checked on its own, and whatever else the
  * claim says (`unproved`) is not verified. "does_not_state" is final for an adoption, a reading or a defeat: the
  * rules read the quote and it does not record that step (Council consented to another body's bylaw, named adoption
- * as a deadline, attached a condition, or the minutes' heading contradicts the motion), so no model is asked.
+ * as a deadline, attached a condition, the minutes' heading contradicts the motion, or the heading names the claim's
+ * bylaw over a motion on another), so no model is asked.
  * Null means the rules cannot read the quote (no printed result, or the bylaw is not named in it) and a model may
  * judge it. `record` is the whole record the quote is from: a heading outside the quote still counts, and so does
  * the stage in the agenda item's title at the head of an item or motion record. `itemTitle` is that title when the
@@ -476,8 +511,8 @@ export function legislativeProof(quote: string, claim: { outcome: string; action
     }
     // A motion row or an agenda item is read under its item's title, which prints the stage too ("... (FIRST
     // READING)"). The quote never holds that line, so it is taken from the head of the record.
-    const title = RECORD_TITLE.exec(record.split("\n", 1)[0]);
-    if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title[1]));
+    const title = recordTitle(record.split("\n", 1)[0]);
+    if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title));
   }
   // The same title, when a tool returns it beside the text: an item's motions read on their own, or a later page.
   if (itemTitle) againstHeading(candidates.filter((c) => !c.conflict), headingStage(itemTitle));
@@ -514,6 +549,16 @@ export function legislativeProof(quote: string, claim: { outcome: string; action
   const printed = bylawNumbers(wording);
   if (!about.length && named.some((n) => printed.parents.has(n.replace("Bylaw ", ""))))
     return { verdict: "does_not_state", reason: "The quoted motion names this bylaw only as the one being amended. The step is taken on the amending bylaw." };
+  // "l) Bylaw No. 1576 … (First Reading)" over "That Council adopt Bylaw No. 1561. Carried.": the heading names the
+  // claim's bylaw and the motion acts on another. Read from the quote, or from the record when the quote is the
+  // motion alone. The passage records no step on the heading's bylaw, whichever of the two numbers is wrong.
+  const located = record ? decisionBlocks(record).filter((r) => r.body && blocks.some((b) => tidy(b.body) === tidy(r.body))) : [];
+  const misheaded = about.length ? null : (headingOverAnotherBylaw(blocks, named) ?? headingOverAnotherBylaw(located, named));
+  if (misheaded)
+    return {
+      verdict: "does_not_state",
+      reason: `The heading over the quoted motion names ${listOf(misheaded.heading)} and the motion is on ${listOf(misheaded.motion)}. The passage records no step on ${listOf(misheaded.heading)}.`,
+    };
   if (!instruments(wording).some((n) => named.includes(n))) return null;
   const same = about.filter((c) => kinds.includes(c.kind) && (c.kind !== "reading" || stages.every((s) => c.stages.includes(s))));
   const conflict = same.find((c) => c.conflict);

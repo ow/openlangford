@@ -3,6 +3,7 @@
     uv run python -m pipeline.ledger census --output /tmp/record-census.json
     uv run python -m pipeline.ledger census --fixture tests/fixtures/ledger/pre_correction_corpus.json
     uv run python -m pipeline.ledger census --inventory ../../research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json
+    uv run python -m pipeline.ledger census --whole-minutes --inventory ../../research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json
 
 ``census`` opens a read-only transaction on DATABASE_URL and writes nothing to the database.
 ``rebuild``, ``candidates``, ``decide`` and ``revert`` are documented in docs/record-ledger.md; they
@@ -23,7 +24,7 @@ def _corpus(args) -> dict:
     if args.fixture:
         return load_fixture(args.fixture)
     if args.inventory:
-        return load_inventory(args.inventory)
+        return load_inventory(args.inventory, whole_minutes=args.whole_minutes)
     from pipeline.db import connect
     connection = connect()
     try:
@@ -58,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--municipality-id", type=int, default=1)
         sub.add_argument("--fixture", help="Read a JSON corpus instead of the database")
         sub.add_argument("--inventory", help="Read the parser's canonical motion inventory instead of the database")
+        sub.add_argument("--whole-minutes", action="store_true",
+                         help="With --inventory: join each document's blocks, so every heading sits over its motion")
 
     sub = commands.add_parser("census", help="Read-only reconciliation; no model, no writes")
     source(sub)

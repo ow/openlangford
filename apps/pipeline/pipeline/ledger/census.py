@@ -13,6 +13,9 @@ Three outcomes are kept apart:
                       body's bylaw) that was not counted
   record conflict     the record disagrees with itself (a FIRST READING heading over a carried motion
                       to adopt, or one bylaw adopted at two meetings); neither side is taken as proof
+  heading names       the heading or item title over a motion names only another bylaw. Text may have
+  another bylaw       been lost between them, or the minutes may misprint a number. Listed for a
+                      person to read; nothing is reassigned and the motion is still read as printed
 """
 from __future__ import annotations
 
@@ -24,9 +27,9 @@ from datetime import date
 
 from pipeline.ingestion.matter_matching import matter_identifiers
 from pipeline.ingestion.properties import TYPES
-from pipeline.ledger.rules import RULE_VERSION, block_claims, decision_blocks, motion_claims, signed_dates, tidy
+from pipeline.ledger.rules import RULE_VERSION, block_claims, decision_blocks, heading_stage, motion_claims, signed_dates, tidy
 
-CENSUS_VERSION = "record-census-v3"
+CENSUS_VERSION = "record-census-v5"
 CONTINUATION_MONTHS = 24
 STALLED_MONTHS = 12
 
@@ -49,6 +52,42 @@ def visible(matter: dict) -> bool:
     return not matter.get("merged_into") and not matter.get("hidden")
 
 
+# The letter or number a bylaw's heading is printed under: "a) BYLAW NO. 1784", "12.3 BYLAW NO. 2138", "### j) Bylaw No. 1596".
+_ITEM_MARKER = re.compile(r"(?:^|\s)(?:#+\s*)?(?:([a-z])\)|(\d{1,2})\.(\d{1,2}))\s+BYLAWS?\s+NO", re.I)
+_PAGE_BREAK = re.compile(r"\bPage\s+\d+\s+of\s+\d+\b", re.I)
+
+
+def _markers(text: str) -> list[tuple]:
+    return [("letter", m.group(1).lower()) if m.group(1) else ("number", int(m.group(2)), int(m.group(3)))
+            for m in _ITEM_MARKER.finditer(text or "")]
+
+
+def _follows(first: tuple, second: tuple) -> bool | None:
+    """Whether `second` is the very next heading after `first`. None when the two cannot be compared."""
+    if first[0] != second[0]:
+        return None
+    if first[0] == "letter":
+        return ord(second[1]) - ord(first[1]) == 1
+    return first[1] == second[1] and second[2] - first[2] == 1
+
+
+def _other_heading(claim: dict, heading: dict | None, heading_text: str, where: str, after: str | None) -> dict | None:
+    """What to show a person when the heading over a step names only other bylaws. None when it names this one."""
+    named = (heading or {}).get("bylaws") or []
+    if claim["kind"] not in ("adopted", "reading") or not named or set(named) & set(claim["instruments"]):
+        return None
+    sequence = None
+    if after is not None:
+        here, following = _markers(heading_text), _markers(after)
+        if here and following:
+            sequence = {"heading": here[-1], "next_heading": following[0], "next_follows_directly": _follows(here[-1], following[0])}
+    # The heading is the end of what precedes the motion, so a long passage is cut at its start.
+    printed = tidy(heading_text).lstrip(" .")
+    return {"source": where, "heading": printed if len(printed) <= 500 else "…" + printed[-499:], "heading_bylaws": named, "heading_stage": heading["label"],
+            "next_heading": _short(after.lstrip(" .\n\t"), 240) or None if after else None, "sequence": sequence,
+            "page_break_between_heading_and_motion": bool(_PAGE_BREAK.search(heading_text or "") or _PAGE_BREAK.search(claim["quote"]))}
+
+
 def derive_claims(corpus: dict) -> list[dict]:
     """Every atomic claim in the corpus's motions and minutes, each with the record it quotes."""
     dates = {m["id"]: _day(m["meeting_date"]) for m in corpus.get("meetings", [])}
@@ -56,19 +95,28 @@ def derive_claims(corpus: dict) -> list[dict]:
     claims: list[dict] = []
     for motion in corpus.get("motions", []):
         # Read under its agenda item's title, which prints the stage ("(FIRST READING)") the motion's words leave out.
-        for claim in motion_claims(motion.get("text_content"), motion.get("result"), titles.get(motion.get("agenda_item_id"))):
+        title = titles.get(motion.get("agenda_item_id"))
+        for claim in motion_claims(motion.get("text_content"), motion.get("result"), title):
             claims.append({**claim, "ref": f"motion:{motion['id']}", "motion_id": motion["id"], "section_id": None,
                            "meeting_id": motion["meeting_id"], "date": dates.get(motion["meeting_id"]),
-                           "agenda_item_id": motion.get("agenda_item_id")})
+                           "agenda_item_id": motion.get("agenda_item_id"),
+                           "other_heading": _other_heading(claim, heading_stage(title or ""), title or "", "agenda_item_title", None)})
     for section in corpus.get("sections", []):
-        for block in decision_blocks(section.get("section_text")):
+        text = section.get("section_text") or ""
+        blocks = decision_blocks(text)
+        floor = 0
+        for index, block in enumerate(blocks):
+            before, floor = text[floor:block["start"]], block["end"]
             if not block["body"]:
                 continue
+            # What the minutes print after this motion, up to the next one: the next heading, if one follows.
+            after = text[block["end"]:blocks[index + 1]["start"]] if index + 1 < len(blocks) else text[block["end"]:]
             # Read under the heading the minutes print over the motion: a heading that contradicts it is a conflict.
             for claim in block_claims(block):
                 claims.append({**claim, "ref": f"section:{section['id']}", "motion_id": None, "section_id": section["id"],
                                "meeting_id": section["meeting_id"], "date": dates.get(section["meeting_id"]),
-                               "agenda_item_id": section.get("agenda_item_id"), "block_start": block["start"]})
+                               "agenda_item_id": section.get("agenda_item_id"), "block_start": block["start"],
+                               "other_heading": _other_heading(claim, block.get("heading"), before, "minutes_heading", after)})
     return spread_conflicts(claims)
 
 
@@ -193,6 +241,76 @@ def record_conflicts(claims: list[dict], owners: dict[str, list[int]]) -> dict:
                             for m, c in sorted(by_meeting.items(), key=lambda e: str(e[1]["date"]))]}
              for name, by_meeting in sorted(adopted.items()) if len(by_meeting) > 1]
     return {"heading_disagrees_with_motion": headings, "adopted_at_more_than_one_meeting": twice}
+
+
+def headings_naming_another_bylaw(corpus: dict, claims: list[dict], owners: dict[str, list[int]]) -> list[dict]:
+    """Adoptions and readings whose heading, or agenda item title, names only a different bylaw. For a person to read.
+
+    Nothing here moves a decision: the census still reads each motion as the bylaw its own words print. Each row
+    gives the heading and the motion as printed, and what the record shows about both numbers, and says which of
+    three things the text supports:
+
+      possible_text_loss        the next heading skips a letter or number, so a motion and a heading are missing
+                                between this heading and this motion; the motion probably belongs to the missing item
+      heading_and_motion_adjacent  the next heading follows this one directly, so the motion sits under its own
+                                heading and the two print different numbers; one of them is probably a misprint
+      undetermined              no numbering to compare (an agenda item title, or the last motion in a section)
+
+    `signed_copy_corroborates_one_side` is a lead and nothing more: a signed copy of one of the two numbers prints
+    this step on this meeting's date, and no copy here prints it for the other. It corroborates that the one number
+    took the step that day. It does not settle the mismatch and is no evidence against the other number, which may
+    have no copy in this corpus (`signed_copy_in_corpus`) or may have taken its own step at the same meeting
+    (`same_step_decided_elsewhere_at_this_meeting`): a motion filed under the wrong agenda item looks exactly so."""
+    signed = {f"Bylaw {str(b.get('bylaw_number')).strip()}": signed_dates(b.get("full_text"))
+              for b in corpus.get("bylaws", []) if str(b.get("bylaw_number") or "").strip()}
+    elsewhere: dict[tuple, list[dict]] = defaultdict(list)
+    for claim in claims:
+        if claim["kind"] in ("adopted", "reading") and claim["decided"]:
+            for name in claim["instruments"]:
+                elsewhere[(claim["kind"], name)].append(claim)
+    rows = []
+    for claim in claims:
+        other = claim.get("other_heading")
+        if not other:
+            continue
+        steps = ["adopted"] if claim["kind"] == "adopted" else claim["stages"]
+
+        def about(name: str) -> dict:
+            dates = signed.get(name)
+            same = [c for c in elsewhere[(claim["kind"], name)] if c["meeting_id"] != claim["meeting_id"]
+                    and (claim["kind"] == "adopted" or set(c["stages"]) & set(claim["stages"]))]
+            here = [c for c in elsewhere[(claim["kind"], name)] if c["meeting_id"] == claim["meeting_id"] and c is not claim
+                    and not c.get("other_heading") and (claim["kind"] == "adopted" or set(c["stages"]) & set(claim["stages"]))]
+            return {"instrument": name, "matter_ids": owners.get(name, []),
+                    "signed_copy_in_corpus": name in signed,
+                    "signed_copy_dates": dates if dates else None,
+                    "signed_copy_prints_this_step_on_this_date": bool(dates and claim["date"] and steps
+                                                                     and all(dates.get(step) == claim["date"] for step in steps)),
+                    # The same step on this number under a heading of its own at this meeting: the motion listed here
+                    # then repeats a decision the minutes already print, which points at the motion's number.
+                    "same_step_decided_elsewhere_at_this_meeting": list(dict.fromkeys(c["ref"] for c in here))[:6],
+                    "same_step_decided_at_other_meetings": [{"date": c["date"], "ref": c["ref"]} for c in same][:6]}
+
+        heading_side = [about(name) for name in other["heading_bylaws"]]
+        motion_side = [about(name) for name in claim["instruments"]]
+        for_heading = any(r["signed_copy_prints_this_step_on_this_date"] for r in heading_side)
+        for_motion = any(r["signed_copy_prints_this_step_on_this_date"] for r in motion_side)
+        follows = (other["sequence"] or {}).get("next_follows_directly")
+        rows.append({
+            "ref": claim["ref"], "date": claim["date"], "meeting_id": claim["meeting_id"], "agenda_item_id": claim.get("agenda_item_id"),
+            "kind": claim["kind"], "stages": claim["stages"], "result": claim["result"],
+            "motion": _short(claim["quote"]), "motion_names": claim["instruments"],
+            "heading": other["heading"], "heading_names": other["heading_bylaws"], "heading_stage": other["heading_stage"],
+            "heading_source": other["source"], "next_heading": other["next_heading"], "sequence": other["sequence"],
+            "page_break_between_heading_and_motion": other["page_break_between_heading_and_motion"],
+            "assessment": "possible_text_loss" if follows is False else "heading_and_motion_adjacent" if follows else "undetermined",
+            # A signed copy prints this step on this date for one side only. Corroboration of that side, and a lead:
+            # it does not settle the mismatch and says nothing against the other number. Null is the usual answer.
+            "signed_copy_corroborates_one_side": "heading" if for_heading and not for_motion else "motion" if for_motion and not for_heading else None,
+            "heading_bylaws_in_the_record": heading_side, "motion_bylaws_in_the_record": motion_side,
+            "read_by_the_census_as": {"instruments": claim["instruments"], "decided": claim["decided"], "conflict": claim.get("conflict")},
+        })
+    return sorted(rows, key=lambda r: (str(r["date"]), r["ref"]))
 
 
 def reconcile_signed(corpus: dict, claims: list[dict], owners: dict[str, list[int]]) -> dict:
@@ -455,6 +573,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
     properties.pop("_linked")
     held = guarded(claims, owners)
     conflicts = record_conflicts(claims, owners)
+    other_bylaw = headings_naming_another_bylaw(corpus, claims, owners)
     kinds = Counter(c["kind"] + ("/decided" if c["decided"] else "") for c in claims)
     matters = [m for m in corpus.get("matters", []) if visible(m)]
     return {
@@ -477,6 +596,9 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
             "adoptions_of_instruments_no_matter_names": len(adoptions["no_matter"]),
             "guarded": {k: len(v) for k, v in held.items()},
             "record_conflicts": {k: len(v) for k, v in conflicts.items()},
+            # Listed for review only. These motions are still counted as decisions on the bylaw they print.
+            "headings_naming_another_bylaw": {"total": len(other_bylaw), **dict(sorted(Counter(r["assessment"] for r in other_bylaw).items())),
+                                              "signed_copy_corroborates_one_side": sum(1 for r in other_bylaw if r["signed_copy_corroborates_one_side"])},
             "signed_bylaws": {k: (len(v) if isinstance(v, list) else v) for k, v in signed.items()},
             "continuation_candidates": {"proposed": len(continuations["proposed"]),
                                         "several_instruments_in_window": len(continuations["several_instruments_in_window"]),
@@ -487,6 +609,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
         "missing_evidence": missing_evidence(corpus, claims, owners, signed, today),
         "guarded": {k: _sample(v, sample, seed) for k, v in held.items()},
         "record_conflicts": conflicts,
+        "headings_naming_another_bylaw": other_bylaw,
         "unattached_minutes": unattached_minutes(corpus),
         "properties": properties,
         "continuation_candidates": continuations,
@@ -513,6 +636,7 @@ def summary_markdown(report: dict) -> str:
         f"| Adoptions of a bylaw two live matters name | {s['adoptions_with_ambiguous_owner']} |",
         f"| Guarded: carried proposals to adopt / conditional / defeated / consent to another body's bylaw | {s['guarded']['carried_proposal_to_adopt']} / {s['guarded']['conditional_adoption']} / {s['guarded']['defeated_adoption']} / {s['guarded']['consent_to_another_body']} |",
         f"| Record conflicts: heading disagrees with motion / bylaw adopted at more than one meeting | {s['record_conflicts']['heading_disagrees_with_motion']} / {s['record_conflicts']['adopted_at_more_than_one_meeting']} |",
+        f"| Headings naming another bylaw than their motion, for review: possible text loss / heading and motion adjacent / undetermined / a signed copy corroborates one side (a lead, not a settlement) | {s['headings_naming_another_bylaw'].get('possible_text_loss', 0)} / {s['headings_naming_another_bylaw'].get('heading_and_motion_adjacent', 0)} / {s['headings_naming_another_bylaw'].get('undetermined', 0)} / {s['headings_naming_another_bylaw']['signed_copy_corroborates_one_side']} |",
         f"| Signed adoption date agrees with minutes / differs / no decision found | {s['signed_bylaws']['agrees']} / {s['signed_bylaws']['date_conflict']} / {s['signed_bylaws']['signed_without_decision']} |",
         f"| Status Adopted with no decision or signed date | {len(m['status_adopted_without_decision'])} |",
         f"| Third reading with no later step after {STALLED_MONTHS} months | {len(m['third_reading_without_later_step'])} |",

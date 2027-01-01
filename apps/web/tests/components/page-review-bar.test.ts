@@ -132,6 +132,55 @@ it.each([
   expect(post).toHaveBeenCalledTimes(1);
 });
 
+// A meeting page, as the Check of /meetings/2015-10-19-council leaves it (tests/services/check-record-conflict.test.ts).
+const MEETING = "/meetings/2015-10-19-council";
+const UNSETTLED = "The record disagrees with itself and proves neither step (ITEM 7000 (2015-10-19): the heading over this motion says FIRST READING, and the motion under it adopts Bylaw 1596). An editor has to settle it. Checked 3 of 3 submitted claims; 2 remain unverified.";
+async function meetingBar(stored: PageReview) {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: MEETING, review: stored, links: null })));
+  const router = createMemoryRouter([{ path: "/meetings/:slug", element: h(PageReviewBar) }, { path: "/admin/reviews/next", element: h("div", null, "Next") }], { initialEntries: [MEETING] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+}
+const meetingReview = (issue: string | null, flags: PageFlag[] = []): PageReview =>
+  ({ ...review(flags, "2027-01-01T05:55:00Z"), path: MEETING, kind: "meetings", title: "Regular Council", ai_page_issue: issue });
+
+it.each([
+  ["as the Check stores it now", "Coverage incomplete: " + UNSETTLED],
+  ["as stored before the prefix", UNSETTLED],
+  ["a record that couldn't be read", "Not every record could be read: 1 row on the page has no minutes, motions or reports behind it."],
+])("reads Incomplete, not Checked, on a meeting page whose statements remain unverified (%s)", async (_name, issue) => {
+  await meetingBar(meetingReview(issue));
+  // The button on the bar itself, and the panel the bar opens on an unreviewed checked page.
+  expect(byText("Incomplete")).toBeTruthy();
+  expect(byText("Checked")).toBeUndefined();
+  expect(host.textContent).toContain("No flags · incomplete coverage");
+  expect(host.textContent).not.toContain("No problems flagged");
+  // The reason stays on screen in full.
+  expect(host.textContent).toContain(issue.includes("disagrees") ? "the motion under it adopts Bylaw 1596" : "1 row on the page has no minutes");
+});
+
+it("keeps a meeting's open flag in front when its coverage is incomplete too", async () => {
+  const found: PageFlag = { key: "item-7000", problem: "unsupported", verdict: null, excerpt: "Summary of item 7000: Council adopted Bylaw No. 1596.",
+    reason: "Contradicted by the record: Council adopted Bylaw No. 1596 on May 16, 2016. The record says: “That Council adopt Bylaw No. 1596.” (motion:3683).",
+    research: { verdict: "contradicted", explanation: "Council adopted Bylaw No. 1596 on May 16, 2016.", quote: "That Council adopt Bylaw No. 1596.", ref: "motion:3683", verified: true } };
+  await meetingBar(meetingReview("Coverage incomplete: " + UNSETTLED, [found]));
+  // The flag is what the bar asks for first: "Review 1", with the flag and its record link, and the coverage note beside it.
+  expect([...host.querySelectorAll("button")].some((b) => /^Review\s*1$/.test(b.textContent?.trim() || ""))).toBe(true);
+  expect(byText("Incomplete")).toBeUndefined();
+  expect(host.textContent).toContain("1 of 1 flag still open");
+  expect(host.textContent).toContain("Contradicted by the record: Council adopted Bylaw No. 1596 on May 16, 2016.");
+  expect(host.querySelector('a[href*="ref=motion%3A3683"]')).not.toBeNull();
+  expect(host.textContent).toContain("2 remain unverified");
+  expect(buttons("Yes, fix it")).toHaveLength(1);
+});
+
+it("still reads Checked on a meeting page the Check had nothing to report on", async () => {
+  await meetingBar(meetingReview(null));
+  expect(byText("Checked")).toBeTruthy();
+  expect(host.textContent).toContain("No problems flagged");
+  expect(host.textContent).not.toContain("incomplete coverage");
+});
+
 it("exposes research quotes as text with a safe record link", async () => {
   const stored = review([{...flag("mention-1","A finding"),research:{verdict:"contradicted",quote:"Original record text",ref:"motion:42",explanation:"It says otherwise.",verified:true}}], "2026-11-03T21:00:00Z");
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: PATH, review: stored, links: null })));

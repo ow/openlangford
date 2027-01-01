@@ -919,6 +919,49 @@ describe("decisions the verifier used to drop", () => {
     expect(investigationToFlags(result, page)).toEqual([]);
   });
 
+  it("does not let two motions filed under one item prove each other's bylaw (July 18, 2022: motions 8283 and 8288 under item 3236)", async () => {
+    // From the production census review: item 3236, titled for Bylaw 2025, holds motion 8283 on Bylaw 2022 and motion
+    // 8288 on Bylaw 2025, both carried. The ids and the filing are the review's; the title and wording are made up.
+    const rescind = "That Council rescind first, second and third readings of Bylaw No. 2022; AND THAT Council give Bylaw No. 2022 first, second and third readings as amended.";
+    const readings = "That Council give Bylaw No. 2025 first, second and third readings.";
+    const item =
+      'Agenda item 3236: 13.3 BYLAW NO. 2025 "Road Regulation Bylaw No. 2021, Amendment No. 1, Bylaw No. 2025, 2022" (FIRST, SECOND AND THIRD READINGS) (Regular Council, 2022-07-18)\n' +
+      `MOTION motion:8283: ${rescind} | RESULT: CARRIED\nMOTION motion:8288: ${readings} | RESULT: CARRIED`;
+    const tools = records({ "item:3236": item }, { topic: { title: "Road Regulation Bylaw amendment", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] });
+    const claimed = (id: string, action: string, quote: string) => ({ ...step, id, ref: "item:3236", date: "2022-07-18", outcome: "reading", action, conditions: "", quote: `${quote} | RESULT: CARRIED` });
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("item:3236"),
+        {
+          ...blank,
+          steps: [
+            claimed("s1", "Council gave Bylaw No. 2025 first, second and third readings.", rescind), // the motion on Bylaw 2022
+            claimed("s2", "Council gave Bylaw No. 2022 first, second and third readings.", readings), // the motion on Bylaw 2025
+            claimed("s3", "Council gave Bylaw No. 2025 first, second and third readings.", readings),
+            claimed("s4", "Council gave Bylaw No. 2022 first, second and third readings.", rescind),
+          ],
+        },
+        blank, // told that s1 and s2 were not accepted, it has nothing to add
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2", "s3", "s4"], looked: "" }] },
+        blank,
+        { findings: [] },
+      ],
+      { tools },
+    );
+    // A step whose quotation lacks the bylaw it names is not accepted at all, so it is never verified by a rule or
+    // a model. No model is asked whether a motion on one bylaw proves a step on the other.
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.notes.steps.map((s) => s.id)).toEqual(["s3", "s4"]);
+    expect(result.verification).toEqual([
+      { id: "s3", verdict: "states", reason: expect.stringMatching(/^Rule:/) },
+      // The motion on Bylaw 2022 still proves its own readings, though the item's title names only Bylaw 2025.
+      { id: "s4", verdict: "states", reason: expect.stringMatching(/^Rule:/) },
+    ]);
+    expect(result.unmet).toEqual(expect.arrayContaining([expect.stringContaining("The quotation lacks 2025"), expect.stringContaining("The quotation lacks 2022")]));
+    expect(result.status).toBe("incomplete");
+  });
+
   it("refuses the same motion when the item's motions are read on their own and the title comes beside the text", async () => {
     // read(ref, part:"motions") returns only the motion lines; the item's title is a separate field of the result.
     const tools = {

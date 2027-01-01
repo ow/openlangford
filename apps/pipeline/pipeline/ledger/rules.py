@@ -16,7 +16,7 @@ import re
 
 from pipeline.ingestion.matter_matching import PLANNING_FILE, bylaw_identifiers, is_city_wide
 
-RULE_VERSION = "legislative-decisions-v3"
+RULE_VERSION = "legislative-decisions-v4"
 
 PASSED = {"CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"}
 FAILED = {"DEFEATED", "NOT CARRIED"}
@@ -84,9 +84,10 @@ _PARENT_BEFORE = re.compile(
 _PARENT_AFTER = re.compile(
     r"\bAmendment(?:\s+Bylaw)?(?:\s+No\.?\s*\d+)?\s+(?:to|of)\s+(?:the\s+)?[^;,]{0,80}?\bBylaws?\s+(?:No\.?\s*)?(\d+)", re.I)
 # The stage a minutes heading prints over a motion: "(FIRST READING)", "(SECOND AND THIRD READING)", "(ADOPTION)".
+# Scanned minutes join words: "(SECOND, THIRD READINGS ANDADOPTION)" prints adoption too.
 _ORDINAL = r"(?:FIRST|SECOND|THIRD|1ST|2ND|3RD)"
 _HEADING_STAGE = re.compile(
-    rf"\b{_ORDINAL}(?:\s*(?:,|AND|&)\s*(?:AND\s+)?{_ORDINAL})*\s+READINGS?\b|\b(?:FINAL\s+)?ADOPTION\b|"
+    rf"\b{_ORDINAL}(?:\s*(?:,|AND|&)\s*(?:AND\s+)?{_ORDINAL})*\s+READINGS?\b|(?:\b|(?<=AND))(?:FINAL\s+)?ADOPTION\b|"
     r"\((?:(?:[Ff]irst|[Ss]econd|[Tt]hird)(?:\s*(?:,|and|&)\s*(?:and\s+)?(?:[Ff]irst|[Ss]econd|[Tt]hird))*\s+[Rr]eadings?|(?:[Ff]inal\s+)?[Aa]doption)\)")
 _MOVED = re.compile(r"\b(?:MOVED|Moved)(?:\s+(?:BY|by))?\s*[:;]")
 _STAGE = {"first": "first", "1st": "first", "second": "second", "2nd": "second", "third": "third", "3rd": "third"}
@@ -285,7 +286,8 @@ def heading_stage(heading: str) -> dict | None:
         return None
     label = " / ".join(dict.fromkeys(labels))
     stages = _stages(" ".join(text.lower() for text in labels if "READING" in text))
-    return {"label": label, "adoption": "ADOPTION" in label, "stages": stages}
+    return {"label": label, "adoption": "ADOPTION" in label, "stages": stages,
+            "bylaws": [name for name in instruments(heading) if name.startswith("Bylaw ")]}
 
 
 def block_claims(block: dict) -> list[dict]:
@@ -308,6 +310,10 @@ def _against_heading(claims: list[dict], heading: dict | None) -> list[dict]:
     if not heading:
         return claims
     for claim in claims:
+        # A heading that names only other bylaws is not this motion's heading: the text between them was lost, or
+        # the minutes misprint a number. It says nothing about the stage of the bylaw the motion names.
+        if heading["bylaws"] and not set(heading["bylaws"]) & set(claim["instruments"]):
+            continue
         disagrees = (claim["kind"] == "adopted" and not heading["adoption"]) or (
             claim["kind"] == "reading" and (not heading["stages"] if heading["adoption"] else not set(claim["stages"]) & set(heading["stages"])))
         if disagrees:
