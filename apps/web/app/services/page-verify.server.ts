@@ -11,7 +11,7 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading, quoteBacked, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -175,13 +175,16 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
         `${m.mover ? ` | moved by ${m.mover}` : ""}${m.seconder ? `, seconded by ${m.seconder}` : ""} | MOTION ID: ${m.id}${m.disposition ? ` | DISPOSITION: ${m.disposition}` : ""}`;
       lines.push("  MOTION: " + markPassages(index, "motion:" + m.id, lines[0], motion));
     }
+    // Negative provenance only: a bare unattached copy of a motion must
+    // not erase a real conflict between the linked item title and its vote.
+    const conflictRecords = lines.length > 1 ? [withoutPassageLabels(lines.join("\n"))] : [];
     for (const d of docs.filter((d) => d.agenda_item_id === item.id)) {
       const facts = Array.isArray(d.key_facts) ? d.key_facts.join("; ") : "";
       // Extracted by a model from the report: a pointer to what the report covers, not the report's words.
       if (facts) lines.push(`  NOTES (model-extracted from report "${d.title}"): ${facts}`);
     }
     const text = sections.filter((s) => s.agenda_item_id === item.id)
-      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "))).join(" ").replace(/\s+/g, " ");
+      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords)).join(" ").replace(/\s+/g, " ");
     if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
     const pattern = subjectPattern(item.title);
     const identifiers = legislativeIdentifiers(item.title ?? "");
@@ -201,7 +204,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
         // headings, NOT the item that happened to match a search. This also
         // gives the same physical passage a stable identity across contexts.
         const heading = `SECTION ${t.id} (${meeting?.meeting_date ?? "date unknown"}): Unattached ${t.minutes ? "minutes" : "report text"} of ${meeting?.title ?? "this meeting"} (may concern other items)`;
-        const labelled = markPassages(index, "section:" + t.id, heading, flat);
+        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
         else { shown.set(t.id, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${labelled}`); }
       }
@@ -569,7 +572,10 @@ ${own}` : "";
     const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!),
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, heading: record.split("\n")[0], parts, property: address };
+      quote: finding.quote, record, heading: record.split("\n")[0], parts, property: address,
+      // The read tool may return the unattached section on its own. The
+      // agenda title/motion conflict still applies to that exact source.
+      conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
     // The original verify model wrote a fix before research had even started. It must independently
     // follow from the verified contradictory source, not simply inherit the earlier suggestion.
     return [proof, ...(finding.verdict === "contradicted" && v.fix ? [{

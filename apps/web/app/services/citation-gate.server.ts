@@ -17,6 +17,8 @@ export type CitationQuestion = {
   parts?: Passage[];
   /** A claim on an address page, including legacy single-record citations. */
   property?: boolean;
+  /** Linked agenda title/motion rows that can veto, never establish, the quoted step. */
+  conflictRecords?: string[];
   /** The statement's own words, without a framing topic or document title. When given, the bylaw and file numbers
    * in it say which application the statement is about, and a passage about another one cannot be its proof. */
   subject?: string;
@@ -115,6 +117,16 @@ export function citationRef(q: CitationQuestion): string | null {
 
 const SPLIT = /(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |DATED BYLAW |BYLAW COPY \(|SOURCE ))/m;
 const PARTS = /(?=^\s*(?:MOTION(?::| motion:)|MINUTES OR REPORT TEXT|NOTES |DOCUMENT(?: TEXT| )|VIDEO TRANSCRIPT))/m;
+
+/** Find only actual item blocks that link to this exact unattached section,
+ * whether they display it in full or point to its other copy. Matching the
+ * physical section (not a bylaw name or similar text) keeps the check tied
+ * to the same meeting. This material is used only by the conflict rule. */
+export function linkedLooseItemRecords(records: string, ref: string): string[] {
+  if (!/^section:\d+$/.test(ref)) return [];
+  const marker = new RegExp(`^\\s*MINUTES OR REPORT TEXT FROM THIS MEETING \\(${ref}[;)]`, "m");
+  return records.split(SPLIT).filter(chunk => /^ITEM \d+ \(/.test(chunk) && marker.test(chunk));
+}
 // Z, RZ and REZ all number rezoning files.
 const family = (prefix: string) => (prefix === "RZ" || prefix === "REZ" ? "Z" : prefix);
 
@@ -223,16 +235,31 @@ function quotedSteps(quote: string): AtomicClaim[] {
 }
 
 /** The record a passage is in and the step in it that the record contradicts, whatever the passage is offered for. */
-function contestedPassage(q: CitationQuestion): { where: string; claim: AtomicClaim; names: string[] } | null {
+function contestedPassage(q: CitationQuestion, about: string[] = []): { where: string; claim: AtomicClaim; names: string[] } | null {
   if (!q.quote) return null;
   const quoted = quotedSteps(q.quote);
   if (!quoted.length) return null;
   const chunks = q.heading ? [q.record] : q.record.split(SPLIT).filter((chunk) => quoteBacked(q.quote, chunk));
-  for (const source of chunks) {
-    const chunk = looseRecord(source, q.quote);
+  // Do not borrow an item's title for positive proof, but do not discard its
+  // actual title/motion conflict either. The neutral minutes heading alone
+  // cannot settle the same disputed step. Include other wrappers of the
+  // exact physical section (pointers, or a separate rule-read line).
+  const refs = new Set<string>();
+  for (const chunk of chunks) {
+    const head = chunk.split("\n", 1)[0];
+    const section = head.match(/^RECORD (section:\d+)\b/)?.[1] ??
+      head.match(/^SECTION (\d+) \(/)?.[1];
+    if (section) refs.add(section.startsWith("section:") ? section : "section:" + section);
+    for (const line of chunk.split("\n")) {
+      const linked = line.match(/^\s*MINUTES OR REPORT TEXT FROM THIS MEETING \((section:\d+);[^)]*\):/);
+      if (linked && quoteBacked(q.quote, line)) refs.add(linked[1]);
+    }
+  }
+  const related = [...refs].flatMap(ref => linkedLooseItemRecords(q.record, ref));
+  for (const chunk of new Set([...chunks, ...related, ...(q.conflictRecords ?? [])])) {
     for (const claim of contestedIn(chunk)) {
       // The same step: the same kind on the same bylaw and, for a reading, a stage in common.
-      const names = claim.instruments.filter((name) => quoted.some((step) => step.kind === claim.kind && step.instruments.includes(name) &&
+      const names = claim.instruments.filter((name) => (!about.length || about.includes(name)) && quoted.some((step) => step.kind === claim.kind && step.instruments.includes(name) &&
         (claim.kind !== "reading" || !claim.stages.length || !step.stages.length || step.stages.some((stage) => claim.stages.includes(stage)))));
       if (!names.length) continue;
       const head = chunk.split("\n", 1)[0];
@@ -256,10 +283,9 @@ export function contestedStep(q: CitationQuestion): string | null {
   if (q.parts) return passages(q).map(contestedStep).find(Boolean) ?? null;
   const statement = q.subject ?? q.claim;
   if (!SAYS_A_STEP.test(statement)) return null;
-  const found = contestedPassage(q);
-  if (!found) return null;
   const about = instruments(statement).filter((name) => name.startsWith("Bylaw "));
-  if (about.length && !about.some((name) => found.names.includes(name))) return null;
+  const found = contestedPassage(q, about);
+  if (!found) return null;
   const { claim } = found;
   const step = claim.kind === "adopted" ? "adopts" : `gives ${claim.stages.length ? claim.stages.join(", ") + " reading" : "a reading"} to`;
   return `${found.where}: ${claim.conflict}, and the motion under it ${step} ${found.names.join(", ")}`;
@@ -370,7 +396,7 @@ function missingCompletedAct(q: CitationQuestion, rows: CitationQuestion[]) {
 }
 
 function passages(q: CitationQuestion): CitationQuestion[] {
-  return q.parts ? q.parts.map(p => ({ ...q, ...p, parts: undefined })) : [q];
+  return q.parts ? q.parts.map(p => ({ ...q, ...p, parts: undefined, conflictRecords: p.conflictRecords })) : [q];
 }
 
 /** A string match alone is not evidence. Check each independent citation in one bounded, blind

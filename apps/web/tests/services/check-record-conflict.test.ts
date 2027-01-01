@@ -600,3 +600,66 @@ describe("a carried vote the verifier was given, when the follow-up search finds
     expect(result.flags).toEqual([]);
   });
 });
+
+describe("an unattached copy cannot settle a conflict in the linked motion row", () => {
+  const bare1596 = `j) BYLAW NO. 1596 MOVED BY: COUNCILLOR A SECONDED: COUNCILLOR B ${ADOPT_1596} CARRIED.`;
+  const bare1608 = `l) BYLAW NO. 1608 MOVED BY: COUNCILLOR A SECONDED: COUNCILLOR B ${READINGS_1608} CARRIED.`;
+  const setup = () => {
+    const t = tables();
+    // Fable's regression fixture: the minutes print no stage of their own.
+    // Only the actual agenda title versus its motion row shows the conflict.
+    t.document_sections[0] = section(42150, 9001, `${bare1596}\n${bare1608}`);
+    // A second item cites the same section and has no printed conflict.
+    t.agenda_items.unshift(item(6999, null, meetings.oct2015, "BYLAW NO. 1596 report"));
+    return fakeSupabase(t);
+  };
+
+  it("rejects exactly the conflicting step from the real item reader and selector index, with a neutral minutes heading", async () => {
+    const { itemRecords } = await import("../../app/services/page-verify.server");
+    const { citedPassages } = await import("../../app/services/property-passages.server");
+    type Passage = import("../../app/services/property-passages.server").Passage;
+    const db = setup();
+    const own = new Map<string, Passage>();
+    const shared = new Map<string, Passage>();
+    const clean = new Map<string, Passage>();
+    const later1596 = new Map<string, Passage>();
+    const rec = await itemRecords(db, [7000]);
+    const aliasRecord = await itemRecords(db, [6999,7000]);
+    expect(aliasRecord.text).toContain("the same text as given under ITEM 6999");
+    await itemRecords(db, [7000], own);
+    await itemRecords(db, [6999], shared);
+    await itemRecords(db, [2486], clean);
+    await itemRecords(db, [7400], later1596);
+    const selected = citedPassages(new Map([["contested", own], ["shared", shared], ["later",clean]]), undefined, ["section:42150/1"]);
+    expect(selected).toHaveLength(1);
+    expect(selected[0].heading).toContain("Unattached minutes");
+    expect(selected[0].heading).not.toContain("FIRST READING");
+    const claim = "Council adopted Bylaw No. 1596.";
+    expect(contestedStep({id:"quote",claim,quote:`${ADOPT_1596} CARRIED.`,record:rec.text})).toContain("adopts Bylaw 1596");
+    answer(() => null);
+    const result = await checkCitations([
+      {id:"quote",claim,quote:`${ADOPT_1596} CARRIED.`,record:rec.text},
+      {id:"alias-quote",claim,quote:`${ADOPT_1596} CARRIED.`,record:aliasRecord.text},
+      {id:"indexed",claim,quote:null,record:"",relation:"supports",parts:selected},
+      {id:"shared-context",claim,quote:null,record:"",relation:"supports",
+        parts:citedPassages(new Map([["contested",own],["shared",shared]]),"shared",["section:42150/1"])},
+      {id:"unrelated",claim:"Council gave Bylaw No. 1608 second and third readings.",quote:null,record:"",relation:"supports",
+        parts:citedPassages(new Map([["contested",own]]),undefined,["section:42150/2"])},
+      {id:"later",claim:"Council adopted Bylaw No. 1891.",quote:null,record:"",relation:"supports",
+        parts:citedPassages(new Map([["later",clean]]),undefined,["section:11654/1"])},
+      {id:"later-1596",claim:"Council adopted Bylaw No. 1596 on May 16, 2016.",quote:null,record:"",relation:"supports",
+        parts:citedPassages(new Map([["old",own],["later",later1596]]),undefined,["motion:3683"])},
+    ]);
+    expect(Object.fromEntries(result)).toEqual({quote:"does_not_state","alias-quote":"does_not_state",indexed:"does_not_state","shared-context":"does_not_state",unrelated:"states",later:"states","later-1596":"states"});
+    expect(judged().map(q=>q.id)).toEqual(["unrelated","later","later-1596"]);
+  });
+
+  it("does not let a research read of the same bare minutes settle the agenda's disputed step", async () => {
+    answer(id => id === "line-7000" ? supported(`${ADOPT_1596} CARRIED.`) : null);
+    research.mockResolvedValue({verdict:"supported",quote:`${ADOPT_1596} CARRIED.`,ref:"section:42150",explanation:"The minutes repeat the motion."});
+    readRecord.mockResolvedValue("Unattached minutes (2015-10-19)\n"+bare1596);
+    const result = await check(setup(), "/matters/bylaw-1596-734-latoria-rd", LATORIA);
+    expect(judged().map(q=>q.id)).not.toContain("line-7000");
+    expect(result.coverage).toContain("The record disagrees with itself");
+  });
+});

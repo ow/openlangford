@@ -5,7 +5,12 @@ export const PropertyCitations = z.array(z.string()).describe(
   "Exact IDs from [cite ID] labels for all primary passages that together establish a supported statement; otherwise [].",
 );
 
-export type Passage = { ref: string; selector?: string; heading: string; record: string; quote: string };
+export type Passage = {
+  ref: string; selector?: string; heading: string; record: string; quote: string;
+  /** Actual item titles/motion rows linked to this section at its meeting.
+   * Only the conflict rule uses them; they are never proof or the passage's heading. */
+  conflictRecords?: string[];
+};
 export type PropertyPassages = Map<string, Map<string, Passage>>;
 
 export const withoutPassageLabels = (text: string) => text.replace(/\[cite (?:motion|section):\d+(?:\/\d+)?\]/g, "");
@@ -14,12 +19,15 @@ export const withoutPassageLabels = (text: string) => text.replace(/\[cite (?:mo
  * Keep the motion with its printed result. In minutes put a break AFTER each outcome so
  * a vote from the next motion cannot supply the result. All of the text still goes to the
  * verifier; selection is by the model, not keyword matching or a list of preferred votes. */
-export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string): string {
+export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = []): string {
   if (!index || !text) return text;
   const motion = ref.startsWith("motion:");
   const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
   const add = (id: string, quote: string) => {
-    index.set(id, { ref, selector: id, heading, record, quote });
+    const previous = index.get(id);
+    const same = previous?.ref === ref && previous.heading === heading && previous.record === record && previous.quote === quote;
+    const linked = [...new Set([...(same ? previous.conflictRecords ?? [] : []), ...conflictRecords])];
+    index.set(id, { ref, selector: id, heading, record, quote, ...(linked.length ? { conflictRecords: linked } : {}) });
     return `[cite ${id}]`;
   };
   if (motion) return text + " " + add(ref, text);
@@ -52,13 +60,20 @@ export function citedPassages(index: PropertyPassages, context: string | undefin
   for (const id of new Set(ids.map(id => id.trim().replace(/^\[cite ([^\]]+)\]$/, "$1")))) {
     const hits = [...index].flatMap(([key, values]) => {
       const found = values.get(id);
-      return found && (!context || context === key) ? [found] : [];
+      return found ? [{ key, found }] : [];
     });
     // The same source can appear in several proposal contexts: its primary
     // text/provenance (not the enclosing context) determines identity.
-    const unique = new Map(hits.map(p => [JSON.stringify([p.ref, p.quote, p.heading, p.record]), p]));
+    const identity = (p: Passage) => JSON.stringify([p.ref, p.quote, p.heading, p.record]);
+    const unique = new Map(hits.filter(h => !context || h.key === context).map(({found}) => [identity(found), found]));
     if (unique.size !== 1) return [];
-    result.push([...unique.values()][0]);
+    const [key, passage] = [...unique.entries()][0];
+    // A copy in another context still describes the same physical section.
+    // Keep its genuine same-meeting conflicts as vetoes, never as evidence
+    // for the selected context. A clean alias cannot hide the disputed vote.
+    const conflictRecords = [...new Set(hits.filter(h => identity(h.found) === key)
+      .flatMap(h => h.found.conflictRecords ?? []))];
+    result.push({ ...passage, ...(conflictRecords.length ? { conflictRecords } : {}) });
   }
   return result;
 }
