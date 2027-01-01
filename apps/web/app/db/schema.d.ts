@@ -946,6 +946,18 @@ export interface LangfordInferenceRequests {
   payload: Json | null;
 }
 
+export interface LangfordInferenceReviewRuns {
+  checked_at: Generated<Timestamp>;
+  digest: string;
+  job_id: Int8;
+  model: string;
+  page_snapshot: string | null;
+  path: string;
+  shadow_of: Int8 | null;
+  shadow_result: Json | null;
+  trace: Json;
+}
+
 export interface MatterEvidence {
   agenda_item_id: Int8 | null;
   confidence: Generated<Numeric>;
@@ -1862,6 +1874,7 @@ export interface DB {
   key_statements: KeyStatements;
   key_votes: KeyVotes;
   "langford_inference.requests": LangfordInferenceRequests;
+  "langford_inference.review_runs": LangfordInferenceReviewRuns;
   matter_evidence: MatterEvidence;
   matter_links: MatterLinks;
   matter_merge_proposals: MatterMergeProposals;
