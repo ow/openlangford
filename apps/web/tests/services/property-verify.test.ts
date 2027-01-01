@@ -32,14 +32,15 @@ const like = (pattern: string) => new RegExp("^" + pattern.replace(/[.*+?^${}()|
 
 /** A read-only stand-in for the Supabase query builder over in-memory tables. Embedded rows (meetings, documents)
  * are stored on the row; a filter on "documents.category" follows them. */
-function fakeSupabase(tables: Record<string, Row[]>) {
+function fakeSupabase(tables: Record<string, Row[]>, fails?: (table: string, fields: string) => boolean) {
   return {
     from(table: string) {
       let rows = [...(tables[table] || [])];
-      let from = 0, to = Infinity;
+      let from = 0, to = Infinity, fields = "";
+      const failure = () => fails?.(table, fields) ? { message: "read denied" } : null;
       const keep = (f: (r: Row) => boolean) => { rows = rows.filter(f); return q; };
       const q: any = {
-        select: () => q,
+        select: (columns: string) => { fields = columns; return q; },
         in: (col: string, vals: unknown[]) => keep((r) => vals.includes(at(r, col))),
         eq: (col: string, val: unknown) => keep((r) => at(r, col) === val),
         neq: (col: string, val: unknown) => keep((r) => at(r, col) !== val),
@@ -58,10 +59,10 @@ function fakeSupabase(tables: Record<string, Row[]>) {
         order: () => q,
         limit: (n: number) => { to = Math.min(to, from + n - 1); return q; },
         range: (a: number, b: number) => { from = a; to = b; return q; },
-        maybeSingle: () => Promise.resolve({ data: rows[0] || null, error: null }),
+        maybeSingle: () => Promise.resolve({ data: failure() ? null : rows[0] || null, error: failure() }),
         single: () => Promise.resolve({ data: rows[0] || null, error: null }),
         then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-          Promise.resolve({ data: rows.slice(from, to + 1), error: null, count: rows.length }).then(resolve, reject),
+          Promise.resolve({ data: failure() ? null : rows.slice(from, to + 1), error: failure(), count: rows.length }).then(resolve, reject),
       };
       return q;
     },
@@ -181,7 +182,7 @@ const honest = (override: Record<string, Row> = {}) => (prompt: string) => state
 });
 const PATH = "/properties/2895-west-shore-parkway";
 
-beforeEach(() => { research.mockReset().mockResolvedValue(null); readRecord.mockReset().mockResolvedValue(""); });
+beforeEach(() => { research.mockReset().mockResolvedValue({ verdict: "not_found", quote: null, ref: null, explanation: "No support found." }); readRecord.mockReset().mockResolvedValue(""); });
 
 describe("checking an address page against its records", () => {
   it("compares the page's statements with the records: the check used to read the page and stop", async () => {
@@ -265,7 +266,7 @@ describe("checking an address page against its records", () => {
     expect(readRecord).not.toHaveBeenCalled();
     expect(result.flags).toEqual([]);
     const claims = statementIds(verifyCalls()[0].prompt).length;
-    expect(result.coverage).toContain(`Coverage incomplete: ${claims-1} of ${claims} claims verified. Couldn’t verify: “`);
+    expect(result.coverage).toContain(`Coverage notes (1): ${claims-1} of ${claims} claims verified. Couldn’t verify: “`);
   });
 
   it("holds the page's lead to this address's records too", async () => {
@@ -341,7 +342,7 @@ describe("checking an address page against its records", () => {
       expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
       // Only the 2023 row's own proof ever reached the blind check; the 2026 row was refused by rule both times.
       expect(citationCases()).toEqual(["step-3104"]);
-      expect(readRecord).toHaveBeenCalledWith(db, "motion:2013");
+      expect(readRecord).toHaveBeenCalledWith(db, "motion:2013", expect.any(Function));
       expect(coverage.warning).toContain("1 of 2 claims verified. Couldn’t verify: “Dec 8, 2026 · Council issued permit TUP26-0007 for three years”");
 
       answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
@@ -463,7 +464,7 @@ describe("selecting exact primary passages for a property", () => {
     expect(research).toHaveBeenCalledTimes(1);
     expect(research.mock.calls[0][2]).toContain("[cite section:11654/1]");
     const n = statementIds(prompt).length;
-    expect(result.coverage).toBe(`Coverage incomplete: ${n-1} of ${n} claims verified. Couldn’t verify: “In 2020, Council sold 33 m² of closed road here for $25,000.”`);
+    expect(result.coverage).toBe(`Coverage notes (1): ${n-1} of ${n} claims verified. Couldn’t verify: “In 2020, Council sold 33 m² of closed road here for $25,000.”`);
     expect(result.flags).toEqual([]);
   });
 
@@ -535,7 +536,132 @@ it("distinguishes an interrupted follow-up from one never started", async () => 
   });
   try {
     const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(result.coverage).toMatch(/^Coverage incomplete: /);
     expect(result.coverage).toContain("The research time limit left 10 without a follow-up.");
     expect(result.coverage).toContain("The research time limit interrupted 4 follow-up searches before a finding.");
   } finally { clock.mockRestore(); }
+});
+
+describe("completed property checks vs gaps in execution", () => {
+  const missing = { verdict: "cannot_check", citations: [], source: null };
+  const check = async (db = fakeSupabase(tables())) => {
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    return runCheck(db, "https://openlangford.test", PATH);
+  };
+
+  it.each([
+    ["matters", "title, identifier, bylaw_id", "linked bylaws couldn't be read"],
+    ["bylaws", "id, bylaw_number, title, full_text", "linked bylaws couldn't be read"],
+    ["source_links", "source_id, sources!inner", "the address's linked sources couldn't be read"],
+    ["source_links", "matter_id, sources!inner", "the linked topics' sources couldn't be read"],
+  ])("reports failed primary evidence read of %s (%s)", async (table, fields, message) => {
+    const db = fakeSupabase(tables(), (t, f) => t === table && f.startsWith(fields));
+    answer(honest());
+    const result = await check(db);
+    expect(result.coverage).toMatch(/^Coverage incomplete: Not every record could be read/);
+    expect(result.coverage).toContain(message);
+  });
+
+  it.each(["all proved", "other note", "unresolved", "final failure"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
+    answer(honest(scenario === "other note" ? { "lead-0": missing } : {}));
+    const original = json.getMockImplementation()!;
+    let gate = 0;
+    json.mockImplementation(async (call: Row) => {
+      const reply = await original(call);
+      if (call.schemaName === "citation_entailment" && (++gate === 1 || scenario === "final failure")) {
+        reply.data.verdicts = reply.data.verdicts.filter((v: Row) => v.id !== "step-6206");
+      }
+      return reply;
+    });
+    research.mockImplementation(async (...args) => {
+      if (scenario !== "unresolved" && (args[1] as string).includes("Council gave the road closure bylaw three readings")) {
+        return { verdict: "supported", citations: ["motion:5101"], explanation: "Reading granted." };
+      }
+      return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
+    });
+    const result = await check();
+    expect(result.flags).toEqual([]);
+    if (scenario === "all proved") expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(scenario === "other note" ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
+  });
+
+  it("counts unresolved claims separately from an open contradiction", async () => {
+    answer(honest({ "lead-0": missing, "step-6206": missing, "matter-886-stands":
+      { verdict: "contradicted", source: ADOPTION, reason: "Adopted in June.", fix: null } }));
+    const result = await check();
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags[0].research?.verified).toBe(true);
+    expect(result.coverage).toMatch(/^Coverage notes \(2\): .*1 contradicted by the records/);
+  });
+
+  it.each(["all proved", "other claim unresolved", "other claim failed"])("keeps recovered retrieval local to its proved claim: %s", async scenario => {
+    answer(honest({ "matter-886-stands": missing, ...(scenario === "all proved" ? {} : { "lead-0": missing }) }));
+    research.mockImplementation(async (...args) => {
+      if ((args[1] as string).includes("One step from final approval")) {
+        (args.at(-1) as Row).onIncomplete();
+        return { verdict: "contradicted", quote: ADOPTION, ref: "section:11654", explanation: "Adopted in June." };
+      }
+      if (scenario === "other claim failed") (args.at(-1) as Row).onIncomplete();
+      return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
+    });
+    readRecord.mockResolvedValue("Motion at Council (2020-06-29), agenda item 2486: Bylaw No. 1891 (ADOPTION)\n" + ADOPTION + "\nRESULT: CARRIED");
+    const result = await check();
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags[0].research?.verified).toBe(true);
+    if (scenario === "all proved") expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(scenario === "other claim failed" ? /^Coverage incomplete:/ : /^Coverage notes \(1\):/);
+  });
+
+  it("keeps a record conflict for the editor even if only the follow-up found it", async () => {
+    const db = fakeSupabase(tables());
+    answer(honest({ "matter-886-stands": missing }));
+    research.mockResolvedValue({ verdict: "supported", quote: ADOPTION, ref: "section:11654" });
+    readRecord.mockResolvedValue("Motion at Council (2020-06-29), agenda item 2486: Bylaw No. 1891 (FIRST READING)\n" + ADOPTION + "\nRESULT: CARRIED");
+    const result = await check(db);
+    expect(result.coverage).toMatch(/^Coverage conflict: The record disagrees with itself/);
+    expect(result.flags).toEqual([]);
+  });
+
+  it("does not count a missing page verdict as a note", async () => {
+    answer(prompt => honest()(prompt).slice(1));
+    expect((await check()).coverage).toMatch(/^Coverage incomplete: The verifier did not return one verdict/);
+  });
+
+  it("does not let a successful reader mask a failed non-Studio verifier", async () => {
+    answer(() => { throw new Error("verifier unavailable"); });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await check()).coverage).toBe("Coverage incomplete: The record check failed to finish.");
+    } finally { log.mockRestore(); }
+  });
+
+  it.each(["missing", "duplicate", "throw"])("does not mistake a %s independent verdict for insufficient evidence", async failure => {
+    answer(honest());
+    const original = json.getMockImplementation()!;
+    json.mockImplementation(async (call: Row) => {
+      const reply = await original(call);
+      if (call.schemaName === "citation_entailment") {
+        if (failure === "throw") throw new Error("verifier offline");
+        const verdicts = reply.data.verdicts;
+        if (failure === "duplicate") verdicts.push(verdicts[0]);
+        else verdicts.shift();
+      }
+      return reply;
+    });
+    expect((await check()).coverage).toMatch(/^Coverage incomplete: Independent citation verification did not finish/);
+  });
+
+  it.each(["throw", "failed tool", "read"])("keeps failed follow-up work incomplete: %s", async failure => {
+    answer(honest({ "lead-0": missing }));
+    if (failure === "throw") research.mockRejectedValue(new Error("offline"));
+    if (failure === "failed tool") research.mockImplementation(async (...args) => {
+      (args.at(-1) as Row).onIncomplete();
+      return { verdict: "not_found" };
+    });
+    if (failure === "read") {
+      research.mockResolvedValue({ verdict: "contradicted", quote: ADOPTION, ref: "section:11654" });
+      readRecord.mockRejectedValue(new Error("read failed"));
+    }
+    expect((await check()).coverage).toMatch(/^Coverage incomplete: A follow-up search or record read did not finish/);
+  });
 });

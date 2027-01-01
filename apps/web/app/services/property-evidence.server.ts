@@ -126,7 +126,10 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const mentions = allMentions.slice(0, MAX_MENTIONS);
   if (allMentions.length > mentions.length) incomplete.push(`only ${MAX_MENTIONS} of the ${allMentions.length} meeting items linked to this address were read`);
 
-  const [ownSources, topicSources] = await Promise.all([sourcesFor(supabase, { propertyId: property.id }), sourcesForMatters(supabase, topics.map((t) => t.id))]);
+  const [ownSources, topicSources] = await Promise.all([
+    sourcesFor(supabase, { propertyId: property.id }, () => incomplete.push("the address's linked sources couldn't be read")),
+    sourcesForMatters(supabase, topics.map((t) => t.id), () => incomplete.push("the linked topics' sources couldn't be read")),
+  ]);
   const contexts = new Map<string, string>();
   const passages: PropertyPassages = new Map();
   const collect = (key: string) => {
@@ -141,7 +144,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   await mapLimit(topics, 3, async (t) => {
     const own = steps.filter((s) => s.matter_id === t.id).map((s) => s.id);
     const names = instruments([t.identifier, t.title].filter(Boolean).join("\n"));
-    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own, collect(`matter-${t.id}`)), bylawRecords(supabase, t.id), ruleDecisions(supabase, t.id, names)]);
+    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own, collect(`matter-${t.id}`)), bylawRecords(supabase, t.id, () => incomplete.push(`${squash(t.title)}: linked bylaws couldn't be read`)), ruleDecisions(supabase, t.id, names)]);
     records.covered.forEach((id) => covered.add(id));
     records.meetingIds.forEach((id) => meetingIds.add(id));
     incomplete.push(...decided.incomplete.map((why) => `${squash(t.title)}: ${why}`));

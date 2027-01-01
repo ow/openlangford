@@ -20,13 +20,13 @@ export type SourceTarget = { matterId?: number | null; propertyId?: number | nul
 const FIELDS = "id, origin, publisher, title, url, published_on, happened_on, headline, quote, note, hidden, archive_url, date_label:meta->>date_label, compact:meta->>compact, images:meta->images";
 
 /** The sources linked to a topic or an address, oldest first. */
-export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget): Promise<Source[]> {
+export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget, onIncomplete?: () => void): Promise<Source[]> {
   let q = supabase.from("source_links").select(`source_id, sources!inner(${FIELDS})`).eq("hidden", false).eq("sources.hidden", false);
   if (target.matterId) q = q.eq("matter_id", target.matterId);
   else if (target.propertyId) q = q.eq("property_id", target.propertyId);
   else return [];
   const { data, error } = await q;
-  if (error) { console.error("[sources] list failed:", error.message); return []; }
+  if (error) { onIncomplete?.(); console.error("[sources] list failed:", error.message); return []; }
   const seen = new Set<number>();
   return ((data || []) as any[])
     .map((row) => (Array.isArray(row.sources) ? row.sources[0] : row.sources) as Source)
@@ -35,12 +35,12 @@ export async function sourcesFor(supabase: SupabaseClient, target: SourceTarget)
 }
 
 /** Sources for several topics at once (a property page shows its topics' sources too), keyed by topic. */
-export async function sourcesForMatters(supabase: SupabaseClient, matterIds: number[]): Promise<Map<number, Source[]>> {
+export async function sourcesForMatters(supabase: SupabaseClient, matterIds: number[], onIncomplete?: () => void): Promise<Map<number, Source[]>> {
   const out = new Map<number, Source[]>();
   if (!matterIds.length) return out;
   const { data, error } = await supabase.from("source_links").select(`matter_id, sources!inner(${FIELDS})`)
     .in("matter_id", matterIds).eq("hidden", false).eq("sources.hidden", false);
-  if (error) { console.error("[sources] list failed:", error.message); return out; }
+  if (error) { onIncomplete?.(); console.error("[sources] list failed:", error.message); return out; }
   for (const row of (data || []) as any[]) {
     const s = (Array.isArray(row.sources) ? row.sources[0] : row.sources) as Source;
     if (s) (out.get(row.matter_id) || out.set(row.matter_id, []).get(row.matter_id)!).push(s);
@@ -284,11 +284,12 @@ export function sourceRecordLines(sources: Source[]): string {
 export type SourceHit = Source & { preview: string };
 
 /** Sources whose text, headline or quote mentions the query's words, for the research step's search. */
-export async function searchSources(supabase: SupabaseClient, query: string): Promise<SourceHit[]> {
+export async function searchSources(supabase: SupabaseClient, query: string, onIncomplete?: () => void): Promise<SourceHit[]> {
   const words = query.toLowerCase().split(/[^a-z0-9$.-]+/i).filter((w) => w.length > 3).slice(0, 4);
   if (!words.length) return [];
   const filters = words.flatMap((w) => [`headline.ilike.%${w}%`, `quote.ilike.%${w}%`, `content_text.ilike.%${w}%`]);
-  const { data } = await supabase.from("sources").select(`${FIELDS}, content_text`).eq("hidden", false).or(filters.join(",")).limit(6);
+  const { data, error } = await supabase.from("sources").select(`${FIELDS}, content_text`).eq("hidden", false).or(filters.join(",")).limit(6);
+  if (error) onIncomplete?.();
   return ((data || []) as any[]).map((s) => {
     const text: string = s.content_text || "";
     const at = words.map((w) => text.toLowerCase().indexOf(w)).filter((i) => i >= 0).sort((a, b) => a - b)[0] ?? -1;
@@ -299,8 +300,9 @@ export async function searchSources(supabase: SupabaseClient, query: string): Pr
 }
 
 /** A source's page text as a record to read: who said it, when, the approved line, then the page's words. */
-export async function readSource(supabase: SupabaseClient, id: number): Promise<string | null> {
-  const { data } = await supabase.from("sources").select(`${FIELDS}, content_text, content_fetched_at`).eq("id", id).maybeSingle();
+export async function readSource(supabase: SupabaseClient, id: number, onIncomplete?: () => void): Promise<string | null> {
+  const { data, error } = await supabase.from("sources").select(`${FIELDS}, content_text, content_fetched_at`).eq("id", id).maybeSingle();
+  if (error) onIncomplete?.();
   if (!data) return null;
   const s = data as any;
   const who = s.origin === "city" ? "the City of Langford's own publication" : `reported by ${s.publisher}`;

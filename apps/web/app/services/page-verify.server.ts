@@ -39,6 +39,12 @@ export type Claim = { id: string; key: string | null; text: string; context?: st
  * line for item 7000: ", "Summary of item 3236: "), which names no bylaw or file. With them, a passage about another
  * bylaw or file is never the statement's proof on any page: two motions filed under one item do not prove each other. */
 const subjectOf = (claim: Claim) => claim.subject ?? claim.text.slice(claim.text.indexOf(": ") + 2);
+export type VerifyCoverage = {
+  warning: string | null;
+  state?: VerifyState;
+  /** Only set after completing every comparison and follow-up for an address. */
+  propertyFinding?: { kind: "notes"; count: number } | { kind: "conflict" };
+};
 /** Why a page's statements were or weren't compared with the records. Only "compared" and "incomplete" reach the model. */
 export type VerifyState = "unsupported_type" | "not_found" | "no_claims" | "no_records" | "incomplete" | "compared";
 const VERIFIED_KINDS: Record<string, string> = { matters: "topic", meetings: "meeting", properties: "address" };
@@ -432,7 +438,8 @@ ${records}`;
 }
 
 /** Flags for the page's statements that its records don't back. Empty when the page has no checkable statements. */
-export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: { warning: string | null; state?: VerifyState }): Promise<PageFlag[]> {
+export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: VerifyCoverage): Promise<PageFlag[]> {
+  if (coverage) delete coverage.propertyFinding;
   const shown = page && !Array.isArray(page) ? page : null;
   const matter = path.startsWith("/matters/") ? shown : null;
   const warnings = new Set<string>();
@@ -451,7 +458,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   reviewTrace("verify_input", { path, state, claims: input?.claims.length ?? 0, contexts: input?.contexts ? [...input.contexts.keys()] : null, incomplete: input?.incomplete ?? [] });
   const stopped = notComparedReason(path, state);
   if (stopped || !input) {
-    if (stopped) warn(stopped);
+    if (input?.contexts && input.incomplete?.length) warn(`Not every record could be read: ${input.incomplete.join("; ")}.`);
+    else if (stopped) warn(stopped);
     return [];
   }
   // Known gaps in what was retrieved: the comparison still runs, and the result is never reported as complete.
@@ -463,10 +471,12 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const gaps = matter && events.length ? await compareEvents(events, matter) : [];
   const prompt = verifyPrompt(input.claims, input.records, input.contexts ? PROPERTY_VERIFY_GUIDANCE : "");
   const result = await getAiClient().json({ stage: "verify", prompt, schema: input.passages ? AddressSchema : VerifySchema, schemaName: "page_verify", signal: addressSignal });
-  if (getAiRequestContext()?.staffStudio) {
-    const checked = new Set(result.data.verdicts.map(v => v.id));
-    if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
-        input.claims.some(c => !checked.has(c.id))) throw new Error("Studio did not verify every statement");
+  const address = !!input.contexts;
+  const checked = new Set(result.data.verdicts.map(v => v.id));
+  if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
+      input.claims.some(c => !checked.has(c.id))) {
+    if (getAiRequestContext()?.staffStudio) throw new Error("Studio did not verify every statement");
+    if (address) warn("The verifier did not return one verdict per claim.");
   }
   reviewTrace("page_verify", result.data.verdicts.map(({ id, verdict }) => ({ id, verdict })));
   const byId = new Map(input.claims.map((c) => [c.id, c]));
@@ -498,7 +508,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
       subject: subjectOf(claim), property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
-  const initialSupport = await checkCitations(firstCited, addressSignal);
+  const initialCitationFailures = new Set<string>();
+  const researchFailures = new Set<string>();
+  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
@@ -510,7 +522,6 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   // Give every unsupported address claim a chance to research under a
   // shared wall clock (four is concurrency, not coverage). Leave the
   // existing topic/meeting budget untouched; those have different tools.
-  const address = !!input.contexts;
   const local = !!getAiRequestContext()?.staffStudio?.local;
   const budget = address && local ? Math.max(0, Math.min(12 * 60_000, addressDeadline! - Date.now() - 240_000)) : 120_000;
   const deadline = Date.now() + budget;
@@ -521,6 +532,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const findings = await mapLimit(pending, 4, async (v) => {
     if (expired()) return { finding: null, record: "" };
     attempted.add(v.id);
+    // A recovered lookup must not taint a different claim's completed research.
+    const researchFailed = address ? () => { researchFailures.add(v.id); } : undefined;
     const claim = byId.get(v.id)!;
     const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item|step)-(\d+)$/)?.[1]) || undefined;
     const entry = shown?.entries.find(e => e.key === claim.key)?.text;
@@ -545,7 +558,7 @@ ${own}` : "";
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
         "Find the dated record for this exact claim. A missing passage is not a contradiction." + context,
-        address && local ? 6 : 2, signal, CHECK_STATEMENT, deadline, { matterId, meetingIds: input.meetingIds, itemId, entry, labelledPassages: !!context });
+        address && local ? 6 : 2, signal, CHECK_STATEMENT, deadline, { matterId, meetingIds: input.meetingIds, itemId, entry, labelledPassages: !!context, onIncomplete: researchFailed });
       if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const ids = finding.verdict === "supported" ? researchSelectors(finding) : undefined;
       if (input.passages && ids) {
@@ -558,12 +571,16 @@ ${own}` : "";
       const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref))
         .filter(ref => own === null || refInContext(ref, own)).slice(0,4);
       if (own !== null && !refs.length) return { finding: { ...finding, verdict: "not_found" as const }, record: "" };
-      const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
+      const cited = await Promise.all(refs.map(async ref => {
+        const read = researchFailed ? readRecord(supabase, ref, researchFailed) : readRecord(supabase, ref);
+        return { ref, record: await read.catch(() => { researchFailed?.(); return ""; }) };
+      }));
       if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
       return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
     } catch {
       if (expired()) interrupted.add(v.id);
+      else researchFailed?.();
       return { finding: null, record: "" };
     }
   });
@@ -599,7 +616,18 @@ ${own}` : "";
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
   }
-  const proofs = await checkCitations(questions, addressSignal);
+  const finalCitationFailures = new Set<string>();
+  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined);
+  if (finalCitationFailures.size || [...initialCitationFailures].some(id => proofs.get(id) !== "states")) {
+    warn("Independent citation verification did not finish.");
+  }
+  // A conflict can first surface in a follow-up, not just in the initial citations.
+  if (address) for (const q of questions) {
+    const conflict = contestedStep(q);
+    const heading = otherBylawHeading(q);
+    if (conflict) contested.set(q.id, conflict);
+    if (heading) misheaded.set(q.id, heading);
+  }
   if (addressSignal?.aborted && questions.length) warn("The overall check time limit interrupted independent citation verification.");
   const flags: PageFlag[] = pending.flatMap<PageFlag>((v, i) => {
     const claim = byId.get(v.id)!;
@@ -620,8 +648,13 @@ ${own}` : "";
     }];
   });
   const unverified = pending.filter(v => proofs.get(v.id) !== "states").length;
+  // A later, independently established fact resolves earlier failed retrieval on that claim.
+  // Another claim's failure is still incomplete, as is any missing independent citation verdict.
+  if ([...researchFailures].some(id => proofs.get(id) !== "states")) warn("A follow-up search or record read did not finish.");
   // Say why, when a statement stays unverified because its record disagrees with itself: a count alone reads as
   // "not looked at", and this one needs a person to read the minutes.
+  // Capture execution gaps before adding editorial findings to the same human-readable detail.
+  const executionGap = warnings.size > 0 || state !== "compared";
   const unsettled = [...new Set(pending.filter(v => contested.has(v.id) && proofs.get(v.id) !== "states").map(v => contested.get(v.id)!))];
   if (unsettled.length) warn(`The record disagrees with itself and proves neither step (${unsettled.join("; ")}). An editor has to settle it.`);
   const mismatched = [...new Set(pending.filter(v => misheaded.has(v.id) && proofs.get(v.id) !== "states").map(v => misheaded.get(v.id)!))];
@@ -629,6 +662,10 @@ ${own}` : "";
   const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
   const checkedCount = input.claims.length - missingVerdicts;
   const skipped = pending.length - attempted.size;
+  if (address && coverage && !executionGap && !missingVerdicts && !skipped && !interrupted.size && unverified) {
+    coverage.propertyFinding = unsettled.length || mismatched.length
+      ? { kind: "conflict" } : { kind: "notes", count: unverified };
+  }
   reviewTrace("verification_coverage", { checked: checkedCount, researched: attempted.size, interrupted: interrupted.size, budgetSkipped: skipped, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
   if (warnings.size || unverified || missingVerdicts) {
     const remaining = unverified + missingVerdicts;

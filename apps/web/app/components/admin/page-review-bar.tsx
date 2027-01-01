@@ -8,7 +8,7 @@ import type { Source } from "../../lib/sources";
 import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
-import { COVERAGE_LABELS, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
+import { COVERAGE_LABELS, propertyFinding, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
 import { cn } from "../../lib/utils";
 import { FixChanges } from "./fix-changes";
 import { changesSummary } from "../../lib/fix-changes";
@@ -25,6 +25,12 @@ type FindJob = { status: string; requested_at: string; finished_at: string | nul
 type Links = { suggestions: Suggestion[]; findJob: FindJob | null; edited?: { locked: string[]; newEntries: number; photos?: number; what?: string }; sources?: Source[] } | null;
 type Loaded = { checkStatus?: string | null; checkWait?: "lead" | "edit" | null; checkFailure?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
 type Saved = { path?: string; checkStatus?: string; checkQueueError?: boolean; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
+
+/** A completed search without proof is a reference note, not a new task. */
+function notesOnly(result: Saved | Loaded) {
+  return propertyFinding(result.review)?.kind === "notes" && !result.review?.status &&
+    !unresolvedFlags(result.review?.ai_flags).length && !result.links?.suggestions?.length;
+}
 
 /** Entries found for this topic can be removed here; items filed under the topic itself can't. */
 const removable = (key: string | null) => !!key && /^(mention|background|report)-\d+$/.test(key);
@@ -126,7 +132,7 @@ export function PageReviewBar() {
   useEffect(() => {
     if (!checkSent.current || save.state !== "idle" || !save.data) return;
     checkSent.current = false;
-    if (!save.data.checkStatus) setOpen(true);
+    if (!save.data.checkStatus) setOpen(!notesOnly(save.data));
   }, [save.state, save.data]);
 
   // Hiding saves the reason as the internal note: the banner shows it straight away.
@@ -144,7 +150,7 @@ export function PageReviewBar() {
     // A page checked but not yet reviewed opens too: with nothing found, the panel says all that's left is Reviewed.
     // A fix whose changes are drawn on the page stays uncovered: the page is what there is to read.
     const onPage = r.review?.status === "fixed" && !!r.review.agent_changes?.length;
-    if (!onPage && (unresolvedFlags(r.review?.ai_flags).length || r.links?.suggestions?.length || r.review?.status === "fixed"
+    if (!onPage && !notesOnly(r) && (unresolvedFlags(r.review?.ai_flags).length || r.links?.suggestions?.length || r.review?.status === "fixed"
       || (r.review?.ai_checked_at && !r.review.status))) setOpen(true);
   }, [load.data, pathname]);
 
@@ -214,9 +220,9 @@ export function PageReviewBar() {
   const failedCheck = checkStatus === "failed" || checkStatus === "cancelled";
   const watchedPath = useRef<string | null>(null);
   useEffect(() => {
-    if (watchedPath.current === pathname && checkStatus === "succeeded") setOpen(true);
+    if (watchedPath.current === pathname && checkStatus === "succeeded") setOpen(!loaded || !notesOnly(loaded));
     watchedPath.current = inQueue ? pathname : null;
-  }, [pathname, inQueue, checkStatus]);
+  }, [pathname, inQueue, checkStatus, loaded]);
   const waiting = fixing || searching || inQueue;
   useEffect(() => {
     if (!waiting) return;
@@ -301,10 +307,14 @@ export function PageReviewBar() {
   const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
   const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
   const coverage = coverageState(review);
+  const finding = propertyFinding(review);
   const matter = pathname.startsWith("/matters/");
   const scope = matter && review?.ai_checked_at ? coverageScope(review) : null;
+  const noFlagsHeading = finding?.kind === "conflict" ? "Conflicting records" : finding?.label ??
+    (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage"
+      : coverage === "unverified" ? "Unverified" : "No problems flagged");
   const checkLabel = failedCheck ? "Retry" : fixing ? "Fixing…" : review?.status === "fixed" ? "Confirm"
-    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? COVERAGE_LABELS[coverage] : "Check";
+    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? finding?.label ?? COVERAGE_LABELS[coverage] : "Check";
   const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries`
     : canExpand ? "Show review details" : "Check this page";
   const markReviewed = (setAside = false) => {
@@ -354,7 +364,7 @@ export function PageReviewBar() {
           <div className="mb-3 flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-zinc-900">
-                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage" : coverage === "unverified" ? "Unverified" : "No problems flagged")
+                {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? noFlagsHeading
                   : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : handledFlagsLabel(flags)}
               </div>
               {review?.ai_checked_at && (
@@ -468,7 +478,8 @@ export function PageReviewBar() {
               {matter && scope && (
                 <p className={cn("mb-3 text-xs", coverage === "incomplete" || coverage === "unverified" ? "rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900" : "text-zinc-600")}>{plainKeys(scope)}</p>
               )}
-              {review?.ai_page_issue && (!matter || (!review.ai_page_issue.startsWith("Coverage ") && coverage === "checked")) && (
+              {finding && <p className={cn("mb-3", finding.kind === "notes" ? "text-zinc-600" : "rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900")}>{plainKeys(finding.detail)}</p>}
+              {!finding && review?.ai_page_issue && (!matter || (!review.ai_page_issue.startsWith("Coverage ") && coverage === "checked")) && (
                 <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900">{plainKeys(review.ai_page_issue)}</p>
               )}
               {undecidedFlags.length + undecidedFound.length >= 2 && (
@@ -782,8 +793,8 @@ export function PageReviewBar() {
                   failedCheck ? "text-red-700" : review?.ai_checked_at && !count && (coverage === "incomplete" || coverage === "unverified") ? "text-amber-800" : "text-brand-800")}>
                 {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
-                  : count ? null : <Sparkles className="size-4 shrink-0" />}
-                <span className="[text-box:trim-both_cap_alphabetic]">{checkLabel}</span>
+                  : count ? null : <Sparkles className={cn("size-4 shrink-0", finding?.kind === "notes" && "max-[359px]:hidden")} />}
+                <span className={cn("[text-box:trim-both_cap_alphabetic]", finding?.kind === "notes" && "max-[359px]:text-xs")}>{checkLabel}</span>
                 {!!count && !failedCheck && <span className="rounded-full bg-brand-700 px-1.5 text-xs font-semibold leading-5 text-white">{count > 99 ? "99+" : count}</span>}
               </button>
             </Tip>
