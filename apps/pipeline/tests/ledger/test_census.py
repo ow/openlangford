@@ -312,10 +312,10 @@ def test_headings_that_name_another_bylaw_are_listed_for_review_and_nothing_is_m
     assert april["motion"] == "That Council adopt Bylaw No. 1794." and april["result"] == "CARRIED" and april["heading_stage"] == "ADOPTION"
     assert april["next_heading"].startswith("b) BYLAW NO. 1785") and april["heading_source"] == "minutes_heading"
     assert rows[253]["sequence"] == {"heading": ("number", 12, 3), "next_heading": ("number", 12, 5), "next_follows_directly": False}
-    # Nothing is proved without a signed copy, and the inventory has none.
+    # No signed copy corroborates either side: the inventory has none.
     assert found["summary"]["headings_naming_another_bylaw"] == {
-        "total": 7, "possible_text_loss": 3, "heading_and_motion_adjacent": 3, "undetermined": 1, "signed_copy_settles": 0}
-    assert all(r["signed_copy_supports"] is None for r in rows.values())
+        "total": 7, "possible_text_loss": 3, "heading_and_motion_adjacent": 3, "undetermined": 1, "signed_copy_corroborates_one_side": 0}
+    assert all(r["signed_copy_corroborates_one_side"] is None for r in rows.values())
     # Each motion is still read as a decision on the number it prints, and is not a conflict.
     assert all(r["read_by_the_census_as"] == {"instruments": r["motion_names"], "decided": True, "conflict": None} for r in rows.values())
     # The real conflicts are a separate list: the same bylaw under two stages on May 2, 2016.
@@ -323,9 +323,10 @@ def test_headings_that_name_another_bylaw_are_listed_for_review_and_nothing_is_m
         ([f"Bylaw {n}"], "the heading over this motion says ADOPTION") for n in (1628, 1629, 1630)]
 
 
-def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
+def test_a_signed_copy_corroborates_one_side_and_moves_nothing():
     """Synthetic, in the layout of April 1, 2019. Where the bylaw copy of one number prints the step on the meeting's
-    date, the list says which number the copy supports. The decision itself is still not moved."""
+    date and no copy prints it for the other, the list says which side the copy corroborates. That is a lead: the
+    decision is not moved, nothing is a conflict, and nothing is said against the other number."""
     minutes = ('11. BYLAWS\n\na) BYLAW NO. 1784\n"Langford Official Community Plan Bylaw, Amendment No. 28, (734 Latoria Rd), 2019". (ADOPTION)\n\n'
                "MOVED BY: COUNCILLOR SZPAK\nSECONDED: COUNCILLOR WADE\n\nThat Council adopt Bylaw No. 1794.\n\nCARRIED.\n\n"
                'b) BYLAW NO. 1785\n"Langford Zoning Bylaw, Amendment No. 537, (734 Latoria Rd), 2019". (ADOPTION)\n\n'
@@ -346,13 +347,13 @@ def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
     }
     found = run_census(corpus, load_streets(), today="2027-01-01")
     minutes_row, item_row = found["headings_naming_another_bylaw"]
-    assert (minutes_row["ref"], minutes_row["date"], minutes_row["assessment"], minutes_row["signed_copy_supports"]) == ("section:5", "2019-04-01", "heading_and_motion_adjacent", "heading")
-    assert minutes_row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1784", "matter_ids": [70], "signed_copy_dates": {"first": "2019-02-04", "adopted": "2019-04-01"},
+    assert (minutes_row["ref"], minutes_row["date"], minutes_row["assessment"], minutes_row["signed_copy_corroborates_one_side"]) == ("section:5", "2019-04-01", "heading_and_motion_adjacent", "heading")
+    assert minutes_row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1784", "matter_ids": [70], "signed_copy_in_corpus": True, "signed_copy_dates": {"first": "2019-02-04", "adopted": "2019-04-01"},
                                                             "signed_copy_prints_this_step_on_this_date": True, "same_step_decided_elsewhere_at_this_meeting": [],
                                                             "same_step_decided_at_other_meetings": []}]
     assert minutes_row["motion_bylaws_in_the_record"][0]["signed_copy_prints_this_step_on_this_date"] is False
     # An agenda item's title has no numbering to compare, and no copy speaks for either number.
-    assert (item_row["ref"], item_row["date"], item_row["heading_source"], item_row["assessment"], item_row["signed_copy_supports"]) == (
+    assert (item_row["ref"], item_row["date"], item_row["heading_source"], item_row["assessment"], item_row["signed_copy_corroborates_one_side"]) == (
         "motion:1385", "2019-11-18", "agenda_item_title", "undetermined", None)
     assert item_row["heading_names"] == ["Bylaw 1876"] and item_row["motion_names"] == ["Bylaw 1848"]
     # The adoption stays where the motion's words put it. Bylaw 1784's matter gains nothing; 1794's adoption is
@@ -363,15 +364,15 @@ def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
     # Bylaw 1785, whose heading and motion agree, is not listed.
     assert len(found["headings_naming_another_bylaw"]) == 2
 
-    def supports(bylaws):
-        return run_census({**corpus, "bylaws": bylaws}, load_streets(), today="2027-01-01")["headings_naming_another_bylaw"][0]["signed_copy_supports"]
+    def corroborates(bylaws):
+        return run_census({**corpus, "bylaws": bylaws}, load_streets(), today="2027-01-01")["headings_naming_another_bylaw"][0]["signed_copy_corroborates_one_side"]
 
     first, adopted = "READ A FIRST TIME this 4th day of February, 2019.", " ADOPTED this 1st day of April, 2019."
-    # The other way round: the motion's number was adopted that day on its signed copy, so the heading is the slip.
-    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) == "motion"
-    # Both copies print an adoption that day, or neither does: the copies settle nothing.
-    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first + adopted}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) is None
-    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first}]) is None
+    # The other way round: the signed copy of the motion's number prints the adoption that day.
+    assert corroborates([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) == "motion"
+    # Both copies print an adoption that day, or neither does: neither side is corroborated over the other.
+    assert corroborates([{"id": 1, "bylaw_number": "1784", "full_text": first + adopted}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) is None
+    assert corroborates([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first}]) is None
 
 
 def test_a_motion_repeated_under_another_bylaws_heading_is_listed_and_proves_nothing_for_that_bylaw():
@@ -400,10 +401,10 @@ def test_a_motion_repeated_under_another_bylaws_heading_is_listed_and_proves_not
         "section:42125", "2015-06-15", ["Bylaw 1576"], "FIRST READING", ["Bylaw 1561"], "That Council adopt Bylaw No. 1561.", "CARRIED")
     assert row["heading"].startswith("### l) Bylaw No. 1576") and "(2207 Millstream Rd)" in row["heading"]
     # The last bylaw of the section: the lettering cannot say whether text was lost, and there is no signed copy.
-    assert (row["assessment"], row["signed_copy_supports"], row["next_heading"]) == ("undetermined", None, None)
+    assert (row["assessment"], row["signed_copy_corroborates_one_side"], row["next_heading"]) == ("undetermined", None, None)
     # What a person needs to see: the motion's number was already adopted that night under its own heading.
     assert row["motion_bylaws_in_the_record"][0]["same_step_decided_elsewhere_at_this_meeting"] == ["motion:7170", "motion:7171", "section:42125"]
-    assert row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1576", "matter_ids": [1576], "signed_copy_dates": None,
+    assert row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1576", "matter_ids": [1576], "signed_copy_in_corpus": False, "signed_copy_dates": None,
                                                     "signed_copy_prints_this_step_on_this_date": False,
                                                     "same_step_decided_elsewhere_at_this_meeting": [], "same_step_decided_at_other_meetings": []}]
     # Not a conflict, and nothing is reassigned: the motion is still read as the number it prints.
@@ -414,4 +415,50 @@ def test_a_motion_repeated_under_another_bylaws_heading_is_listed_and_proves_not
     assert {(r["instrument"], r["date"], r["matter_id"]) for r in found["review_sample"]["attached_adoptions"]} == {("Bylaw 1561", "2015-06-15", 1561)}
     # No step of any kind is read for Bylaw 1576: not the heading's first reading, not the motion's adoption.
     assert not [c for c in derive_claims(corpus) if "Bylaw 1576" in c["instruments"]]
+
+
+def test_a_motion_filed_under_another_bylaws_item_is_a_lead_and_its_signed_copy_is_no_evidence_against_the_other():
+    """July 18, 2022, from the production census review. Agenda item 3235 (13.2, the stormwater Bylaw 2022) holds no
+    motion. Item 3236 (13.3, Bylaw 2025 amending Bylaw 2021) holds both motion 8283, which rescinds and re-reads
+    Bylaw 2022, and motion 8288, which gives Bylaw 2025 three readings. Both carried that night. The corpus has a
+    signed copy of Bylaw 2022 and none of Bylaw 2025. The ids, the filing and which bylaw each motion is on are the
+    review's; the titles, the motions' wording, the matter ids and the copy's text are made up."""
+    corpus = {
+        "municipality_id": 1,
+        "meetings": [{"id": 700, "meeting_date": "2022-07-18", "title": "Regular Council"}],
+        "agenda_items": [
+            {"id": 3235, "meeting_id": 700, "matter_id": 2022, "title": 'BYLAW NO. 2022 "Stormwater Utility Bylaw No. 2022, 2022" (FIRST, SECOND AND THIRD READINGS)'},
+            {"id": 3236, "meeting_id": 700, "matter_id": 2025,
+             "title": 'BYLAW NO. 2025 "Road Regulation Bylaw No. 2021, Amendment No. 1, Bylaw No. 2025, 2022" (FIRST, SECOND AND THIRD READINGS)'}],
+        "motions": [
+            {"id": 8283, "meeting_id": 700, "agenda_item_id": 3236, "result": "CARRIED",
+             "text_content": "That Council rescind first, second and third readings of Bylaw No. 2022; AND THAT Council give Bylaw No. 2022 first, second and third readings as amended."},
+            {"id": 8288, "meeting_id": 700, "agenda_item_id": 3236, "result": "CARRIED",
+             "text_content": "That Council give Bylaw No. 2025 first, second and third readings."}],
+        "sections": [],
+        "matters": [{"id": 2022, "title": "Stormwater Utility Bylaw", "identifier": "Bylaw 2022", "status": "Active"},
+                    {"id": 2025, "title": "Road Regulation Bylaw amendment", "identifier": "Bylaw 2025", "status": "Active"}],
+        "bylaws": [{"id": 1, "bylaw_number": "2022", "full_text": "READ A FIRST TIME this 18th day of July, 2022. READ A SECOND TIME this 18th day of July, 2022. "
+                                                                  "READ A THIRD TIME this 18th day of July, 2022."}],
+    }
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    # One row: motion 8283 under the title for Bylaw 2025. Motion 8288, whose title and motion agree, is not listed.
+    (row,) = found["headings_naming_another_bylaw"]
+    assert (row["ref"], row["date"], row["agenda_item_id"], row["heading_source"], row["heading_names"], row["motion_names"], row["assessment"]) == (
+        "motion:8283", "2022-07-18", 3236, "agenda_item_title", ["Bylaw 2025"], ["Bylaw 2022"], "undetermined")
+    # The signed copy of Bylaw 2022 prints these readings on this date: corroboration of the motion's side only.
+    assert row["signed_copy_corroborates_one_side"] == "motion"
+    assert "signed_copy_supports" not in row and "signed_copy_settles" not in found["summary"]["headings_naming_another_bylaw"]
+    assert found["summary"]["headings_naming_another_bylaw"] == {"total": 1, "undetermined": 1, "signed_copy_corroborates_one_side": 1}
+    motion_side, heading_side = row["motion_bylaws_in_the_record"][0], row["heading_bylaws_in_the_record"][0]
+    assert (motion_side["signed_copy_in_corpus"], motion_side["signed_copy_prints_this_step_on_this_date"]) == (True, True)
+    # Nothing against Bylaw 2025: it has no copy here, and its own readings carried at this meeting under its own title.
+    assert (heading_side["instrument"], heading_side["signed_copy_in_corpus"], heading_side["signed_copy_dates"]) == ("Bylaw 2025", False, None)
+    assert heading_side["same_step_decided_elsewhere_at_this_meeting"] == ["motion:8288"]
+    # A lead only: both motions are still decisions on the number each prints, and neither is a conflict.
+    assert row["read_by_the_census_as"] == {"instruments": ["Bylaw 2022"], "decided": True, "conflict": None}
+    assert found["summary"]["record_conflicts"] == {"heading_disagrees_with_motion": 0, "adopted_at_more_than_one_meeting": 0}
+    readings = {(c["ref"], tuple(c["instruments"])): c["decided"] for c in derive_claims(corpus) if c["kind"] == "reading"}
+    assert readings == {("motion:8283", ("Bylaw 2022",)): True, ("motion:8288", ("Bylaw 2025",)): True}
+    assert "a signed copy corroborates one side (a lead, not a settlement) | 0 / 0 / 1 / 1 |" in summary_markdown(found)
 

@@ -29,7 +29,7 @@ from pipeline.ingestion.matter_matching import matter_identifiers
 from pipeline.ingestion.properties import TYPES
 from pipeline.ledger.rules import RULE_VERSION, block_claims, decision_blocks, heading_stage, motion_claims, signed_dates, tidy
 
-CENSUS_VERSION = "record-census-v4"
+CENSUS_VERSION = "record-census-v5"
 CONTINUATION_MONTHS = 24
 STALLED_MONTHS = 12
 
@@ -256,8 +256,11 @@ def headings_naming_another_bylaw(corpus: dict, claims: list[dict], owners: dict
                                 heading and the two print different numbers; one of them is probably a misprint
       undetermined              no numbering to compare (an agenda item title, or the last motion in a section)
 
-    `signed_copy_supports` is the only thing treated as proof, and only of which number took the step: the bylaw
-    copy of one of the two numbers prints this step on this meeting's date, and the other's does not."""
+    `signed_copy_corroborates_one_side` is a lead and nothing more: a signed copy of one of the two numbers prints
+    this step on this meeting's date, and no copy here prints it for the other. It corroborates that the one number
+    took the step that day. It does not settle the mismatch and is no evidence against the other number, which may
+    have no copy in this corpus (`signed_copy_in_corpus`) or may have taken its own step at the same meeting
+    (`same_step_decided_elsewhere_at_this_meeting`): a motion filed under the wrong agenda item looks exactly so."""
     signed = {f"Bylaw {str(b.get('bylaw_number')).strip()}": signed_dates(b.get("full_text"))
               for b in corpus.get("bylaws", []) if str(b.get("bylaw_number") or "").strip()}
     elsewhere: dict[tuple, list[dict]] = defaultdict(list)
@@ -279,6 +282,7 @@ def headings_naming_another_bylaw(corpus: dict, claims: list[dict], owners: dict
             here = [c for c in elsewhere[(claim["kind"], name)] if c["meeting_id"] == claim["meeting_id"] and c is not claim
                     and not c.get("other_heading") and (claim["kind"] == "adopted" or set(c["stages"]) & set(claim["stages"]))]
             return {"instrument": name, "matter_ids": owners.get(name, []),
+                    "signed_copy_in_corpus": name in signed,
                     "signed_copy_dates": dates if dates else None,
                     "signed_copy_prints_this_step_on_this_date": bool(dates and claim["date"] and steps
                                                                      and all(dates.get(step) == claim["date"] for step in steps)),
@@ -300,8 +304,9 @@ def headings_naming_another_bylaw(corpus: dict, claims: list[dict], owners: dict
             "heading_source": other["source"], "next_heading": other["next_heading"], "sequence": other["sequence"],
             "page_break_between_heading_and_motion": other["page_break_between_heading_and_motion"],
             "assessment": "possible_text_loss" if follows is False else "heading_and_motion_adjacent" if follows else "undetermined",
-            # Proof of which number took the step, from the bylaw copies alone. Null is the usual answer.
-            "signed_copy_supports": "heading" if for_heading and not for_motion else "motion" if for_motion and not for_heading else None,
+            # A signed copy prints this step on this date for one side only. Corroboration of that side, and a lead:
+            # it does not settle the mismatch and says nothing against the other number. Null is the usual answer.
+            "signed_copy_corroborates_one_side": "heading" if for_heading and not for_motion else "motion" if for_motion and not for_heading else None,
             "heading_bylaws_in_the_record": heading_side, "motion_bylaws_in_the_record": motion_side,
             "read_by_the_census_as": {"instruments": claim["instruments"], "decided": claim["decided"], "conflict": claim.get("conflict")},
         })
@@ -593,7 +598,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
             "record_conflicts": {k: len(v) for k, v in conflicts.items()},
             # Listed for review only. These motions are still counted as decisions on the bylaw they print.
             "headings_naming_another_bylaw": {"total": len(other_bylaw), **dict(sorted(Counter(r["assessment"] for r in other_bylaw).items())),
-                                              "signed_copy_settles": sum(1 for r in other_bylaw if r["signed_copy_supports"])},
+                                              "signed_copy_corroborates_one_side": sum(1 for r in other_bylaw if r["signed_copy_corroborates_one_side"])},
             "signed_bylaws": {k: (len(v) if isinstance(v, list) else v) for k, v in signed.items()},
             "continuation_candidates": {"proposed": len(continuations["proposed"]),
                                         "several_instruments_in_window": len(continuations["several_instruments_in_window"]),
@@ -631,7 +636,7 @@ def summary_markdown(report: dict) -> str:
         f"| Adoptions of a bylaw two live matters name | {s['adoptions_with_ambiguous_owner']} |",
         f"| Guarded: carried proposals to adopt / conditional / defeated / consent to another body's bylaw | {s['guarded']['carried_proposal_to_adopt']} / {s['guarded']['conditional_adoption']} / {s['guarded']['defeated_adoption']} / {s['guarded']['consent_to_another_body']} |",
         f"| Record conflicts: heading disagrees with motion / bylaw adopted at more than one meeting | {s['record_conflicts']['heading_disagrees_with_motion']} / {s['record_conflicts']['adopted_at_more_than_one_meeting']} |",
-        f"| Headings naming another bylaw than their motion, for review: possible text loss / heading and motion adjacent / undetermined / settled by a signed copy | {s['headings_naming_another_bylaw'].get('possible_text_loss', 0)} / {s['headings_naming_another_bylaw'].get('heading_and_motion_adjacent', 0)} / {s['headings_naming_another_bylaw'].get('undetermined', 0)} / {s['headings_naming_another_bylaw']['signed_copy_settles']} |",
+        f"| Headings naming another bylaw than their motion, for review: possible text loss / heading and motion adjacent / undetermined / a signed copy corroborates one side (a lead, not a settlement) | {s['headings_naming_another_bylaw'].get('possible_text_loss', 0)} / {s['headings_naming_another_bylaw'].get('heading_and_motion_adjacent', 0)} / {s['headings_naming_another_bylaw'].get('undetermined', 0)} / {s['headings_naming_another_bylaw']['signed_copy_corroborates_one_side']} |",
         f"| Signed adoption date agrees with minutes / differs / no decision found | {s['signed_bylaws']['agrees']} / {s['signed_bylaws']['date_conflict']} / {s['signed_bylaws']['signed_without_decision']} |",
         f"| Status Adopted with no decision or signed date | {len(m['status_adopted_without_decision'])} |",
         f"| Third reading with no later step after {STALLED_MONTHS} months | {len(m['third_reading_without_later_step'])} |",
