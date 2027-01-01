@@ -109,8 +109,20 @@ jobs:
           python-version-file: apps/pipeline/.python-version
       # uv.lock is gitignored in this repo, so sync resolves from pyproject.toml.
       - run: uv sync
+      # The record ledger's Postgres tests skip unless LEDGER_TEST_DATABASE_URL names a disposable server.
+      # Readiness is checked over TCP: the image's first-run setup server listens on its socket only.
+      - name: Start throwaway Postgres
+        working-directory: .
+        run: |
+          docker run -d --name ledger-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:54329:5432 postgres:17
+          for _ in $(seq 1 60); do
+            docker exec ledger-pg pg_isready -U postgres -h 127.0.0.1 && break
+            sleep 2
+          done
       # pytest.ini adds --cov; coverage is not needed here.
       - name: Test
+        env:
+          LEDGER_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:54329/postgres
         run: uv run pytest -q --no-cov -p no:cacheprovider
 
   migrations-check:
