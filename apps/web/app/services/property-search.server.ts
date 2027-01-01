@@ -194,3 +194,20 @@ export async function requestPropertyLead(supabase: SupabaseClient, propertyId: 
   });
   return !error;
 }
+
+/** Candidate retrieval from loose council packets, not a proof of site
+ * applicability. Include individually listed numbers on one street (not
+ * intervening numbers in a range) and the same street suffix variants as
+ * the property search. Word boundaries keep 1320 distinct from 13201. */
+export function namesProperty(text: string, property: {civic_number?:string|null; street?:string|null}) {
+  const { civic_number:civic, street } = property;
+  if (!civic || !street) return false;
+  const words = street.trim().toLowerCase().split(/[\s-]+/);
+  const forms = TYPE_FORMS[words.at(-1)!] ?? Object.values(TYPE_FORMS).find(fs=>fs.includes(words.at(-1)!));
+  if (forms) words.pop();
+  if (!words.length) return false;
+  const escape = (v:string) => v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const type = forms ? "\\s+(?:" + forms.join("|") + ")" : "";
+  return new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*)\\d+[a-z]?)*\\s+" +
+    words.map(escape).join("[\\s-]+") + type + "\\b","i").test(text);
+}

@@ -1,4 +1,4 @@
-import { withoutPassageLabels, type Passage, type PropertyPassages } from "./property-passages.server";
+import { withoutPassageLabels, type Passage, type PropertyPassages, type PropertyScope } from "./property-passages.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { excerptText } from "./property-search.server";
 import { splitLead } from "../lib/property-lead";
@@ -30,6 +30,7 @@ export type PropertyEvidence = {
   /** Each context's own records, by context key ("matter-886", "item-7277"). */
   contexts: Map<string, string>;
   passages: PropertyPassages;
+  scopes: Map<string, PropertyScope>;
   /** Why the retrieval is known to be partial, in words an editor can act on. Empty when nothing is known missing. */
   incomplete: string[];
   meetingIds: number[];
@@ -197,10 +198,13 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   ]);
   const contexts = new Map<string, string>();
   const passages: PropertyPassages = new Map();
-  const collect = (key: string) => {
+  const scopes = new Map<string, PropertyScope>();
+  const collect = (key: string, files:string[] = []): [Map<string,Passage>, PropertyScope] => {
     const index = new Map<string, Passage>();
     passages.set(key, index);
-    return index;
+    const scope = { civic_number:property.civic_number, street:property.street, files, deferred:new Map() };
+    scopes.set(key,scope);
+    return [index, scope];
   };
   const covered = new Set<number>();
   const meetingIds = new Set<number>();
@@ -209,7 +213,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   await mapLimit(topics, 3, async (t) => {
     const own = steps.filter((s) => s.matter_id === t.id).map((s) => s.id);
     const names = instruments([t.identifier, t.title].filter(Boolean).join("\n"));
-    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own, collect(`matter-${t.id}`)), bylawRecords(supabase, t.id, () => incomplete.push(`${squash(t.title)}: linked bylaws couldn't be read`)), ruleDecisions(supabase, t.id, names)]);
+    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own, ...collect(`matter-${t.id}`, names)), bylawRecords(supabase, t.id, () => incomplete.push(`${squash(t.title)}: linked bylaws couldn't be read`)), ruleDecisions(supabase, t.id, names)]);
     records.covered.forEach((id) => covered.add(id));
     records.meetingIds.forEach((id) => meetingIds.add(id));
     incomplete.push(...decided.incomplete.map((why) => `${squash(t.title)}: ${why}`));
@@ -218,7 +222,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     contexts.set(`matter-${t.id}`, [records.text, decided.text, bylaws, sourceRecordLines(topicSources.get(t.id) || [])].filter(Boolean).join("\n\n"));
   });
   await mapLimit(mentions, 4, async (id) => {
-    const records = await itemRecords(supabase, [id], collect(`item-${id}`));
+    const records = await itemRecords(supabase, [id], ...collect(`item-${id}`));
     records.covered.forEach((x) => covered.add(x));
     records.meetingIds.forEach((x) => meetingIds.add(x));
     headings.set(`item-${id}`, `CONTEXT item-${id}: one meeting item linked to this address, not part of a topic above`);
@@ -317,7 +321,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
   for (const claim of claims) if (claim.context && aboutOf.get(claim.context)?.length) claim.about = aboutOf.get(claim.context);
-  return { claims, propertyConflicts, records, contexts, passages, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
+  return { claims, propertyConflicts, records, contexts, passages, scopes, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
 }
 
 /** Added to the verifier's instructions when the records come in contexts. */
@@ -329,10 +333,10 @@ meeting held the same night, which the record never ties to an address.
 A shared topic can include decisions about other lots. For timeline rows check which address the decision
 affects, not only whether Council passed it. Separate amendments and deferrals are NOT the main vote. When
 a main vote is identified, cite that exact motion for its outcome and tally, not a vote on a different question.
-A RECORD line marked "read by rule" is the minutes' or a motion's own words, with the record it is in. One marked
-DECISION that adopts a bylaw means the bylaw was adopted on that date, even when no motion is filed under the topic's
-own items; one marked PROPOSAL ONLY is not the step it proposes. A statement that the topic still awaits a step such
-a DECISION line records is contradicted.
+Machine labels on RECORD lines (such as DECISION or PROPOSAL ONLY, "read by rule") are search hints, not verdicts.
+Read the original motion, result and context. Determine the precise step taken and which action each condition
+qualifies. A carried decision that imposes conditions on a later step is still a decision; authorization does not
+prove later implementation. Only flag conflicts that the actual record supports.
 An adopted bylaw is only that. Adopting a road closure or a rezoning does not show land was sold, transferred,
 subdivided or built on: a statement that it was needs a record that says so, and a fix must not add one. An agreement or intention to sell is not a completed sale.
 For each supported statement, return citations: the IDs printed in [cite ID] labels, not the words or brackets.

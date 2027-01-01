@@ -205,3 +205,41 @@ export function researchSelectors(finding: { citations?: string[]; ref: string |
   if (!ref || !(/\bcite\s|section:\d+\//.test(ref) || /^motion:\d+[,;\s]+motion:/.test(ref))) return;
   return splitSelectors(ref.replace(/^cite\s+/, ""));
 }
+
+/** Unattached records are candidates, never a verdict. An application number can
+ * first appear on a later item; the earlier report need not repeat a generated
+ * agenda title word for word. Keep this index local to a single proposal. */
+export type ResearchSection = {
+  ref: string; heading: string; text: string; meetingId: number; conflicts: string[];
+};
+export type PropertyScope = {
+  civic_number?: string | null; street?: string | null;
+  files: string[];
+  deferred: Map<string, ResearchSection>;
+};
+
+/** A search result alone cannot mint a selector. Only a full read of a
+ * section already located by physical meeting + file in this proposal can
+ * add passages, and only to this question's private copy of the index. */
+export function sectionReader(index: PropertyPassages, scopes: Map<string,PropertyScope>, context?: string) {
+  const local = new Map(index);
+  const copied = new Set<string>();
+  function open(ref:string) {
+    const labels = new Set<string>();
+    for (const [key, scope] of scopes) {
+      if (context && context !== key) continue;
+      const section = scope.deferred.get(ref);
+      const own = local.get(key);
+      if (!section || !own || [...own.values()].some(p => p.ref === ref)) continue;
+      if (!copied.has(key)) {
+        local.set(key, new Map(own));
+        copied.add(key);
+      }
+      const { heading, text, meetingId, conflicts } = section;
+      const marked = markPassages(local.get(key), ref, heading, text.replace(/\s+/g," "), conflicts, meetingId, text);
+      labels.add(heading + "\n" + marked);
+    }
+    return labels.size ? [...labels].join("\n") : undefined;
+  }
+  return { index:local, open };
+}
