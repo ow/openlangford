@@ -37,3 +37,31 @@ it("bypasses stale address HTML and refuses a digest after the lead changed duri
   lead = "Council adopted the bylaw.";
   await expect(page.checkedDigest()).rejects.toThrow("Page changed while checking");
 });
+
+it("reports a queued address's actual dependency and a safe stale-result retry reason", async () => {
+  const { latestStudioCheck } = await import("~/services/studio-check.server");
+  const pending = (status:string, fixing=false, lead=false, last_error:string|null=null) => {
+    const client = {
+      from(table:string) {
+        const selected = { status, requested_at: "2027-01-01", last_error };
+        let row: unknown = table==="properties" ? {id:735} : table==="page_reviews" ? {status:fixing?"fixing":"fixed"} : selected;
+        const q = {
+          select:()=>q, order:()=>q, limit:()=>q,
+          eq:(field:string,value:string) => {
+            if (table==="pipeline_jobs" && field==="job_type" && value==="property_lead") row=lead?{id:22}:null;
+            return q;
+          },
+          in:()=>q, maybeSingle:async()=>({data:row,error:null}),
+        };
+        return q;
+      },
+    };
+    return client as any;
+  };
+  const path="/properties/west";
+  expect(await latestStudioCheck(pending("queued",false,true),path)).toEqual({status:"queued",wait:"lead",failure:null});
+  expect(await latestStudioCheck(pending("queued",true,true),path)).toEqual({status:"queued",wait:"edit",failure:null});
+  expect(await latestStudioCheck(pending("queued"),path)).toEqual({status:"queued",wait:null,failure:null});
+  expect(await latestStudioCheck(pending("failed",false,false,"Address changed while checking"),path)).toMatchObject({status:"failed",failure:expect.stringContaining("kept changing")});
+  expect(await latestStudioCheck(pending("failed",false,false,"unfiltered private error"),path)).toMatchObject({status:"failed",failure:null});
+});

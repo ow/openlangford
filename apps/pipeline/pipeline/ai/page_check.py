@@ -9,11 +9,11 @@ import re
 import subprocess
 import tempfile
 import threading
-import time
 import sys
 
 import psycopg2
 from psycopg2.extras import Json
+from psycopg2.errors import UniqueViolation
 
 from pipeline.ai.providers.glimmer import MODEL
 from pipeline.db import run_write
@@ -23,6 +23,46 @@ WEB = PIPELINE.parent / "web"
 PATH = re.compile(r"/(?:meetings|matters|participants|properties|elections)/[^/\\?#\s]{1,284}")
 FIELDS = ("kind", "title", "ai_flags", "ai_rated_history", "ai_page_issue",
           "ai_summary", "ai_guidance_version", "ai_entries", "ai_model")
+
+
+class ReviewRetry(RuntimeError):
+    """The page changed, or an edit/lead started after claim. No stale save."""
+
+    def __init__(self, reason, *, waiting=False):
+        super().__init__(reason)
+        self.waiting = waiting
+
+
+def release_retry(job, reason, *, waiting=False, stale_before=None):
+    """Release only this lease. A queued successor wins over re-running its
+    predecessor; if there isn't one, retry the same job on fresh input.
+    The queued unique index is authoritative even if a new request arrives
+    between the SELECT and UPDATE. The losing transaction is rolled back.
+    """
+    def release(cur):
+        cur.execute("""select attempt_count, max_attempts from public.pipeline_jobs
+                       where id=%s and status='running' and locked_by=%s and attempt_count=%s
+                       and (%s::timestamptz is null or locked_at < %s::timestamptz) for update""",
+                    (job["id"], job["locked_by"], job["attempt_count"], stale_before, stale_before))
+        row = cur.fetchone()
+        if not row:
+            return "lease_lost"
+        cur.execute("""select 1 from public.pipeline_jobs where status='queued'
+                       and job_type='check_page' and args->>'path'=%s""", (job["args"]["path"],))
+        successor = cur.fetchone()
+        tries, maximum = row
+        status = "cancelled" if successor else "failed" if tries >= maximum and not waiting else "queued"
+        cur.execute("""update public.pipeline_jobs set status=%s, locked_by=null, locked_at=null,
+                       finished_at=case when %s='queued' then null else now() end, last_error=%s,
+                       attempt_count=%s where id=%s""",
+                    (status, status, reason, max(0, tries-1) if waiting and status == "queued" else tries, job["id"]))
+        return status
+    try:
+        return run_write(release, opener=connect)
+    except UniqueViolation:
+        # A queued successor arrived concurrently. Re-read its committed
+        # row under a fresh transaction and cancel the obsolete running job.
+        return run_write(release, opener=connect)
 
 
 def connect():
@@ -83,6 +123,8 @@ def read_page(path, *, shadow_digest=None, snapshot=None, capture=False):
             stop.set()
             if watcher:
                 watcher.join(timeout=15)
+    if result.returncode == 75 and path.startswith("/properties/"):
+        raise ReviewRetry("Address changed while checking")
     if result.returncode:
         raise RuntimeError("Studio page check failed; previous review preserved")
     data = json.loads(result.stdout)
@@ -110,6 +152,8 @@ def save(cur, path, version, data):
                         ai_checked_at=now(), check_requested_at=null
                         where path=%s and xmin::text=%s""", [*values, path, version])
     if cur.rowcount != 1:
+        if path.startswith("/properties/"):
+            raise ReviewRetry("Review changed while checking")
         raise RuntimeError("Review changed while checking; retry on the current page")
 
 
@@ -135,18 +179,15 @@ def property_input(cur, slug, *, lock=False):
     return cur.fetchone()
 
 
-def wait_for_lead(slug):
-    # Check requests a lead on another worker. Wait for this lot only; never
-    # hold a transaction or a pool connection while waiting or generating.
-    deadline = time.monotonic() + 120
-    while True:
-        with closing(connect()) as db, db.cursor() as cur:
-            current = property_input(cur, slug)
-        if current is None or not current[2]:
-            return current
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Address lead still being written; retry the check")
-        time.sleep(2)
+def address_input(slug):
+    # Normally the claim gate leaves dependent jobs queued. Close the race
+    # where a lead is enqueued between claim and the first read; never sleep
+    # in a claimed check or hold a connection waiting for another worker.
+    with closing(connect()) as db, db.cursor() as cur:
+        current = property_input(cur, slug)
+    if current is not None and current[2]:
+        raise ReviewRetry("Waiting for address lead", waiting=True)
+    return current
 
 
 def run(job):
@@ -169,9 +210,11 @@ def run(job):
             cur.execute("select xmin::text, status from public.page_reviews where path=%s", (path,))
             row = cur.fetchone()
             if row and row[1] == "fixing":
+                if path.startswith("/properties/"):
+                    raise ReviewRetry("Waiting for property edit", waiting=True)
                 raise RuntimeError("An edit is still in progress")
     slug = path.split("/")[-1] if path.startswith("/properties/") and not shadow else None
-    address = wait_for_lead(slug) if slug else None
+    address = address_input(slug) if slug else None
     capture = not shadow and path.startswith("/matters/") and os.getenv("MATTER_INVESTIGATOR_SHADOW") == "1"
     if shadow:
         try:
@@ -191,7 +234,7 @@ def run(job):
         if not cur.fetchone():
             raise RuntimeError("Review job no longer active")
         if slug and property_input(cur, slug, lock=True) != address:
-            raise RuntimeError("Address changed while checking; retry on the current page")
+            raise ReviewRetry("Address changed while checking")
         save_trace(cur, job, data, parent)
         if shadow:
             return {"model": MODEL, "shadow": True, "status": data["shadow"]["status"]}

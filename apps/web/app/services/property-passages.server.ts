@@ -5,8 +5,10 @@ export const PropertyCitations = z.array(z.string()).describe(
   "Exact IDs from [cite ID] labels for all primary passages that together establish a supported statement; otherwise [].",
 );
 
-export type Passage = { ref: string; heading: string; record: string; quote: string };
+export type Passage = { ref: string; selector?: string; heading: string; record: string; quote: string };
 export type PropertyPassages = Map<string, Map<string, Passage>>;
+
+export const withoutPassageLabels = (text: string) => text.replace(/\[cite (?:motion|section):\d+(?:\/\d+)?\]/g, "");
 
 /** Give the verifier a handle on an actual primary passage, not on its own transcription.
  * Keep the motion with its printed result. In minutes put a break AFTER each outcome so
@@ -17,7 +19,7 @@ export function markPassages(index: Map<string, Passage> | undefined, ref: strin
   const motion = ref.startsWith("motion:");
   const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
   const add = (id: string, quote: string) => {
-    index.set(id, { ref, heading, record, quote });
+    index.set(id, { ref, selector: id, heading, record, quote });
     return `[cite ${id}]`;
   };
   if (motion) return text + " " + add(ref, text);
@@ -47,13 +49,16 @@ export function markPassages(index: Map<string, Passage> | undefined, ref: strin
  * of a compound citation when any part is unknown, ambiguous or out of scope. */
 export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[]): Passage[] {
   const result: Passage[] = [];
-  for (const id of new Set(ids)) {
+  for (const id of new Set(ids.map(id => id.trim().replace(/^\[cite ([^\]]+)\]$/, "$1")))) {
     const hits = [...index].flatMap(([key, values]) => {
       const found = values.get(id);
       return found && (!context || context === key) ? [found] : [];
     });
-    if (hits.length !== 1) return [];
-    result.push(hits[0]);
+    // The same source can appear in several proposal contexts: its primary
+    // text/provenance (not the enclosing context) determines identity.
+    const unique = new Map(hits.map(p => [JSON.stringify([p.ref, p.quote, p.heading, p.record]), p]));
+    if (unique.size !== 1) return [];
+    result.push([...unique.values()][0]);
   }
   return result;
 }

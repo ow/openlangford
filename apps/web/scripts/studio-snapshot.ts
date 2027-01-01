@@ -3,6 +3,8 @@ import { readPage } from "../app/services/page-check.server";
 
 /** A job must not publish its results for an old revision of a property. Check
  * the same inputs the verifier read, not cookies or changing hydration scripts. */
+export class PageChangedError extends Error {}
+
 export function studioSnapshot(url: URL, load: typeof fetch = fetch) {
   const address = url.pathname.startsWith("/properties/");
   const fresh = new URL(url);
@@ -17,7 +19,7 @@ export function studioSnapshot(url: URL, load: typeof fetch = fetch) {
     const page = readPage(html);
     if (!page.heading) throw new Error("Missing review heading");
     const hash = createHash("sha256").update(JSON.stringify(page)).digest("hex");
-    if (digest && hash !== digest) throw new Error("Page changed while checking; retry the current page");
+    if (digest && hash !== digest) throw new PageChangedError("Page changed while checking; retry the current page");
     digest = hash;
     return html;
   }

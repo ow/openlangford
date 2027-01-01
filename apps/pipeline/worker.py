@@ -96,7 +96,7 @@ def claim_job(supabase, worker_id: str, job_types: list[str] | None = None):
     return jobs[0] if jobs else None
 
 
-def finish_job(supabase, job_id: int, status: str, result=None, error: str | None = None, recovery_args=None):
+def finish_job(supabase, job_id: int, status: str, result=None, error: str | None = None, recovery_args=None, lease=None):
     payload = {
         "status": status,
         "finished_at": datetime.now(timezone.utc).isoformat(),
@@ -107,7 +107,10 @@ def finish_job(supabase, job_id: int, status: str, result=None, error: str | Non
     }
     if recovery_args is not None:
         payload['args'] = recovery_args
-    supabase.table("pipeline_jobs").update(payload).eq("id", job_id).execute()
+    update = supabase.table("pipeline_jobs").update(payload).eq("id", job_id)
+    if lease:
+        update = update.eq("status", "running").eq("locked_by", lease["locked_by"]).eq("attempt_count", lease["attempt_count"])
+    update.execute()
 
 
 STALE_LOCK_MINUTES = 10  # heartbeats come every 30 seconds; a lock this old belongs to a worker that died
@@ -117,12 +120,22 @@ def recover_stale_jobs(supabase, job_types: list[str] | None = None) -> int:
     """Requeue jobs left "running" by a worker that was restarted or killed mid-job (its heartbeat stopped), so they
     don't sit as running forever. Only this worker's job types; a job out of attempts is marked failed instead."""
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_LOCK_MINUTES)).isoformat()
-    query = supabase.table("pipeline_jobs").select("id, job_type, attempt_count, max_attempts, locked_by") \
+    query = supabase.table("pipeline_jobs").select("id, job_type, args, attempt_count, max_attempts, locked_by") \
         .eq("status", "running").lt("locked_at", cutoff)
     if job_types:
         query = query.in_("job_type", job_types)
     recovered = 0
     for job in query.execute().data or []:
+        if job["job_type"] == "check_page":
+            # A successor may have been queued while this abandoned lease was
+            # running. Retire the predecessor instead of violating the queue
+            # index or retrying the wrong revision.
+            from pipeline.ai.page_check import release_retry
+            status = release_retry(job, "Previous check worker stopped", stale_before=cutoff)
+            if status != "lease_lost":
+                recovered += 1
+                print(f"[worker] stale check {job['id']}: {status}")
+            continue
         out_of_attempts = (job.get("attempt_count") or 0) >= (job.get("max_attempts") or 3)
         update = {"status": "failed", "finished_at": datetime.now(timezone.utc).isoformat(),
                   "last_error": f"worker {job.get('locked_by')} stopped mid-job"} if out_of_attempts else {"status": "queued"}
@@ -134,19 +147,22 @@ def recover_stale_jobs(supabase, job_types: list[str] | None = None) -> int:
     return recovered
 
 
-def heartbeat_job(supabase, job_id: int):
-    supabase.table("pipeline_jobs").update(
+def heartbeat_job(supabase, job_id: int, lease=None):
+    update = supabase.table("pipeline_jobs").update(
         {"locked_at": datetime.now(timezone.utc).isoformat()}
-    ).eq("id", job_id).eq("status", "running").execute()
+    ).eq("id", job_id).eq("status", "running")
+    if lease:
+        update = update.eq("locked_by", lease["locked_by"]).eq("attempt_count", lease["attempt_count"])
+    update.execute()
 
 
-def start_heartbeat(supabase, job_id: int, interval: float):
+def start_heartbeat(supabase, job_id: int, interval: float, lease=None):
     stop_event = threading.Event()
 
     def _beat():
         while not stop_event.wait(interval):
             try:
-                heartbeat_job(supabase, job_id)
+                heartbeat_job(supabase, job_id, lease=lease)
             except Exception as exc:
                 print(f"[worker] heartbeat failed for job {job_id}: {exc}", file=sys.stderr)
 
@@ -773,8 +789,9 @@ def work_once(
         return False
 
     job_id = job["id"]
+    lease = {"lease": job} if job["job_type"] == "check_page" else {}
     stop_heartbeat, heartbeat_thread = start_heartbeat(
-        supabase, job_id, heartbeat_interval
+        supabase, job_id, heartbeat_interval, **lease
     )
     try:
         from pipeline.ai.usage import usage_context
@@ -782,9 +799,15 @@ def work_once(
         with capture_job_output(supabase, job_id), usage_context(job=f"worker:{job.get('job_type')}", pipeline_job_id=job_id):
             result = run_job(supabase, job)
         record_job_event(supabase, job_id, "Job succeeded", data=result)
-        finish_job(supabase, job_id, "succeeded", result=result)
+        finish_job(supabase, job_id, "succeeded", result=result, **lease)
         print(f"[worker] job {job_id} succeeded")
     except Exception as exc:
+        if job["job_type"] == "check_page":
+            from pipeline.ai.page_check import ReviewRetry, release_retry
+            if isinstance(exc, ReviewRetry):
+                status = release_retry(job, str(exc), waiting=exc.waiting)
+                print(f"[worker] check {job_id}: {status} ({exc})")
+                return True
         error = str(exc)
         recovery_args = None
         if isinstance(exc, EmailEnqueuePersistenceError):
@@ -795,7 +818,7 @@ def work_once(
                 and previous.get('meeting_id') == exc.receipt['meeting_id']) else exc.receipt
             recovery_args = {**(job.get('args') or {}), 'email_enqueue_retry': receipt}
         # Persist failure and scoped recovery evidence atomically before best-effort logs.
-        finish_job(supabase, job_id, "failed", error=error, recovery_args=recovery_args)
+        finish_job(supabase, job_id, "failed", error=error, recovery_args=recovery_args, **lease)
         try:
             record_job_event(
                 supabase, job_id, "Job failed", level="error",

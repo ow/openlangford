@@ -12,7 +12,7 @@ import { local } from "./studio-local";
 import { withReviewTrace } from "../app/services/review-trace.server";
 import { matterForPath } from "../app/services/page-links.server";
 import { investigateMatter } from "../app/services/matter-investigator.server";
-import { studioSnapshot } from "./studio-snapshot";
+import { PageChangedError, studioSnapshot } from "./studio-snapshot";
 import { createHash } from "node:crypto";
 
 async function main() {
@@ -62,4 +62,4 @@ async function main() {
 }
 
 console.log = console.debug = () => {};
-main().catch(() => { process.exitCode = 1; });
+main().catch(error => { process.exitCode = error instanceof PageChangedError ? 75 : 1; });

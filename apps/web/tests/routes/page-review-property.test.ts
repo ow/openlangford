@@ -55,5 +55,5 @@ it("rechecks a changed property after Fix without regenerating its lead or loopi
 it("does not misreport a saved Fix as failed if requeuing fails", async () => {
   fix.mockResolvedValueOnce("property_changed");
   enqueue.mockRejectedValueOnce(new Error("cannot enqueue"));
-  expect(await submit("needs_work")).toMatchObject({ok:true, message:expect.stringContaining("Press Check again")});
+  expect(await submit("needs_work")).toMatchObject({ok:true, checkQueueError:true, message:expect.stringContaining("Press Check again")});
 });

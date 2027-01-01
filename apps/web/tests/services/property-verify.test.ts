@@ -499,3 +499,43 @@ it.each([
   expect(cases[0].passages.map((p: Row) => p.ref)).toEqual(["motion:5101", "section:11654"]);
   expect(result.coverage).toBeNull();
 });
+
+it("a lead can cite one identical loose minutes passage shared by two real contexts, not the agenda item that matched it", async () => {
+  const t = tables();
+  t.properties[0].meta.summary = "Council gave Bylaw 1891 three readings and then adopted it.";
+  t.agenda_items.push(item(7299, null as any, meetings.june29, "Another item referencing Bylaw No. 1891"));
+  t.property_links.push({id:9999,property_id:735,agenda_item_id:7299,matter_id:null,hidden:false});
+  const db = fakeSupabase(t);
+  setPageRenderer(async () => new Response(await renderAddress(db)));
+  answer(honest({"lead-0": {verdict:"supported",citations:["[cite motion:5101]","section:11654/1"],source:null}}));
+  const result = await runCheck(db, "https://openlangford.test", PATH);
+  const prompt = verifyCalls()[0].prompt;
+  expect(prompt.split("[cite section:11654/1]").length - 1).toBe(2);
+  const candidates = json.mock.calls.filter(c=>c[0].schemaName==="citation_entailment").flatMap(c=>JSON.parse(c[0].prompt.split("CASES\n")[1]));
+  const selected = candidates.find((q:Row)=>q.id==="lead-0");
+  expect(selected.passages[1]).toMatchObject({ selector:"section:11654/1", heading:expect.stringContaining("Unattached minutes") });
+  expect(selected.passages[1].heading).not.toContain("BYLAW NO. 1891");
+  expect(result.coverage || "").not.toContain("Council gave Bylaw 1891 three readings and then adopted it.");
+});
+
+it("distinguishes an interrupted follow-up from one never started", async () => {
+  const t = tables();
+  const sentences = Array.from({length: 14}, (_,i)=>`Claim number ${i} is not proven.`);
+  t.properties[0].meta.summary=sentences.join(" ");
+  const db=fakeSupabase(t);
+  setPageRenderer(async()=>new Response(await renderAddress(db)));
+  answer(honest(Object.fromEntries(sentences.map((_,i)=>[`lead-${i}`,{verdict:"cannot_check",citations:[],source:null}]))));
+  const clock = vi.spyOn(Date,"now");
+  let now = 0;
+  clock.mockImplementation(()=>now);
+  research.mockImplementation(async (..._args: any[]) => {
+    await Promise.resolve();
+    now+=60_001;
+    return {verdict:"not_found",quote:null,ref:null,explanation:"Never use guesses."};
+  });
+  try {
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(result.coverage).toContain("The research time limit left 10 without a follow-up.");
+    expect(result.coverage).toContain("The research time limit interrupted 4 follow-up searches before a finding.");
+  } finally { clock.mockRestore(); }
+});
