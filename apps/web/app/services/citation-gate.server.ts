@@ -380,8 +380,18 @@ export function onlyProposes(quote: string, claim: string) {
 const formalMotion = (quote: string) => MOTION_TEXT.exec(quote);
 function printedVotes(quote:string) {
   const formal = formalMotion(quote);
-  if (formal) return [{body:formal[1],result:formal[2]}];
-  return decisionBlocks(quote,"property").flatMap(b=>b.body ? [{body:b.body,result:b.result}] : []);
+  if (formal) return [{body:formal[1],result:formal[2],localHeading:undefined as string|undefined}];
+  // A selected minutes span may start with its own printed heading, not
+  // the database's generic "Unattached minutes" title. Keep the heading
+  // immediately over THIS vote only; never take a number from the
+  // preceding vote, a later span, or ordinary text elsewhere in a packet.
+  let floor=0;
+  return decisionBlocks(quote,"property").flatMap(b=>{
+    const prefix=quote.slice(floor,b.start);
+    floor=b.end;
+    const localHeading=[...prefix.matchAll(/^[ \t]*#{1,6}[ \t]+([^\r\n]+)$/gm)].at(-1)?.[1];
+    return b.body?[{body:b.body,result:b.result,localHeading}]:[];
+  });
 }
 const propertyResult = (result:string|null|undefined)=>
   normalizeMotionResult(result) ?? (/^(?:APPROVED|ADOPTED)\.?$/i.test(result?.trim()??"")?"passed":null);
@@ -491,11 +501,17 @@ const PropertyProof = z.object({
   instrument: z.string().nullable().describe("Exact numbered instrument, if the claimed action concerns one"),
   readings: z.array(z.enum(["first", "second", "third"])).describe("The readings actually claimed, otherwise []"),
 });
+const TemporalProof=z.object({
+  bindingId:z.string().describe("Case-local date binding ID"),
+  proofIndex:z.number().int().nonnegative().describe("Zero-based index of this event's grounded entry in proof, never a date-only heading or badge"),
+  basis:z.enum(["meeting_record","reported_date"]).describe("The event is recorded at this very meeting, or the primary words separately report its date"),
+  dateQuote:z.string().describe("Exact date-bearing words from that same source; the heading only for meeting_record"),
+});
 const PropertyVerdicts = z.object({ verdicts: z.array(Verdicts.shape.verdicts.element.extend({
-  proof: z.array(PropertyProof),
+  proof: z.array(PropertyProof), dateProofs:z.array(TemporalProof),
 })) });
 type FactProof = z.infer<typeof PropertyProof>;
-type Judgment = z.infer<typeof Verdicts.shape.verdicts.element> & { proof?: FactProof[] };
+type Judgment = z.infer<typeof Verdicts.shape.verdicts.element> & { proof?: FactProof[]; dateProofs?:z.infer<typeof TemporalProof>[] };
 const needsProof = (q: CitationQuestion) => Boolean(q.property && (q.relation ?? "supports") === "supports");
 // Legacy quotations have already passed the exact-source and ambiguity checks.
 function quotedRecord(q: CitationQuestion) {
@@ -576,7 +592,7 @@ const RepairText: Record<RepairIssue,string> = {
   literal_result:"Quote the literal outcome printed in the selected record, not the translated timeline label or a guessed result.",
   badge_effect:"A proof of the displayed badge must use the vote_outcome effect.",
   heading_context_only:"A heading identifies the subject and meeting date, but is not primary proof of an action. Give an operative proof of the action on that same record; for a separate date proof quote the exact printed date in its heading. Omit navigation-only facts or tie them to that record.",
-  missing_date:"Tie every stated date to the same event’s exact primary excerpt or its unambiguous dated vote heading. A date of a later meeting is not proof of an earlier event. Quote any separate date support explicitly.",
+  missing_date:"For each dateBindings ID, return dateProofs with the zero-based proofIndex of that exact event's grounded primary words, the date basis and its exact same-source dateQuote. A record heading can date an event at that meeting, not a later report of actual implementation. If event and date are in the same source but fact phrases differ, bind them by ID rather than repeating the other reader's phrase.",
   missing_site_assessment:"Assess whether this exact action or event concerns the page address; a true vote for an unrelated parcel is not proof of the claim on this page.",
   invalid_site_proof:"To establish applicability to the address, provide a case-local selected source ID and its exact primary quote identifying this property (or the same specific file/legal site), together with the relationship. A range alone does not identify each intervening civic number.",
   action_words_missing:"A printed result alone does not establish what was decided. Quote the operative action words from the same vote, and its printed result.",
@@ -596,7 +612,7 @@ const repairIssue = (callback: ((issue:RepairIssue)=>void) | undefined, issue:Re
 const DateBinding=z.object({
   span:z.string().describe("Exact displayed words expressing the date or a full date-shaped token used as non-temporal context"),
   event:z.string().nullable().describe("Exact displayed action/fact this date modifies, excluding the date itself; null only for contextual date-shaped data"),
-  kind:z.enum(["meeting_action","reported_event","context_only"]).describe("Dates the actual council action at its meeting; dates a separately reported event or fact; or is not asserted as an event date."),
+  kind:z.enum(["meeting_action","reported_event","context_only"]).describe("Dates the actual council action or ordinary activity at its meeting; dates a separately reported event or fact; or is not asserted as an event date."),
 });
 const ActionScope = z.object({ claims: z.array(z.object({
   id: z.string(),
@@ -608,6 +624,8 @@ const ActionScope = z.object({ claims: z.array(z.object({
 })) });
 type Action = z.infer<typeof ActionScope>["claims"][number]["actions"][number];
 type ClaimScope={actions:Action[];dates:z.infer<typeof DateBinding>[]};
+const temporalBindings=(scope:ClaimScope)=>scope.dates.flatMap((binding,i)=>binding.kind==="context_only"?[]:[{id:"date-"+(i+1),...binding}]);
+const conjunctBindings=(scope:ClaimScope)=>scope.actions.length>1?scope.actions.map((action,i)=>({id:"action-"+(i+1),...action})):[];
 export type CitationSession = {
   actionScopes: Map<string,ClaimScope>;
   /** IDs for which the most recent attempt reached an independent source
@@ -641,7 +659,9 @@ async function actionScope(questions:CitationQuestion[], signal:AbortSignal|unde
         prompt:`${reclassify?"Independently reconsider these claim classifications. Do not see or infer the evidence or the previous answer. The key distinction is implementation in the world AFTER a decision versus the decision, a notice, a recommendation, a hearing, a presentation or another ordinary entry in a record. For example a notice being listed is a record fact, not material implementation of the permit; a permit being issued is a formal action, not material implementation of construction. Conversely a claim that the actual sale closed, a deed was registered or money changed hands IS implementation. Do not reinterpret those completed assertions as permission.":""}
 Read ONLY these displayed statements. What actions do they actually assert? Do not decide if they are true.
 For each case list every material action as an exact contiguous phrase from claim. Include separate entries for
-separate actions even when in the same sentence. Ignore topic names, navigation labels and quotations of terms
+separate actions even when in the same sentence. If a shared verb governs two distinct objects such as
+approval of an agreement and a policy, include separate entries for both objects with their actual inherited action;
+the second exact phrase need not repeat the shared verb. Ignore topic names, navigation labels and quotations of terms
 or conditions that are not assertions by the page. Use [] for factual details with no action. An editorial correction instruction asserts its proposed factual replacement, not the action of rewriting the page. A public-hearing notice, record of a report being presented,
 discussion, public input, an application being filed, or an item merely listed in an agenda is ordinary
 recorded activity. It does not assert a formal approval or the implementation of the development.
@@ -662,8 +682,8 @@ not just date-shaped tokens. Words like "12 may be built" use may as a verb, not
 number or numbered bylaw is not a year. A year describing the vintage of a law or the title of an
 application is not automatically the date of the council action. For each genuinely asserted event
 date return its exact span, the exact displayed action/fact it dates (excluding the date words), and
-kind: meeting_action for the council vote/decision itself, reported_event for a separately reported
-event or other dated fact (such as a sale closing, a hearing notice being mailed, or past work). Include
+kind: meeting_action for the council vote/decision itself or the meeting's recorded activity (a hearing
+held there or an agenda listing at that meeting), reported_event for a separately reported event or other dated fact (such as a sale closing, a hearing notice being mailed, or past work). Include
 separate bindings when different events have different dates. Partial dates (year, month-year, month-day)
 are acceptable when the language really asserts them. Do not guess a missing year. A full date-shaped
 token that is merely contextual (inside a quoted title/identifier or a non-asserted excerpt) must be
@@ -747,6 +767,8 @@ function datesIn(text:string, bareYear=false):DateMention[] {
     add(hit.index!,hit[0],[value(hit[3],month(hit[1]),hit[2])],true);
   for(const hit of text.matchAll(new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+("+MONTH_NAME+")\\.?\\s+("+year+")\\b","gi")))
     add(hit.index!,hit[0],[value(hit[3],month(hit[2]),hit[1])],true);
+  for(const hit of text.matchAll(new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+of\\s+("+MONTH_NAME+")\\.?,?\\s+("+year+")\\b","gi")))
+    add(hit.index!,hit[0],[value(hit[3],month(hit[2]),hit[1])],true);
   for(const hit of text.matchAll(new RegExp("\\b("+MONTH_NAME+")\\.?\\s+("+year+")\\b","gi")))
     add(hit.index!,hit[0],[value(hit[2],month(hit[1]),undefined)]);
   for(const hit of text.matchAll(new RegExp("\\b("+MONTH_NAME+")\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b","gi")))
@@ -757,7 +779,12 @@ function datesIn(text:string, bareYear=false):DateMention[] {
     add(hit.index!+hit[0].lastIndexOf(hit[1]),hit[1],[value(hit[1],undefined,undefined)]);
   for(const hit of text.matchAll(new RegExp("\\b("+year+")(?=\\s+(?:meeting|hearing|year|date|approval|adoption|decision|notice|report)\\b)","gi")))
     add(hit.index!,hit[1],[value(hit[1],undefined,undefined)]);
-  if(bareYear&&new RegExp("^"+year+"$").test(text.trim()))add(text.indexOf(text.trim()),text.trim(),[value(text.trim(),undefined,undefined)]);
+  // This flag is only used for a model-identified temporal span, or
+  // an exact quoted date token. its year can be mechanically compared
+  // even when the surrounding words describe a season or another
+  // temporal precision the calendar normalizer doesn't interpret.
+  if(bareYear)for(const hit of text.matchAll(new RegExp("\\b("+year+")\\b","g")))
+    add(hit.index!,hit[0],[value(hit[1],undefined,undefined)]);
   return mentions;
 }
 const calendarMatches=(claimed:DateMention,actual:DateMention)=>claimed.values.some(c=>actual.values.some(a=>
@@ -779,15 +806,19 @@ function displayedDateText(q:CitationQuestion){
  * never a claim that those words are a temporal assertion. */
 const explicitDates=(q:CitationQuestion)=>datesIn(displayedDateText(q)).filter(d=>d.complete);
 
-function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefined, scope:ClaimScope, explain:Explain, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
+function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefined, temporal:z.infer<typeof TemporalProof>[]|undefined, scope:ClaimScope, explain:Explain, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
   const malformed = (issue:RepairIssue) => repairIssue(repair,issue);
   const parsed = z.array(PropertyProof).safeParse(proofs);
   if (!parsed.success) return malformed("invalid_schema");
   if (!parsed.data.length) return malformed("missing_proof");
   const evidence = selectedEvidence(q);
   const visible = proofText(q.timeline?.narrative ?? q.claim);
-  const dates=scope.dates.filter(d=>d.kind!=="context_only").flatMap(binding=>
-    datesIn(binding.span,true).map(date=>({binding,date})));
+  const bindings=temporalBindings(scope);
+  const dates=bindings.flatMap(binding=>datesIn(binding.span,true).map(date=>({binding,date})));
+  const temporalProofs=z.array(TemporalProof).safeParse(temporal);
+  if(!temporalProofs.success||temporalProofs.data.length!==bindings.length||
+    new Set(temporalProofs.data.map(p=>p.bindingId)).size!==bindings.length||
+    temporalProofs.data.some(p=>!bindings.some(b=>b.id===p.bindingId)))return malformed("missing_date");
   const actions=scope.actions;
   let badgeProved = false, narrativeProved = false;
   const navigation = q.timeline ? [
@@ -819,8 +850,7 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
         if (navigationFact && p.effect==="recorded_fact") headingContexts.add(source.id);
         else {
           const date = recordDate(source);
-          const asserted = dates.filter(({binding})=>binding.kind==="meeting_action"&&
-            contiguousProof(proofText(p.fact),proofFact(binding.span)));
+          const asserted = dates.filter(({binding})=>contiguousProof(proofText(p.fact),proofFact(binding.span)));
           // This allows a separate date-only proof, or a dated description
           // split from its action proof. Never read a title as a vote, a
           // later report's date as the earlier action's, or a date as an
@@ -910,85 +940,119 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
     const named = instruments(p.quote);
     if (requested.length && !passed.some(v=>{
       const ids = instruments(v.body);
-      const headingIds = instruments(source.heading);
+      const localIds = instruments(v.localHeading);
+      const outerIds = instruments(source.heading);
       const sameKind = (a:string,b:string)=>family(a.split(" ")[0])===family(b.split(" ")[0]);
-      return requested.every(id=>ids.includes(id) &&
-        (!named.some(other=>sameKind(id,other)) || named.includes(id)) ||
-        headingIds.filter(other=>sameKind(id,other)).join()===id &&
-        !ids.some(other=>sameKind(id,other)) && !named.some(other=>sameKind(id,other)));
+      return requested.every(id=>{
+        const local=localIds.filter(other=>sameKind(id,other));
+        const headingIds=local.length?local:outerIds.filter(other=>sameKind(id,other));
+        return ids.includes(id) && (!named.some(other=>sameKind(id,other)) || named.includes(id)) ||
+          headingIds.join()===id && !ids.some(other=>sameKind(id,other)) &&
+          (!named.some(other=>sameKind(id,other)) || named.filter(other=>sameKind(id,other)).join()===id);
+      });
     })) return refuse("instrument_not_in_vote",p.selector);
     voteProofs.push(p);
   }
-  // Date metadata must annotate a proved action of the SAME primary
-  // vote, not just any selected passage. The independent semantic review
-  // then determines if the date is of the event the page actually asserts.
-  // Date attachment is a provenance check, not a second opinion about
-  // the model's effect label. A full operative quote of the same actual
-  // vote can carry its meeting date even if labelled recorded_fact.
-  const dateAnchors=[...new Set([...voteProofs,...grounded.filter(p=>{
-    if(p.effect==="completed_event" || required.some(a=>intersects(p.fact,a.fact)))return false;
+  // Temporal associations are an explicit semantic judgment, not a
+  // lexical comparison between two independently chosen claim phrases.
+  // Mechanically check the chosen same-event proof, exact source words,
+  // calendar components and record identity. A later reporting date
+  // cannot make a physical implementation happen on that date.
+  const dateAnchors=new Set([...voteProofs,...grounded.filter(p=>{
+    if(p.effect==="completed_event")return false;
     const source=evidence.find(s=>s.id===p.selector)!;
     const quote=proofText(p.quote);
-    return printedVotes(source.quote).some(v=>propertyResult(v.result) &&
+    return printedVotes(source.quote).some(v=>propertyResult(v.result)&&
       (contiguousProof(proofText(v.body),quote)||contiguousProof(quote,proofText(v.body))));
-  })])];
+  })]);
   const sourceDate=(p:FactProof)=>recordDate(evidence.find(s=>s.id===p.selector)??{});
-  const distinctEvents=[...scope.actions.map(a=>a.fact),...scope.dates.flatMap(d=>d.event?[d.event]:[])];
-  const eventProof=(p:FactProof,event:string|null)=>!!event&&
-    proofFact(p.fact).split(/\s+/).length>=2&&
-    proofFact(p.fact)!==proofFact(q.timeline?.badge??"")&&intersects(p.fact,event)&&
-    !distinctEvents.some(other=>!intersects(other,event)&&contiguousProof(proofText(p.fact),proofFact(other)));
-  for(const h of datedHeadings){
-    const bindings=dates.filter(({binding})=>binding.kind==="meeting_action"&&
-      contiguousProof(proofText(h.fact),proofFact(binding.span)));
-    if(!bindings.length||bindings.some(({binding})=>!dateAnchors.some(p=>
-      p.selector===h.selector&&eventProof(p,binding.event))))return malformed("missing_date");
-  }
-  // Only model-interpreted temporal spans are checked here. The
-  // deterministic layer compares calendar components, never hunts for
-  // weak dates in claim prose. In particular a date on another vote or
-  // another action cannot repair the date on this action.
-  const supportsDate=(claimed:DateMention,quoted:DateMention,metadata:DateMention|undefined)=>{
-    if(calendarMatches(claimed,quoted))return true;
-    // The source may describe June 29 in the July 6, 2020 minutes.
-    // Preserve the explicitly printed month/day and fill only a missing
-    // year from record context. Never supply a missing month/day or
-    // overwrite a printed year. Independent semantic review determines
-    // if the source really refers to that year/event.
-    const year=metadata?.values[0]?.year;
-    if(!year)return false;
-    return calendarMatches(claimed,{...quoted,values:quoted.values.map(v=>
-      v.year===undefined&&v.month!==undefined?{...v,year}:v)});
+  // A lexical occurrence of an explicitly DIFFERENT event is mechanical
+  // evidence of a mismatched binding. Partial/overlapping wording and
+  // whole-sentence proofs remain the semantic reviewer's responsibility.
+  const exactSpan=(phrase:string)=>{
+    const text=proofFact(phrase);
+    if(!text||!contiguousProof(visible,text))return;
+    const at=visible.indexOf(text);
+    return at>=0&&visible.indexOf(text,at+1)<0?[at,at+text.length] as const:undefined;
   };
-  for(const {binding,date} of dates){
-    const related=grounded.filter(p=>eventProof(p,binding.event));
-    if(!related.length)return malformed("missing_date");
-    const sameRecord=(p:FactProof)=>related.some(r=>r.selector===p.selector);
-    const headed=datedHeadings.filter(p=>sameRecord(p)&&contiguousProof(proofText(p.fact),proofFact(binding.span)));
-    const explicit=grounded.filter(p=>sameRecord(p)&&(eventProof(p,binding.event)||
-      contiguousProof(proofText(p.fact),proofFact(binding.span))));
-    if(binding.kind==="reported_event"){
-      if(explicit.some(p=>datesIn(p.quote).some(d=>supportsDate(date,d,sourceDate(p)))))continue;
-      return malformed("missing_date");
+  const overlaps=(a:readonly [number,number],b:readonly [number,number])=>a[0]<b[1]&&b[0]<a[1];
+  const conflictingFact=(p:FactProof,binding:ReturnType<typeof temporalBindings>[number])=>{
+    const target=exactSpan(binding.event??"");
+    const fact=exactSpan(p.fact);
+    if(!target||!fact||overlaps(target,fact))return false;
+    return [...bindings.filter(b=>b.id!==binding.id).map(b=>b.event??""),...scope.actions.map(a=>a.fact)].some(other=>{
+      const span=exactSpan(other);
+      return !!span&&!overlaps(span,target)&&overlaps(span,fact);
+    });
+  };
+  const supportsDate=(claimed:DateMention,quoted:DateMention,metadata:DateMention|undefined,past:boolean)=>{
+    if(calendarMatches(claimed,quoted))return true;
+    // A printed month/day can be read in its meeting-year context. For
+    // a reported earlier event around New Year the immediately preceding
+    // year may also be supported by the chronology, not by the report's
+    // own day. The two judges must still establish the event/year.
+    const recorded=metadata?.values[0];
+    const year=recorded?.year;
+    if(!year)return false;
+    const values=quoted.values.flatMap(v=>{
+      if(v.year!==undefined||v.month===undefined)return [v];
+      const laterInYear=v.month>(recorded?.month??0)||(v.month===recorded?.month&&v.day!==undefined&&v.day>(recorded?.day??0));
+      return [...(!past||!laterInYear?[{...v,year}]:[]),...(laterInYear?[{...v,year:year-1}]:[])];
+    });
+    return calendarMatches(claimed,{...quoted,values});
+  };
+  for(const binding of bindings){
+    const temporal=temporalProofs.data.find(p=>p.bindingId===binding.id)!;
+    const event=parsed.data[temporal.proofIndex];
+    if(!event||!grounded.includes(event)||proofFact(event.fact)===proofFact(q.timeline?.badge??"")||
+      navigation.includes(proofFact(event.fact))||conflictingFact(event,binding))return malformed("missing_date");
+    // Date-only fragments are not evidence of the event itself; the
+    // primary quote must be a grounded narrative/operative proof.
+    if(bindings.some(b=>proofFact(event.fact)===proofFact(b.span)))return malformed("missing_date");
+    const source=evidence.find(s=>s.id===event.selector)!;
+    const dateQuote=proofText(temporal.dateQuote);
+    const claimed=dates.filter(d=>d.binding.id===binding.id).map(d=>d.date);
+    const metadata=sourceDate(event);
+    if(temporal.basis==="meeting_record"){
+      const implementation=event.effect==="completed_event"||
+        required.some(a=>intersects(a.fact,binding.event??""));
+      if(implementation||!metadata||!contiguousProof(proofText(source.heading??""),dateQuote)||
+        !datesIn(temporal.dateQuote).some(d=>calendarMatches(metadata,d)))return malformed("missing_date");
+      // An actual carried/defeated motion can date its action. Ordinary
+      // minutes/agenda activity (a hearing, a notice, public input, a
+      // presented report) can also be dated to its own meeting when the
+      // non-operative primary words establish the activity. The judge
+      // decides whether this was an event there or reported from earlier.
+      const ordinary=(event.effect==="recorded_fact"||event.effect==="proposal") &&
+        completionCapable(source,event.quote);
+      if(!dateAnchors.has(event)&&!ordinary)return malformed("missing_date");
+      if(claimed.some(d=>!calendarMatches(d,metadata)))return refuse("record_date_mismatch",event.selector);
+    }else{
+      // A date mentioned inside the operative text (for example an
+      // earlier reading or a future condition) cannot move the actual
+      // vote to that other day merely by choosing the "reported" basis.
+      const formal=LegislativeEffects.some(e=>e===event.effect)||event.effect==="direction"||
+        event.effect==="other_decision"||event.effect==="vote_outcome";
+      if(metadata&&dateAnchors.has(event)&&(formal||binding.kind==="meeting_action")&&
+        claimed.some(d=>!calendarMatches(d,metadata)))return refuse("record_date_mismatch",event.selector);
+      // The date-bearing excerpt must establish the date of this same
+      // reported event, not another record's meeting date. Give the
+      // entire relevant event/date passage if the words span sentences.
+      if(!contiguousProof(proofText(source.quote),dateQuote)||!intersects(event.quote,temporal.dateQuote))
+        return malformed("missing_date");
+      const printed=datesIn(temporal.dateQuote,/^\s*(?:18|19|20|21)\d{2}\s*$/.test(temporal.dateQuote));
+      if(claimed.some(d=>!printed.some(p=>supportsDate(d,p,metadata,event.effect==="completed_event"||required.some(a=>intersects(a.fact,binding.event??""))))))return malformed("missing_date");
     }
-    const associated=dateAnchors.filter(p=>eventProof(p,binding.event)&&!!sourceDate(p));
-    if(!associated.length){
-      // A later primary report can explicitly record the earlier vote
-      // and its date. In that case the date is in the reported words,
-      // not inferred from the later meeting heading.
-      if(explicit.some(p=>datesIn(p.quote).some(d=>supportsDate(date,d,sourceDate(p)))))continue;
+    reviewTrace("temporal_proof",{id:q.id,bindingId:binding.id,selector:event.selector,basis:temporal.basis,
+      proofIndex:temporal.proofIndex,claimedDate:binding.span,recordDate:metadata?.raw});
+  }
+  for(const h of datedHeadings){
+    const own=temporalProofs.data.filter(p=>{
+      const binding=bindings.find(b=>b.id===p.bindingId)!;
+      return contiguousProof(proofText(h.fact),proofFact(binding.span));
+    });
+    if(!own.length||own.some(p=>p.basis!=="meeting_record"||parsed.data[p.proofIndex]?.selector!==h.selector))
       return malformed("missing_date");
-    }
-    // A date of a council action is the meeting date of the actual
-    // proved vote. A distinct earlier/later event in the same sentence
-    // is a different binding, not another vote-date comparison.
-    const withHeading=headed.length?associated.filter(p=>headed.some(h=>h.selector===p.selector)):associated;
-    if(!withHeading.length)return malformed("missing_date");
-    const candidateDates=new Set(withHeading.map(p=>sourceDate(p)!.raw));
-    if(candidateDates.size>1&&!headed.length)return malformed("missing_date");
-    if(withHeading.some(p=>calendarMatches(date,sourceDate(p)!)))continue;
-    if(candidateDates.size===1)return refuse("record_date_mismatch",withHeading[0].selector);
-    return malformed("missing_date");
   }
   // A judge may give the exact dated heading and the operative quote as
   // two proofs of the same fact. Discard the heading only when the other
@@ -1023,6 +1087,13 @@ const CompletionReview = z.object({ findings: z.array(z.object({
     "different_subject", "not_recorded", "conflicting_record", "uncertain"])
     .describe("Whether the actual operative vote establishes every formal action asserted, including its stage and conditions."),
   events: z.array(CompletionEvents),
+  actionChecks:z.array(z.object({
+    actionId:z.string().describe("Case-local actionBindings ID"),
+    state:z.enum(["established","only_proposed","different_stage","condition_pending","not_recorded","not_asserted","uncertain"]),
+    source:z.string().nullable(),
+    quote:z.string().nullable(),
+    explanation:z.string().describe("Why this precise asserted action, not merely its topic, is or is not established")
+  })).describe("One separate check for each actionBindings ID; [] when none"),
   unsupportedActions: z.array(z.object({
     fact: z.string().describe("Exact displayed phrase asserting an unsupported or unproved action"),
     verdict: z.enum(["does_not_state","only_proposes"]),
@@ -1042,7 +1113,7 @@ function linkedHeadings(p:{conflictRecords?:string[];heading?:string}) {
     .filter(h=>h && h!==p.heading && !h.startsWith("RECORD ")))];
   return headings.length ? {linkedHeadings:headings} : {};
 }
-function completionInput(questions: CitationQuestion[]) {
+function completionInput(questions: CitationQuestion[], scopes?:Map<string,ClaimScope>) {
   const sources = new Map<string, CompletionSource>();
   const allowed = new Map<string, CompletionSource[]>();
   const cases = questions.map(q => {
@@ -1058,7 +1129,9 @@ function completionInput(questions: CitationQuestion[]) {
     });
     allowed.set(q.id, records);
     return { id:q.id, claim:q.claim, ...(q.propertyAddress ? {propertyAddress:q.propertyAddress} : {}), ...(q.timeline ? {timeline:q.timeline} : {}),
-      ...(q.omnibus ? {omnibus:q.omnibus} : {}), sources:records.map(r => r.id) };
+      ...(q.omnibus ? {omnibus:q.omnibus} : {}),
+      ...(scopes?.has(q.id)?{actionBindings:conjunctBindings(scopes.get(q.id)!),dateBindings:temporalBindings(scopes.get(q.id)!)}:{}),
+      sources:records.map(r => r.id) };
   });
   return { payload: { cases, sources:[...sources.values()].map(({nonOperativeProse,...source})=>source) }, allowed };
 }
@@ -1146,7 +1219,7 @@ ${JSON.stringify(payload)}`,
  * implementation merely because it carried. An official record can
  * expressly describe a completed event even within a wider resolution. */
 function completionVerdict(q: CitationQuestion, finding: CompletionFinding, sources: CompletionSource[],
-    scope: Action[], proofs:FactProof[], explain:Explain, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
+    scope: Action[], boundActions:ReturnType<typeof conjunctBindings>, proofs:FactProof[], explain:Explain, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
   const malformed = (issue:RepairIssue) => repairIssue(repair,issue);
   const visible = proofText(q.timeline?.narrative ?? q.claim);
   let result: CitationVerdict = "states";
@@ -1163,6 +1236,31 @@ function completionVerdict(q: CitationQuestion, finding: CompletionFinding, sour
     proofs.some(p=>p.selector===source.selector && (LegislativeEffects.some(effect=>effect===p.effect) ||
       p.effect==="direction" || p.effect==="proposal") && intersects(p.fact,fact) && intersects(p.quote,quote) &&
       hasCarriedMotion(source.passage,true));
+  // The overall decisionState is not a substitute for separately
+  // considering each material conjunct. The claim-only scope is an
+  // inventory, not an accusation: the independent reviewer may find a
+  // phrase isn't asserted, or is a legitimate recorded activity.
+  if (finding.actionChecks.length!==boundActions.length ||
+      new Set(finding.actionChecks.map(a=>a.actionId)).size!==boundActions.length ||
+      finding.actionChecks.some(a=>!boundActions.some(b=>b.id===a.actionId))) return malformed("missing_action");
+  for(const action of finding.actionChecks){
+    const source=sources.find(s=>s.id===action.source);
+    const quote=proofText(action.quote??"");
+    if(!action.explanation.trim())return malformed("missing_action");
+    if(action.source!==null||action.quote!==null){
+      if(!source)return malformed("unknown_selector");
+      if(!contiguousProof(proofText(source.passage),quote))return malformed("quote_not_contiguous");
+    }
+    if(action.state==="established"){
+      if(!source||!quote)return malformed("missing_action");
+      continue;
+    }
+    if(action.state==="not_asserted")continue;
+    explain("unsupported_action",source?.selector);
+    if(action.state==="only_proposed"||action.state==="condition_pending"){
+      if(result==="states")result="only_proposes";
+    }else result="does_not_state";
+  }
   for (const concern of finding.unsupportedActions) {
     if (!contiguousProof(visible,proofFact(concern.fact))) return malformed("fact_not_displayed");
     const source = sources.find(s=>s.id===concern.source);
@@ -1265,7 +1363,10 @@ async function checkCompletion(questions: CitationQuestion[], scopes: Map<string
   // cite the same long resolution. Never resend the whole property corpus.
   for (let attempt=0; round.length && attempt<2; attempt++) {
     if (signal?.aborted) { round.forEach(fail); break; }
-    const { payload, allowed } = completionInput(round);
+    const { payload, allowed } = completionInput(round,scopes);
+    // Capture the action IDs in exactly the case sent to this judge,
+    // even if scope classification is independently revisited below.
+    const boundActions=new Map(round.map(q=>[q.id,conjunctBindings(scopes.get(q.id)!)]));
     const serialized = JSON.stringify({ ...payload, cases:payload.cases.map(c=>({
       ...c, ...(attempt && issues.has(c.id) ? {repair:RepairText[issues.get(c.id)!]} : {}),
     })) });
@@ -1303,7 +1404,16 @@ what the vote did, whether it reached the stage asserted, and WHICH action a con
 imposing requirements for a separate later approval is still a decision. Distinguish that from genuinely
 deferring the claimed approval until a condition has been met. A proposal to give readings is not a reading.
 Use established when every formal act asserted (including an approval, vote, reading, direction, agreement,
-award or recommendation as such) is established at the stated stage. Use only_proposed, different_stage,
+award or recommendation as such) is established at the stated stage. When actionBindings lists multiple
+actions, inspect EACH distinct asserted action independently even when the same carried motion contains
+all of them. Return one actionChecks entry per actionId, with exact primary source words for established
+or for a contrary stage when available, and a brief explanation of the precise verb/action. A motion that
+approves one agreement and directs staff to PREPARE a separate policy does NOT approve that policy.
+An operative direction authorizing entry into a specified agreement on final terms may be approval of
+the agreement; drafting a possible future separate instrument or policy is not approval of it.
+A compound sentence is only established if every asserted action is established. Use not_asserted only
+when the displayed words do not assert that separate act (e.g. genuinely quoted terms or conditions);
+explain why. Return actionChecks: [] when there are no actionBindings. Use only_proposed, different_stage,
 condition_pending, different_subject, conflicting_record, not_recorded or uncertain for a material gap.
 Use not_claimed if the page asserts no formal decision. Ordinary recorded activities (an agenda lists an item,
 a hearing notice, a report was presented, an application was filed, discussion or public input) need factual support,
@@ -1337,8 +1447,12 @@ records downstream performance. An exact displayed quotation of an agreement or 
 an assertion that the action happened.
 An actual past event described with its time or circumstances, including 'when' another past event occurred,
 can be explicit evidence of completion; don't treat mere words or clause form as a veto.
-Check each date against the particular event it describes, never a different vote or date elsewhere in
-the record. Where a primary report of an actual event prints month/day but omits the year, the meeting
+dateBindings identifies temporal assertions independently from any evidence. Check each date against
+the particular event it describes, never a different vote or date elsewhere in the record. A hearing,
+notice or report can be dated from its own meeting if it actually occurred or appeared there; a later
+record's heading is not evidence an earlier event happened at that meeting. If any temporal association
+is unsupported, include the exact displayed wrong event/date in unsupportedActions even for an ordinary
+recorded activity, not only formal decisions or completed transactions. Where a primary report of an actual event prints month/day but omits the year, the meeting
 year can establish it only when the chronology makes that year clear. Ignore date-shaped civic numbers,
 numbered laws, and non-temporal language such as "may" as a modal verb.
 For each claimed completed event classify the evidence: completed only if the selected primary passage expressly
@@ -1390,7 +1504,7 @@ ${serialized}`,
         if(unavailable.has(q.id))continue;
         const findings = data.findings.filter(f => f.id === q.id);
         const parsed = findings.length === 1 ? CompletionReview.shape.findings.element.safeParse(findings[0]) : null;
-        const verdict = parsed?.success ? completionVerdict(q,parsed.data,allowed.get(q.id)!,scopes.get(q.id)!.actions,primary.get(q.id)!,
+        const verdict = parsed?.success ? completionVerdict(q,parsed.data,allowed.get(q.id)!,scopes.get(q.id)!.actions,boundActions.get(q.id)!,primary.get(q.id)!,
           (why,selector)=>explain(q.id,why,selector),
           issue => issues.set(q.id,issue)) : repairIssue(issue=>issues.set(q.id,issue),"invalid_schema");
         if (verdict === "malformed") {
@@ -1400,7 +1514,8 @@ ${serialized}`,
         } else {
           results.set(q.id, verdict);
           if(verdict==="states"&&q.propertyAddress&&parsed?.success&&!directSiteWords(q,parsed.data.siteProof))ambiguousSites.push(q);
-          if (parsed?.success) reviewTrace("completion_finding",{id:q.id, siteState:parsed.data.siteState,siteBasis:parsed.data.siteProof?.basis,siteRef:siteProofRef(allowed.get(q.id)!,parsed.data.siteProof),decisionState:parsed.data.decisionState, classification:parsed.data.classification, events:parsed.data.events.map(e=>({state:e.state,selector:e.source})), verdict});
+          if (parsed?.success) reviewTrace("completion_finding",{id:q.id, siteState:parsed.data.siteState,siteBasis:parsed.data.siteProof?.basis,siteRef:siteProofRef(allowed.get(q.id)!,parsed.data.siteProof),decisionState:parsed.data.decisionState, classification:parsed.data.classification, events:parsed.data.events.map(e=>({state:e.state,selector:e.source})),
+            actionChecks:parsed.data.actionChecks.map(a=>({id:a.actionId,state:a.state,selector:a.source})), verdict});
         }
       }
     } catch (error) {
@@ -1644,7 +1759,11 @@ never credit the heading's file with the motion's outcome, even at the same addr
 - A transcript can establish what was said, not that it passed. Automatic speaker labels alone do not establish who said it or their role.
 - does_not_state: otherwise; choose it rather than assume. A title or fabricated quote isn't evidence. A motion without a result does not prove it passed; the result must be in the passage, not inferred from its wording.
 ${round.some(needsProof) ? `For every case marked requireProof, a states verdict MUST include proof: one entry for EVERY material
-fact in the claim. fact is an exact phrase in the displayed claim (timeline.narrative or timeline.badge when present). If the claim is an editorial correction, test and prove every proposed replacement factual assertion, not editing commands.
+fact in the claim. When actionBindings contains multiple actions, address each separately, even if one
+motion covers all. Check the actual verb's effect for EACH action. An approved agreement plus a staff
+direction to PREPARE a distinct policy does not mean both were approved; a direction to enter a specific
+agreement can approve it in substance, but a direction to prepare something does not adopt that thing.
+fact is an exact phrase in the displayed claim (timeline.narrative or timeline.badge when present). If the claim is an editorial correction, test and prove every proposed replacement factual assertion, not editing commands.
 selector is one of the selected primary passage IDs (for a single quotation, quoted_record). quote is an exact
 excerpt from that selected primary passage, never from identity context. effect classifies what the claim
 says happened: recorded_fact (other explicitly recorded facts or terms), completed_event (the asserted
@@ -1665,14 +1784,20 @@ For completed_event give the exact words reporting actual completion, not an aut
 intention, condition or approval of a future action. A statement may accurately report an earlier
 completed event even if the same source discusses a future or conditional action.
 Distinguish actual temporal claims from civic numbers, identifiers, title/year labels, or modal "may".
-A date is about a specific displayed event: prove that event and its date from the same primary record,
-not the date of a different nearby action. A past event explicitly reported with month/day only may
-use the report/meeting year if the context makes the year clear; that is not evidence the event occurred
-on the meeting date itself. A separate earlier event (e.g. notice mailed, sale closed) needs its own
-reported date, not the date of a vote. Quote that date and event from the primary source.
-A record heading identifies the subject and gives the trusted meeting date; it never proves a decision.
-A separate proof of the stated meeting date may quote that same vote's dated heading, only alongside primary
-proof of the action from that very vote. Do not date an earlier event from the meeting at which it was reported.
+A date is about a specific displayed event. dateBindings lists the independently identified temporal
+assertions, with exact displayed event phrases and stable IDs. For every ID supply dateProofs: bindingId,
+proofIndex (the ZERO-BASED index of the grounded proof entry for THAT event, not a date-only heading or
+badge), basis and dateQuote. The fact in proof need not repeat the independent event phrase verbatim:
+the ID expresses your semantic link between the same event and the source. For meeting_record use the
+exact printed date from the heading of the VERY SAME record as its grounded proof. A carried decision
+can be dated this way; so can ordinary meeting activity (a public hearing held there, report presented,
+notice listed in that agenda), if the primary words establish that activity at that meeting. A heading
+alone proves neither the event nor a vote's outcome. For reported_date, quote the actual reported
+event AND its printed date from the selected passage, including surrounding words when necessary. A
+later meeting's date does not establish when earlier work or a sale actually happened. Partial dates
+can use their record's chronology when that year is clear; do not invent one. If two events have
+different dates, bind each to its own proof, not one neighboring vote. Return dateProofs: [] if there
+are no dateBindings or the verdict is negative.
 Navigation-only labels such as
 "Part of [topic]" or generated "a step of the topic" framing are not extra action claims. Omit separate
 proofs of them. If you cite the exact heading for that identity alone, also prove the narrative action
@@ -1683,7 +1808,8 @@ Return one verdict per ID, no duplicates.
 CASES
 ${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports", claim: q.claim, ...(q.propertyAddress ? {propertyAddress:q.propertyAddress} : {}),
     ...(attempt && proofFailures.has(q.id) ? {repair:RepairText[proofFailures.get(q.id)!]} : {}),
-    ...(q.timeline ? {timeline:q.timeline} : {}), ...(q.omnibus ? {omnibus:q.omnibus} : {}), ...(needsProof(q) ? {requireProof:true, ...(q.parts ? {} : {selector:"quoted_record"})} : {}),
+    ...(q.timeline ? {timeline:q.timeline} : {}), ...(q.omnibus ? {omnibus:q.omnibus} : {}), ...(needsProof(q) ? {requireProof:true,dateBindings:temporalBindings(scopes.get(q.id)!),
+      actionBindings:conjunctBindings(scopes.get(q.id)!),...(q.parts ? {} : {selector:"quoted_record"})} : {}),
     ...(q.parts ? { passages: q.parts.map(p => ({ heading: p.heading, ref: p.ref, ...linkedHeadings(p), ...(p.selector ? { selector: p.selector } : {}), ...(p.identity?.length ? { identity: p.identity } : {}), ...(p.siteIdentity?.length?{siteIdentity:p.siteIdentity}:{}), passage: p.quote })) }
       : { heading: citationHeadings(q)[0], ...(q.property ? linkedHeadings(q) : {}), ...(q.siteIdentity?.length?{siteIdentity:q.siteIdentity}:{}), ...(q.recordRef ? { ref: q.recordRef } : {}), passage: q.property ? quotedRecord(q) : q.quote }) }))) }`,
         });
@@ -1695,7 +1821,7 @@ ${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports",
           }
           let verdict: CitationVerdict | "malformed" = found[0].verdict;
           audits.set(q.id,{rawVerdict:verdict,phase:"entailment",reason:"model_verdict"});
-          if (verdict === "states" && needsProof(q)) verdict = validatePropertyProof(q, found[0].proof,scopes.get(q.id)!,
+          if (verdict === "states" && needsProof(q)) verdict = validatePropertyProof(q, found[0].proof,found[0].dateProofs,scopes.get(q.id)!,
             (why,selector)=>explain(q.id,"proof",why,selector),
             issue => { proofFailures.set(q.id,issue); explain(q.id,"proof",issue); });
           reviewTrace("citation_attempt",{id:q.id,attempt:attempt+1,...audits.get(q.id),verdict});

@@ -1,4 +1,4 @@
-import { fixtureDates } from "./fixture-date-bindings";
+import { fixtureDates, fixtureProofContracts } from "./fixture-date-bindings";
 import type { Passage } from "../../app/services/property-passages.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkCitations, differentFile, quoteBacked } from "../../app/services/citation-gate.server";
@@ -7,7 +7,7 @@ import { applyRecheck } from "../../app/lib/page-recheck";
 
 const { json, scope, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), scope: vi.fn(), research: vi.fn(), readRecord: vi.fn() }));
 vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
-  json: (call: any) => call.schemaName==="property_action_scope" ? scope(call) : json(call),
+  json: (call: any) => call.schemaName==="property_action_scope" ? scope(call) : fixtureProofContracts(call,json(call)),
 }) }));
 function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {
   scope.mockImplementation((call:any) => ({data:{claims:JSON.parse(call.prompt.split("CASES\n")[1]).map(({id,claim}:any)=>{

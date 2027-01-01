@@ -1,4 +1,4 @@
-import { fixtureDates } from "./fixture-date-bindings";
+import { fixtureDates, fixtureProofContracts } from "./fixture-date-bindings";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -22,7 +22,7 @@ vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
       const input=JSON.parse(call.prompt.split("CASES\n")[1]);
       return {data:{findings:input.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c)}))}};
     }
-    return json(call);
+    return fixtureProofContracts(call,json(call));
   },
 }) }));
 function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {

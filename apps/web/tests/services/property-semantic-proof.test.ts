@@ -1,10 +1,10 @@
-import { fixtureDates } from "./fixture-date-bindings";
+import { fixtureDates, fixtureProofContracts } from "./fixture-date-bindings";
 import { expect, it, vi } from "vitest";
 import { checkCitations, type CitationQuestion } from "../../app/services/citation-gate.server";
 import { withReviewTrace } from "../../app/services/review-trace.server";
 
 const {json}=vi.hoisted(()=>({json:vi.fn()}));
-vi.mock("../../app/services/ai/index.server",()=>({getAiClient:()=>({json})}));
+vi.mock("../../app/services/ai/index.server",()=>({getAiClient:()=>({json:(call:any)=>fixtureProofContracts(call,json(call))})}));
 
 // Recorded operative texts, including the truncated endings in the archive.
 // The three Savory proof shapes come from the original failed run and retry.
@@ -669,4 +669,207 @@ it("lets the independent claim reader distinguish a leading year from a date-sha
     return reply;
   });
   expect(Object.fromEntries(await checkCitations(cases))).toEqual({"leading-year":"does_not_state","context-title":"states"});
+});
+
+it("dates the hearing or notice at its own meeting without asking it to have a carried vote",async()=>{
+  const cases=[
+    {id:"hearing",claim:"A public hearing on the rezoning was held on June 3, 2019.",event:"A public hearing on the rezoning was held",span:"June 3, 2019",heading:"SECTION 200 (2019-06-03): Regular Council minutes",words:"The Chair opened the public hearing on the proposed rezoning.",basis:"meeting_record"},
+    {id:"notice",claim:"A notice of intent for the variance was listed on the March 4, 2019 agenda.",event:"A notice of intent for the variance was listed",span:"March 4, 2019",heading:"SECTION 201 (2019-03-04): Agenda",words:"Notice of Intent to consider the development variance permit.",basis:"meeting_record"},
+    {id:"notice-wrong",claim:"A notice of intent for the variance was listed on the March 5, 2019 agenda.",event:"A notice of intent for the variance was listed",span:"March 5, 2019",heading:"SECTION 201 (2019-03-04): Agenda",words:"Notice of Intent to consider the development variance permit.",basis:"meeting_record"},
+    {id:"hearing-reported",claim:"A public hearing on the rezoning was held on June 3, 2019.",event:"A public hearing on the rezoning was held",span:"June 3, 2019",heading:"SECTION 202 (2019-06-10): Minutes",words:"The rezoning's public hearing was held June 3, 2019.",basis:"reported_date"},
+    {id:"hearing-heading-only",claim:"A public hearing on the rezoning was held on June 3, 2019.",event:"A public hearing on the rezoning was held",span:"June 3, 2019",heading:"SECTION 200 (2019-06-03): Regular Council minutes",words:"The Chair opened the public hearing on the proposed rezoning.",basis:"meeting_record"},
+  ].map(c=>({...c,property:true,record:"",quote:null,relation:"supports" as const,
+    parts:[{ref:"section:200",heading:c.heading,quote:c.words,record:c.heading+"\n"+c.words}]}));
+  reviewers(cases,c=>[fact(c,"recorded_fact",c.claim,c.id.endsWith("heading-only")?c.parts![0].heading:c.parts![0].quote)],()=>"not_claimed");
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const entry of result.data.claims){
+      const c=cases.find(q=>q.id===entry.id)!;
+      entry.actions=[];
+      // The ordinary hearing may have been described as reported_event by
+      // the claim-only reader; an evidence judge can establish it occurred
+      // at the selected meeting, rather than a separate earlier date.
+      entry.dates=[{span:c.span,event:c.event,kind:"reported_event"}];
+    }
+    if(call.schemaName==="citation_entailment"){
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const v of result.data.verdicts){
+        const c=cases.find(q=>q.id===v.id)!;
+        expect(payload.find((x:any)=>x.id===v.id).dateBindings).toEqual([{id:"date-1",kind:"reported_event",event:c.event,span:c.span}]);
+        v.dateProofs=[{bindingId:"date-1",proofIndex:0,basis:c.basis,
+          dateQuote:c.basis==="meeting_record"?c.heading.match(/\d{4}-\d{2}-\d{2}/)![0]:c.words}];
+      }
+    }
+    return result;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases,undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({hearing:"states",notice:"states","notice-wrong":"does_not_state",
+    "hearing-reported":"states","hearing-heading-only":"does_not_state"});
+  expect(incomplete.mock.calls).toEqual([["hearing-heading-only"]]);
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:"notice-wrong",reason:"record_date_mismatch"}),
+  ]));
+});
+
+it("binds non-contained event/fact wording by explicit date ID, and asks for repair of an omitted binding",async()=>{
+  const title="ITEM 11255 (2015-05-19): Development Variance Permit";
+  const q=question("non-contained-date","Council issued the setback variance permit on May 19, 2015.",6419,vote6419,title);
+  const event="Council issued the setback variance permit";
+  const factWords="issued the setback variance permit on May 19, 2015";
+  reviewers([q],c=>[fact(c,"issued",factWords,vote6419)]);
+  const mock=json.getMockImplementation()!;
+  let reads=0;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")result.data.claims[0].dates=[{span:"May 19, 2015",event,kind:"meeting_action"}];
+    if(call.schemaName==="citation_entailment"){
+      const [c]=JSON.parse(call.prompt.split("CASES\n")[1]);
+      expect(c.dateBindings).toEqual([{id:"date-1",span:"May 19, 2015",event,kind:"meeting_action"}]);
+      if(++reads>1)expect(c.repair).toContain("proofIndex");
+      result.data.verdicts[0].dateProofs=reads===1?[]:[{bindingId:"date-1",proofIndex:0,basis:"meeting_record",dateQuote:"2015-05-19"}];
+    }
+    return result;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q],undefined,incomplete));
+  expect(value.get(q.id)).toBe("states");
+  expect(reads).toBe(2);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.filter(e=>e.stage==="citation_attempt").map(e=>e.detail)).toMatchObject([
+    {rawVerdict:"states",reason:"missing_date",verdict:"malformed"},{rawVerdict:"states",verdict:"states"},
+  ]);
+});
+
+it("does not give a later report's meeting date to actual completion and handles reported event years across New Year",async()=>{
+  const rows=[
+    {id:"later-heading",when:"January 13, 2020",words:"Staff confirmed that the land sale had closed.",basis:"meeting_record",dateQuote:"2020-01-13"},
+    {id:"actual-prior",when:"December 18, 2019",words:"Staff confirmed the sale closed on December 18.",basis:"reported_date",dateQuote:"Staff confirmed the sale closed on December 18."},
+    {id:"wrong-future-year",when:"June 29, 2020",words:"Staff confirmed the sale closed on June 29.",basis:"reported_date",dateQuote:"Staff confirmed the sale closed on June 29."},
+    {id:"undated-year",when:"2020",words:"Staff confirmed the sale closed.",basis:"reported_date",dateQuote:"Staff confirmed the sale closed."},
+  ];
+  const title="SECTION 5001 (2020-01-13): Minutes";
+  const cases=rows.map(r=>({...r,claim:"The sale closed on "+r.when+".",property:true,record:"",quote:null,
+    relation:"supports" as const,parts:[{ref:"section:5001",heading:title,quote:r.words,record:title+"\n"+r.words}]}));
+  reviewers(cases,c=>[fact(c,"completed_event",c.claim,c.parts![0].quote)],()=>"not_claimed");
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const e of result.data.claims){
+      const r=rows.find(r=>r.id===e.id)!;
+      e.actions=[{fact:"The sale closed",kind:"implementation"}];
+      e.dates=[{span:r.when,event:"The sale closed",kind:"reported_event"}];
+    }
+    if(call.schemaName==="citation_entailment")for(const e of result.data.verdicts){
+      const r=rows.find(r=>r.id===e.id)!;
+      e.dateProofs=[{bindingId:"date-1",proofIndex:0,basis:r.basis,dateQuote:r.dateQuote}];
+    }
+    if(call.schemaName==="property_completion"){
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const e of result.data.findings){
+        const r=rows.find(r=>r.id===e.id)!;
+        e.classification="completed_events";
+        e.events=[{fact:"The sale closed",state:"completed",source:payload.cases.find((c:any)=>c.id===e.id).sources[0],quote:r.words}];
+      }
+    }
+    return result;
+  });
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({
+    "later-heading":"does_not_state","actual-prior":"states","wrong-future-year":"does_not_state","undated-year":"does_not_state"
+  });
+});
+
+it("keeps the Lobo Vale direction on the exact local DVP heading, not a neighbouring heading or a different permit",async()=>{
+  const {markPassages,citedPassages}=await import("../../app/services/property-passages.server");
+  const header="SECTION 41672 (2013-11-18): Unattached minutes of Regular Council (may concern other items)";
+  // Short real operative excerpt and exact identifying heading.
+  const localTitle="#### 3. Application for Development Variance Permit to reduce the minimum required lot width and side yard setbacks for eight lots within Phases 2 and 3 at 3467 Happy Valley Rd and 941 Flatman Ave (Katie's Pond) (File No. DVP13-0020)";
+  const words="That Council: 1. Direct staff to proceed with consideration of the following variances for 3467 Happy Valley Rd and 941 Flatman Ave: a) That Section 6.107.02(l)(b) of Zoning Bylaw No. 300 be varied to reduce the minimum lot width.";
+  const other="#### 2. Development Variance Permit DVP13-0019 — other land\n\nThat Council direct staff to give notice.\n\n**Carried.**\n\n";
+  const source=(title:string,vote:string)=>{
+    const raw=other+title+"\n\n**Moved by:** Councillor A\n**Seconded:** Councillor B\n\n"+vote+"\n\n**Carried.**";
+    const own=new Map();
+    markPassages(own,"section:41672",header,raw.replace(/\s+/g," "),[],670,raw);
+    return citedPassages(new Map([["test",own]]),"test",["section:41672/2"]);
+  };
+  const cases=[
+    {id:"local-number",title:localTitle,body:words,instrument:"DVP13-0020"},
+    {id:"neighbor-number",title:localTitle,body:words,instrument:"DVP13-0019"},
+    {id:"wrong-title",title:localTitle.replace("DVP13-0020","DVP13-0021"),body:words,instrument:"DVP13-0020"},
+    {id:"wrong-body",title:localTitle,body:words.replace("following variances","variance DVP13-0021"),instrument:"DVP13-0020"},
+    {id:"ambiguous-title",title:localTitle+" and DVP13-0021",body:words,instrument:"DVP13-0020"},
+    {id:"parent-bylaw",title:localTitle,body:words,instrument:"Bylaw 300"},
+    {id:"wrong-stage",title:localTitle,body:words,instrument:"DVP13-0020"},
+  ].map(c=>({...c,claim:c.id==="wrong-stage"?"Council issued the variance permit.":"Council directed staff to consider the lot-width and setback variance.",property:true,quote:null,record:"",parts:source(c.title,c.body),
+    relation:"supports" as const}));
+  reviewers(cases,c=>{
+    const fixture=cases.find(q=>q.id===c.id)!;
+    return [{...fact(c,c.id==="wrong-stage"?"issued":"direction",c.claim,fixture.body),instrument:fixture.instrument}];
+  },id=>id==="wrong-stage"?"only_proposed":"established");
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({
+    "local-number":"states","neighbor-number":"does_not_state","wrong-title":"does_not_state",
+    "wrong-body":"does_not_state","ambiguous-title":"does_not_state","parent-bylaw":"states","wrong-stage":"only_proposes",
+  });
+});
+
+it("separately checks agreement approval and an alleged policy approval, not simply that the motion carried",async()=>{
+  const words="That Council: 1. Approve the Encroachment Agreement substantially in the form attached, subject to minor amendments that do not affect the substantive terms of the agreement and authorize the Mayor and CAO to execute the Encroachment Agreement; and 2. Direct staff to prepare a policy with regard to encroachment agreements onto City owned property.";
+  const title="ITEM 5369 (2021-06-07): Encroachment Agreement";
+  const first="approved an encroachment agreement";
+  const cases=[
+    question("overclaim","Council "+first+" and a new policy.",8121,words,title),
+    question("true-direction","Council "+first+" and directed staff to prepare a policy.",8121,words,title),
+    question("missing-second","Council "+first+" and directed staff to prepare a policy.",8121,words,title),
+  ];
+  reviewers(cases,c=>[fact(c,"other_decision",c.claim,words)]);
+  const mock=json.getMockImplementation()!;
+  let missingChecks=0;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const entry of result.data.claims)entry.actions=[
+      {fact:first,kind:"formal_action"},{fact:entry.id==="overclaim"?"a new policy":"directed staff to prepare a policy",kind:"formal_action"},
+    ];
+    if(call.schemaName==="property_completion"){
+      const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const f of result.data.findings){
+        const c=input.cases.find((c:any)=>c.id===f.id);
+        expect(c.actionBindings).toHaveLength(2);
+        f.actionChecks=[
+          {actionId:"action-1",state:"established",source:c.sources[0],quote:"Approve the Encroachment Agreement substantially in the form attached",explanation:"The agreement itself is approved."},
+          ...(f.id==="missing-second"&&++missingChecks===1?[]:[{actionId:"action-2",state:f.id==="overclaim"?"only_proposed":"established",source:c.sources[0],
+            quote:"Direct staff to prepare a policy",explanation:"The policy was to be prepared, not approved."}]),
+        ];
+      }
+    }
+    return result;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases,undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({overclaim:"only_proposes","true-direction":"states","missing-second":"states"});
+  expect(missingChecks).toBe(2);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:"overclaim",reason:"unsupported_action",rawVerdict:"states",verdict:"only_proposes"}),
+  ]));
+});
+
+it("cannot move the date of an actual vote to another date mentioned in its operative text by choosing reported_date",async()=>{
+  const body="That Council adopt Bylaw No. 1891 following first reading on September 6, 2011.";
+  const title="ITEM 11827 (2011-10-03): BYLAW NO. 1891 (ADOPTION)";
+  const q=question("date-basis-swap","Council adopted Bylaw 1891 on September 6, 2011.",11827,body,title);
+  reviewers([q],c=>[{...fact(c,"adopted","Council adopted Bylaw 1891",body),instrument:"Bylaw 1891"}]);
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="citation_entailment")result.data.verdicts[0].dateProofs=[
+      {bindingId:"date-1",proofIndex:0,basis:"reported_date",dateQuote:body},
+    ];
+    return result;
+  });
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q]));
+  expect(value.get(q.id)).toBe("does_not_state");
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([
+    {id:q.id,reason:"record_date_mismatch",verdict:"does_not_state"},
+  ]);
 });
