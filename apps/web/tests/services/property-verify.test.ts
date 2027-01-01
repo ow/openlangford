@@ -487,6 +487,8 @@ it.each([
   { citations: ["motion:5101", "section:11654/1"], ref: null },
   { ref: "motion:5101, section:11654/1" },
   { ref: "[cite motion:5101] [cite section:11654/1]" },
+  { citations:["section:11654/1"], ref:"motion:5101" },
+  { citations:["motion:5101", "section:11654/1"], ref:"section:11654" },
 ])("checks all follow-up passage IDs, even without a cite prefix: %o", async (selected) => {
   const t = tables();
   t.properties[0].meta.summary = "Council gave Bylaw 1891 three readings and then adopted it.";
@@ -497,7 +499,7 @@ it.each([
   const result = await runCheck(db, "https://openlangford.test", PATH);
   const blind = json.mock.calls.map(c => c[0]).filter(c => c.schemaName === "citation_entailment").at(-1).prompt;
   const cases = JSON.parse(blind.split("CASES\n")[1]);
-  expect(cases[0].passages.map((p: Row) => p.ref)).toEqual(["motion:5101", "section:11654"]);
+  expect(cases[0].passages.map((p: Row) => p.ref).sort()).toEqual(["motion:5101", "section:11654"]);
   expect(result.coverage).toBeNull();
 });
 
@@ -853,5 +855,126 @@ lx. All land and improvements, located at 2832 Bryn Maur Rd, owned by Goldstream
     const hidden = await renderLot(fakeSupabase(t));
     expect(hidden.html).not.toContain("Masonic Hall");
     expect((await claimsAndRecords(fakeSupabase(t), hidden.path, [{ key: "step-3713", text: "Masonic Hall" }]))?.propertyConflicts).toEqual([]);
+  });
+});
+
+describe("the subject of a numbered property vote", () => {
+  const meeting = (id: number, date: string) => ({ ...meetings.april, id, slug: date + "-regular-council", meeting_date: date });
+  const minutesAt = (m: Row) => ({ id: m.id, meetings: m, meeting_id: m.id, category: "Minutes" });
+  const questions = () => json.mock.calls.filter(([c]) => c.schemaName === "citation_entailment")
+    .flatMap(([c]) => JSON.parse(c.prompt.split("CASES\n")[1]));
+  const votes = (refs: Record<string, string[]>) =>
+    answer(honest(Object.fromEntries(Object.entries(refs).map(([id,citations]) => [id,{verdict:"supported",citations,source:null}]))));
+
+  it("gives both Tanhill votes their own same-file subject, not another clause or another proposal", async () => {
+    const sep = meeting(828,"2011-09-06"), oct = meeting(830,"2011-10-03");
+    const name = "City of Langford Revitalization Tax Exemption Bylaw No. 1346";
+    const title = 'BYLAW NO. 1346\n“' + name + '”';
+    const adopt = "That Council adopt Bylaw No. 1346.";
+    const read = "That Council give Bylaw No. 1346 First, Second and Third Reading.";
+    const clause = "That Council 1) Give 1st, 2nd and 3rd readings to Bylaw No. 1346 “" + name +
+      "”, as drafted, to authorize tax exemption for the 43 unit rental housing project at 2683, 2687, 2691 and 2695 Tanhill Place";
+    const words = clause + "; 2) Give three readings to Bylaw No. 1371 to authorize another project.";
+    const report = "### d) Staff report on rental housing. MOVED BY: A SECONDED: B " + words + " **CARRIED.**";
+    const t = lot("2683 Tanhill Place",3113,"Revitalization tax exemption bylaw",[
+      { ...item(11827,3113,oct,title + " (ADOPTION)",[motion(6776,11827,3113,oct,adopt)]), headline:"Tax exemption bylaw made final" },
+      { ...item(11859,3113,sep,title + " (FIRST, SECOND AND THIRD READING)",[motion(6794,11859,3113,sep,read)]), headline:"Tax exemption bylaw given three readings" },
+    ],[
+      section(41591,minutesAt(sep),null,report,1),
+      section(41602,minutesAt(oct),null,title + " (ADOPTION) MOVED BY: A SECONDED: B " + adopt + " CARRIED.",1),
+    ]);
+    const page = await renderLot(fakeSupabase(t));
+    votes({"step-11827":["motion:6776"], "step-11859":["motion:6794"]});
+    const checked = await page.check();
+    expect(checked.coverage).toBeNull();
+    expect(questions()).toHaveLength(2);
+    for (const q of questions()) {
+      expect(q.passages).toHaveLength(1);
+      const p = q.passages[0];
+      expect(p.passage).toContain(q.id === "step-11827" ? adopt : read);
+      expect(p.heading).toContain(name);
+      expect(p.identity).toContainEqual(expect.objectContaining({ selector:"section:41591/1", passage:clause }));
+      expect(JSON.stringify(q)).not.toContain("1371");
+    }
+    expect(research).not.toHaveBeenCalled();
+    for (const bad of [
+      report.replace("CARRIED","DEFEATED"), report.replace("Give 1st","Consider giving 1st"),
+      report.replaceAll("1346","1371"), report.replace(name, "Another Bylaw No. 1346"),
+      report.replace(name, "Unrelated " + name), report.replace(name, name + " Amendment"),
+      report.replace("Give 1st", "If approved, give 1st").replace("as drafted", "subject to changes"),
+    ]) {
+      t.document_sections[0].section_text = bad;
+      votes({"step-11827":["motion:6776"], "step-11859":["motion:6794"]});
+      await page.check();
+      expect(JSON.stringify(questions())).not.toContain("43 unit");
+    }
+  });
+
+  it("links the exact minutes span, never a nearby vote; a stale selector needs a new selection", async () => {
+    const dec = meeting(127,"2016-12-05");
+    const adopt = "That Council adopt Bylaw No. 1661.";
+    const correct = 'BYLAW NO. 1661 “Zoning (1144-1198 Goldstream Ave)” (ADOPTION) MOVED BY: A SECONDED: B ' + adopt + ' CARRIED';
+    const other = 'BYLAW NO. 1667 (FIRST READING) MOVED BY: A SECONDED: B That Council give Bylaw No. 1667 first reading. CARRIED';
+    const t = lot("1192 Goldstream Avenue",765,"Goldstream area rezoning",[
+      { ...item(2006,765,dec,"BYLAW NO. 1661",[motion(1277,2006,765,dec,adopt)]), headline:"Goldstream area zoning amendment adopted" },
+    ],[section(9191,minutesAt(dec),null,correct + " " + other,1)]);
+    const page = await renderLot(fakeSupabase(t));
+    votes({"step-2006":["motion:1277"]});
+    await page.check();
+    const prompt = verifyCalls()[0].prompt;
+    expect(prompt).toContain("[cite motion:1277] MOTION: " + adopt);
+    expect(prompt).toContain("[cite section:9191/1] " + correct + " [end section:9191/1] [cite section:9191/2] " + other);
+    expect(questions()[0].passages[0].identity).toEqual([expect.objectContaining({selector:"section:9191/1",passage:correct})]);
+    const wrong = ["motion:1277","section:9191/2"];
+    const feedback = vi.fn();
+    research.mockImplementation(async (...args) => {
+      const anchor = args[7] as any;
+      for (const citations of [wrong, ["section:9191"], ["motion:1277","malformed payload"], ["motion:1277","section:9191/1"]])
+        feedback(anchor.selectionError({citations,ref:null,quote:null}));
+      return {verdict:"supported", citations:wrong, quote:null, ref:null};
+    });
+    votes({"step-2006":wrong});
+    expect((await page.check()).coverage).toContain("Couldn’t verify:");
+    expect(feedback.mock.calls.map(([v])=>v)).toEqual([
+      expect.stringContaining("1667"), expect.stringContaining("section:9191"), expect.stringContaining("(malformed)"), undefined]);
+    expect(questions()).toEqual([]);
+    research.mockResolvedValue({verdict:"supported", citations:["motion:1277"], quote:null,ref:"section:9191/2"});
+    expect((await page.check()).coverage).toContain("Couldn’t verify:");
+    expect(questions()).toEqual([]);
+    research.mockResolvedValue({verdict:"supported", citations:[], quote:null,ref:"motion:1277"});
+    expect((await page.check()).coverage).toBeNull();
+    expect(questions()[0].passages[0].selector).toBe("motion:1277");
+    votes({"step-2006":wrong});
+    research.mockResolvedValue({verdict:"supported", citations:["[cite motion:1277], [cite section:9191/1]"], quote:null,ref:null});
+    expect((await page.check()).coverage).toBeNull();
+    expect(questions()[0].passages.map((p:Row)=>p.selector)).toEqual(["motion:1277","section:9191/1"]);
+  });
+
+  it("an omnibus excerpt takes its file from its own attached document, not a separate Station Avenue vote", async () => {
+    const text = "Bylaw No. 1766 A BYLAW TO AMEND BYLAW NO. 300. PID 004-973-291 & 004-973-305 (942 & 948 Jenkins Ave) in the portions shown shaded on Schedule A. " +
+      "| Zone | Bylaw No. | Legal Description | RM2A | 1766 | " + "Long document. ".repeat(110);
+    const dec = meeting(68, "2018-04-03");
+    const t = tables({
+      properties: [{id:1,slug:"948-jenkins-avenue",address:"948 Jenkins Avenue",civic_number:"948",street:"Jenkins Avenue",meta:{}}],
+      matters: [], property_links: [{id:1,property_id:1,agenda_item_id:920,matter_id:null,hidden:false}],
+      agenda_items:[item(920,null as any,dec,"BYLAWS")],
+      motions:[motion(641,920,0,dec,"That Council give Bylaw No. 1756 Second and Third Readings.")],
+      document_sections:[section(5002,minutesAt(dec),920,text,1)],
+    });
+    const db = fakeSupabase(t);
+    const path = "/properties/948-jenkins-avenue";
+    const excerpt = " · “ …004-973-291 & 004-973-305 (942 & 948 Jenkins Ave) in the portions shown shaded on Schedule A. Zone Bylaw No. Legal Description RM2A 1766… ”";
+    const check = async (headline: string) => {
+      setPageRenderer(async () => new Response('<html><main><h1>948 Jenkins</h1><li data-review-entry="item-920">' + headline + excerpt + '</li></main></html>'));
+      votes({"item-920":["section:5002/1"]});
+      return runCheck(db,"https://openlangford.test",path);
+    };
+    expect((await check("Bylaws")).coverage).toBeNull();
+    expect(questions()[0].passages[0].ref).toBe("section:5002");
+    expect((await check("Bylaws adopted")).coverage).toContain("Couldn’t verify:");
+    expect(questions()).toEqual([]);
+    t.document_sections.push(section(5003,minutesAt(dec),920,text.replace("1766", "1768"),2));
+    expect((await check("Bylaws")).coverage).toContain("Couldn’t verify:");
+    expect(questions()).toEqual([]);
   });
 });

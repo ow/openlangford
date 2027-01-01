@@ -1,5 +1,6 @@
-import type { Passage, PropertyPassages } from "./property-passages.server";
+import { withoutPassageLabels, type Passage, type PropertyPassages } from "./property-passages.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { excerptText } from "./property-search.server";
 import { splitLead } from "../lib/property-lead";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { bylawRecords } from "./bylaw-records.server";
@@ -58,10 +59,23 @@ export function refInContext(ref: string, context: string): boolean {
  * noticed in 2026), so the topic's title and the rest of its records do not say which one a row means. Report and
  * minutes text is left out: a report's title can be wrong, and minutes text may concern other items.
  */
-function rowSubject(text: string, records: string, itemId: number): string {
+function rowSubject(text: string, records: string, itemId: number, mention?: Map<string, Passage>): string {
   const shown = squash(text);
   if (instruments(shown).length) return shown;
-  const block = records.split(/(?=^ITEM \d+ \()/m).find((b) => b.startsWith(`ITEM ${itemId} (`)) || "";
+  const block = withoutPassageLabels(records).split(/(?=^ITEM \d+ \()/m).find((b) => b.startsWith(`ITEM ${itemId} (`)) || "";
+  // A standalone "Bylaws" mention can display a document excerpt from an
+  // omnibus item with one imported vote on a *different* file. For that
+  // excerpt alone, identify its unique attached text instead of inheriting
+  // an unrelated vote. Never infer an outcome or reinterpret a headline.
+  const excerpt = shown.match(/^Bylaws · [“"]\s*…?(.{30,}?)…?\s*[”"]$/i)?.[1];
+  if (mention && excerpt && /^ITEM \d+ \([^)]+\): (?:\d+\. )?BYLAWS$/i.test(block.split("\n")[0])) {
+    // The printed excerpt can cross a span boundary or include a flattened table.
+    const sections = new Map([...mention.values()].filter(p => p.ref.startsWith("section:") &&
+      p.heading.startsWith(`ITEM ${itemId} (`)).map(p => [p.ref, p.record.slice(p.heading.length)]));
+    const matches = [...sections.values()].filter(text => tidy(excerptText(text)).includes(tidy(excerpt)));
+    const names = matches.length === 1 ? instruments(matches[0]) : [];
+    if (names.length === 1) return shown + "\n" + names[0];
+  }
   return [shown, ...block.split("\n").filter((line, i) => i === 0 || /^\s*MOTION\b/.test(line))].join("\n");
 }
 
@@ -245,7 +259,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
           `${decision ? " (main vote: " + decision.ref + ")" : ""}: ${shown}` });
     } else if (item && mentions.includes(Number(item[1]))) {
       if (!covered.has(Number(item[1]))) { uncovered++; continue; }
-      claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1])),
+      claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1]), passages.get(e.key)),
         text: `Timeline row for meeting item ${item[1]}: ${squash(e.text)}` });
     }
   }
@@ -270,8 +284,10 @@ a DECISION line records is contradicted.
 An adopted bylaw is only that. Adopting a road closure or a rezoning does not show land was sold, transferred,
 subdivided or built on: a statement that it was needs a record that says so, and a fix must not add one. An agreement or intention to sell is not a completed sale.
 For each supported statement, return citations: the IDs printed in [cite ID] labels, not the words or brackets.
-A motion's ID follows the motion including its result; a section passage's ID precedes its words. Pick the
-smallest set establishing ALL details, including different dates or steps and any quoted report extract.
+Each passage is enclosed in [cite ID] ... [end ID]. Use that ID, not the following passage's ID.
+Use the smallest set establishing ALL details, including different dates or steps and any quoted report extract.
+If a motion just names a bylaw number, include the exact minutes passage or report linking that number to
+the subject. Do not cite neighbouring votes or background about a different application.
 For example, a vote may prove a permit was issued but not the use or the existing conditions of a building;
 cite the report(s) for those facts too. Reuse a passage for each claim it helps prove.
 An item title or notes alone are never sufficient. For votes prefer a motion with RESULT or a minutes passage

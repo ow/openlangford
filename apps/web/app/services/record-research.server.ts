@@ -208,7 +208,10 @@ async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3, l
   }
 }
 
-export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean; onIncomplete?: () => void};
+export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean; onIncomplete?: () => void;
+  /** One chance, within the existing budget, to repair unresolvable primary passage IDs. */
+  selectionError?: (finding: Pick<ResearchFinding, "citations" | "ref" | "quote">) => string | undefined;
+};
 export type ResearchFinding = { verdict: "supported" | "contradicted" | "not_found"; quote: string | null; ref: string | null;
   explanation: string; steps: number; citations?: string[] };
 
@@ -349,7 +352,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
     return null;
   });
   if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
-  let rejectedSearch = false;
+  let rejectedSearch = false, retriedSelection = false;
   for (let turn = 1; turn <= maxTurns + 1; turn++) {
     if(signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) break;
     const last = turn > maxTurns || used > RESEARCH_BUDGET || (deadline !== undefined && Date.now() > deadline - FINISH_MARGIN_MS);
@@ -373,6 +376,19 @@ ${context}
 ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not searched yet."}`;
     const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1, anchor?.labelledPassages);
     reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
+    if (!last && !retriedSelection && data.finding?.verdict === "supported" && anchor?.labelledPassages &&
+        !signal?.aborted && (deadline === undefined || Date.now() < deadline - FINISH_MARGIN_MS)) {
+      const why = anchor.selectionError?.(data.finding);
+      if (why) {
+        // Reject the whole set. Do not infer a neighbouring ID or drop a
+        // competing record. The final selection still goes through every gate.
+        retriedSelection = true;
+        const feedback = `CITATION CHECK: ${why} Re-read the labelled records. Return a complete new set of exact [cite ID] ... [end ID] selectors, including proof of the subject and each claimed step. Never ignore conflicting evidence or guess an ID. Use not_found if proof is missing.`;
+        log.push(feedback);
+        used += feedback.length;
+        continue;
+      }
+    }
     if (data.finding || !data.actions.length || last) {
       if (!data.finding || rejectedSearch) onIncomplete?.();
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };

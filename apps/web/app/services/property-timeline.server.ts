@@ -7,7 +7,7 @@ import { sourceTimelineEntry, tidyQuote } from "../lib/sources";
 import { meetingPath } from "../lib/paths";
 import { getMatterReportMentions } from "./matters";
 import { sourcesFor, sourcesForMatters } from "./sources.server";
-import { addressPatterns, spokenAtItem } from "./property-search.server";
+import { addressPatterns, excerptText, spokenAtItem } from "./property-search.server";
 import { scopePropertySteps, STEP_FIELDS } from "./property-steps.server";
 
 /**
@@ -29,8 +29,7 @@ const TELLING = /\b(sale|sell|sold|dispos\w*|purchas\w*|acquir\w*|bought|owed|de
 
 /** The words around the address in a record, on one line, scored by what they tell. Exported for tests. */
 export function addressExcerpt(text: string, civic: string, before = 260, after = 700): { text: string; score: number } {
-  // Picture markers the extractor leaves in the text ("[Image 1: site plan…]") are not words anyone said.
-  const flat = text.replace(/\[Image[^\]]*\]/gi, " ").replace(/[#|*]/g, " ").replace(/\s+/g, " ").trim();
+  const flat = excerptText(text);
   const found = flat.toLowerCase().indexOf(`${civic} `.toLowerCase());
   const at = found < 0 ? 0 : found;
   // Start where the sentence holding the address starts, when that is near; otherwise at a word, never mid-word.
