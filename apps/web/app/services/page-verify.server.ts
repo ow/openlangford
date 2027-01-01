@@ -10,7 +10,7 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { checkCitations, quoteBacked, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, quoteBacked, type CitationQuestion } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -180,7 +180,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
       for (const t of (loose.get(item.meeting_id) || []).filter(t => namesSubject(t.text))) {
         const flat = t.text.replace(/\s+/g, " ");
         const before = shown.get(flat);
-        if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING: the same text as given under ITEM ${before}.`);
+        if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
         else { shown.set(flat, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${flat}`); }
       }
     }
@@ -298,8 +298,9 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
         const minutes=await fetchAll<any>((from,to)=>supabase.from("document_sections").select("id,agenda_item_id,section_title,section_text,documents!inner(category)")
           .in("agenda_item_id",[...adjacent]).ilike("documents.category","%minut%").order("id").range(from,to));
         const dates = new Map(outline.map(i => [i.id, (Array.isArray(i.meetings) ? i.meetings[0] : i.meetings)?.meeting_date]));
+        const titles = new Map(outline.map(i => [i.id, i.title as string | null]));
         for (const motion of neighbors) candidates.push({ ref: "motion:" + motion.id, date: dates.get(motion.agenda_item_id),
-          text: motion.text_content, result: motion.result });
+          text: motion.text_content, result: motion.result, title: titles.get(motion.agenda_item_id) });
         for (const section of minutes) candidates.push({ ref: "section:" + section.id, date: dates.get(section.agenda_item_id),
           text: section.section_text });
         neighborhood = "SAME-MEETING NEIGHBOR ITEMS (index only, not evidence): " +
@@ -313,9 +314,16 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
         const blocks=await Promise.all(keys.map(identifier=>tool.call("history",{identifier, includeMotionText: true}) as Promise<any>));
         historyIncomplete=identifiers.length > keys.length || blocks.some(b=>b.incomplete||b.next);
         const sections = new Map<number, string>();
+        // A motion found by the bylaw's number is read under the title of the item it is filed under, as everywhere
+        // else: that title prints the stage, and a FIRST READING title over a motion to adopt is not an adoption.
+        const found = blocks.flatMap(b => b.rows).filter((row: any) => row.kind === "motions" && row.motionText && !ids.includes(Number(row.item?.split(":")[1])));
+        const filedUnder = [...new Set(found.map((row: any) => Number(row.item?.split(":")[1])).filter(Boolean))];
+        const filedTitles = new Map((filedUnder.length ? await fetchAll<{ id: number; title: string | null }>((from,to) => supabase.from("agenda_items")
+          .select("id,title").in("id", filedUnder).order("id").range(from,to)) : []).map(i => [i.id, i.title]));
         for (const row of blocks.flatMap(b => b.rows)) {
           if (ids.includes(Number(row.item?.split(":")[1]))) continue;
-          if (row.kind === "motions" && row.motionText) candidates.push({ ref: row.ref, date: row.date, text: row.motionText, result: row.result });
+          if (row.kind === "motions" && row.motionText) candidates.push({ ref: row.ref, date: row.date, text: row.motionText, result: row.result,
+            title: filedTitles.get(Number(row.item?.split(":")[1])) });
           if (row.kind === "minutes" && row.date && /^section:\d+$/.test(row.ref) && !records.text.includes(`(${row.ref};`)) {
             sections.set(Number(row.ref.slice(8)), row.date);
           }
@@ -430,20 +438,33 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   reviewTrace("page_verify", result.data.verdicts.map(({ id, verdict }) => ({ id, verdict })));
   const byId = new Map(input.claims.map((c) => [c.id, c]));
   const supported = result.data.verdicts.filter(v => v.verdict === "supported" && byId.has(v.id));
-  const initialSupport = await checkCitations(supported.map(v => {
-    const claim = byId.get(v.id)!;
+  /** The records a statement may be proved or corrected from. */
+  const ownRecord = (claim: Claim) => {
     // An item-specific assertion may not borrow a quote from an unrelated
     // neighbour or from another year's record. The blind gate also sees the
     // exact passage and has to establish its relation to the claim.
     const itemId = claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1];
     // On an address page a statement is proved from its own proposal's records, never another's.
-    const record = claim.context ? input.contexts?.get(claim.context) ?? "" : itemId ? input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
-      .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "" : input.records;
-    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const, subject: claim.subject};
-  }));
-  const priority = (verdict: string) => verdict === "contradicted" ? 0 : verdict === "not_in_record" ? 1 : verdict === "cannot_check" ? 2 : 3;
+    if (claim.context) return input.contexts?.get(claim.context) ?? "";
+    if (!itemId) return input.records;
+    const block = input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
+      .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "";
+    // Minutes that name two items of one meeting are printed in full under the first and pointed to from the second.
+    // They are the second item's record as well, so a quote from them is looked for there too.
+    return block.replace(/^  MINUTES OR REPORT TEXT FROM THIS MEETING \(section:(\d+)\): the same text as given under ITEM \d+\.$/gm, (pointer, id) =>
+      input.records.split("\n").find(line => line.startsWith(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${id};`)) ?? pointer);
+  };
+  const firstCited: CitationQuestion[] = supported.map(v => {
+    const claim = byId.get(v.id)!;
+    return {id:v.id, claim:claim.text, quote:v.source, record: ownRecord(claim), relation:"supports" as const, subject: claim.subject};
+  });
+  const initialSupport = await checkCitations(firstCited);
+  // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
+  // to adopt). The rule refused it; a search may still find the step in a record that is clear.
+  const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
+  const priority = (v: { id: string; verdict: string }) => v.verdict === "contradicted" ? 0 : v.verdict === "not_in_record" || contested.has(v.id) ? 1 : v.verdict === "cannot_check" ? 2 : 3;
   const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
-    .sort((a,b) => priority(a.verdict)-priority(b.verdict));
+    .sort((a,b) => priority(a)-priority(b));
   // Page-level budget, not one unbounded loop per sentence. Four sessions with
   // two action turns and a final finding, concurrent, share one wall clock.
   // Remainders are coverage, never a pile of actionable flags.
@@ -486,12 +507,29 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       claim: `Original statement: ${byId.get(v.id)!.text}. Correction: ${v.fix}`,
     }] : [])];
   });
+  // The search found nothing, but the first reading had already quoted a carried vote from the statement's own
+  // records against it (an adoption in unattached minutes, beside a status that says "one step from final
+  // approval"). That citation is kept when it is exact: the motion's words with its printed result, read by rule as
+  // a decision on a named bylaw or file, found in one record of the statement's own. It then faces the same blind
+  // judge as a search's citation, for the contradiction and for the fix. Anything less stays unverified as before.
+  const firstReading = new Map<string, { quote: string; ref: string | null; explanation: string }>();
+  for (const [i, v] of doubted.entries()) {
+    const found = findings[i].finding;
+    if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
+    const claim = byId.get(v.id)!;
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: claim.subject, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    if (!carriedDecision(proof)) continue;
+    firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
+    questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
+      claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
+  }
   const proofs = await checkCitations(questions);
   const flags: PageFlag[] = doubted.flatMap<PageFlag>((v, i) => {
     const claim = byId.get(v.id)!;
-    const found = findings[i].finding;
+    const kept = firstReading.get(v.id);
+    const found = kept ? { verdict: "contradicted" as const, ...kept } : findings[i].finding;
     const verified = proofs.get(v.id) === "states";
-    reviewTrace("research_verdict", { id: v.id, verdict: found?.verdict ?? "not_found", verified, ref: found?.ref ?? null });
+    reviewTrace("research_verdict", { id: v.id, verdict: found?.verdict ?? "not_found", verified, ref: found?.ref ?? null, ...(kept ? { from: "first_reading" } : {}) });
     if (verified && found?.verdict === "supported") return [];
     const contradicted = verified && found?.verdict === "contradicted";
     if (!contradicted) return [];
@@ -499,12 +537,16 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     return [{
       key: claim.key, problem: "unsupported" as const, verdict: null,
       ...(v.fix && proofs.get(v.id + ":fix") === "states" ? { fix: v.fix } : {}),
-      reason: `Contradicted by the record: ${explanation} The record says: “${found.quote}” (${found.ref}).`,
+      reason: `Contradicted by the record: ${explanation} The record says: “${found.quote}”${found.ref ? ` (${found.ref})` : ""}.`,
       excerpt: claim.text,
       research: { verdict: "contradicted" as const, explanation, quote: found.quote, ref: found.ref, verified: true },
     }];
   });
   const unverified = pending.length - doubted.filter(v => proofs.get(v.id) === "states").length;
+  // Say why, when a statement stays unverified because its record disagrees with itself: a count alone reads as
+  // "not looked at", and this one needs a person to read the minutes.
+  const unsettled = [...new Set(pending.filter(v => contested.has(v.id) && proofs.get(v.id) !== "states").map(v => contested.get(v.id)!))];
+  if (unsettled.length) warn(`The record disagrees with itself and proves neither step (${unsettled.join("; ")}). An editor has to settle it.`);
   const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
   const checkedCount = input.claims.length - missingVerdicts;
   reviewTrace("verification_coverage", { checked: checkedCount, researched: doubted.length, budgetSkipped: pending.length - doubted.length, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });

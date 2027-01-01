@@ -89,6 +89,22 @@ node node_modules/.verify-input.mjs /properties/2895-west-shore-parkway --page >
 jq '{state, not_compared_because, incomplete, page_entries, claims: [.claims[] | {id, context}], contexts: (.contexts | keys)}' /tmp/verify-input.json
 ```
 
+## Topic and meeting pages in the quick check
+
+The quick Check of a topic or a meeting page asks a model whether a quoted passage proves a statement. Two gaps are closed by rule in `citation-gate.server.ts`, for every page kind.
+
+**A record that disagrees with itself proves neither step.** Motion 7188 says "That Council adopt Bylaw No. 1596", carried, under an item title ending "(FIRST READING)". `contestedStep` refuses that passage before any model is asked, whether it is offered to support a statement, to contradict one or to ground a correction. It is exact on purpose:
+
+* The passage's own words must take an adoption or a reading on a named bylaw, and the same record must print another stage for that bylaw over it: the item's title over a motion row, or the minutes' own heading over a motion in minutes text. The same step on the same bylaw elsewhere in that record is held to it too, so the motion row is refused when only that night's minutes print the stage.
+* The statement must say a step happened (adopted, a reading, passed, approved, in force) and, if it names bylaws, name that one. "Carried" on the motion's badge, a public hearing directed in the same item, and another bylaw on the same agenda go to the model as before.
+* Minutes text inside an item's records may concern other items, so it is read under its own headings and never under the item's title.
+* A refused statement is searched ahead of statements the verifier merely left without a quote. If nothing clear is found it stays unverified and the coverage note names the record ("ITEM 7000 (2015-10-19): the heading over this motion says FIRST READING, and the motion under it adopts Bylaw 1596"). Nothing is flagged on the strength of either side. A clean later adoption (motion 3683 under "(ADOPTION)") still proves its own row and can still correct the earlier one.
+* A motion found by a bylaw's number at another item now carries that item's title into the Studio chronology, so the same rule reads it there.
+
+**A carried vote the verifier was given survives a search that misses it.** The verifier could quote "That Council adopt Bylaw 1891. CARRIED." from the unattached minutes against a status of "one step from final approval", and the flag was still lost whenever the follow-up search returned nothing: only a search's citation could raise one. The verifier's own citation is now kept when it is exact (`carriedDecision`): the motion's words with its printed result, read by rule as a decision on a named bylaw or file, in one record of the statement's own, with nothing in that record printing another stage over it. It then goes to the same blind judge as a search's citation, once for the contradiction and once for the fix. A paraphrase, a passage that is not in the records, a proposal, and a carried motion that names no bylaw or file (a budget approval) are not kept; those still depend on the search.
+
+Minutes that name two items of one meeting are printed once and pointed to from the second item. The pointer now names its section, and a statement about the second item can be proved from that text.
+
 ## Rollout order
 
 1. Run the census on production and send back `.summary`, `.unattached_minutes.totals` and `.review_sample`. Hand-check the samples.
@@ -101,9 +117,11 @@ The first rules (`legislative-decisions-v1`) ran on production on 2026-12-31 and
 
 The v2 rules ran on 2027-01-01: 89 unlinked adoptions, 553 attached, 39 consents held back, 5 heading conflicts, 14 bylaws with more than one adoption date. The consent cases were gone. Section 42150 was still missed, and Bylaws 1596 and 1597 were reported as adopted on October 19, 2015 beside their real 2016 adoptions. The reader found no motion in the Markdown minutes of those years, which print `**Carried.**`, and motion rows 7188 and 7189 were never compared with their item titles.
 
-The v3 rules read that layout, read motion rows under their item's title, and spread a conflict to the other record of the same step. They are tested on the stored text of section 42150 and have not been run on production. Expect the conflict count to rise and the multi-date count to fall.
+The v3 rules read that layout, read motion rows under their item's title, and spread a conflict to the other record of the same step. They are tested on the stored text of section 42150.
 
-Before step 2, rerun the census with v3 and check:
+The v3 rules ran on 2027-01-01: 93 unlinked adoptions (one with another adoption date), 28 conflicting records, 8 bylaws with more than one adoption date, 10,885 decisions in 4,169 unattached sections and 198 unread outcomes. Motions 7188 and 7189 and section 42150 were reported as conflicts; Bylaw 1597 stands on February 15, 2016 (motion 303) and Bylaw 1596 on May 16, 2016 (motion 3683); Bylaw 1481 stands on October 7, 2013.
+
+The checks to repeat on each run:
 
 ```bash
 jq '.rule_version, .summary.unlinked_adoptions, .summary.unlinked_adoptions_with_another_adoption_date, .summary.guarded, .summary.record_conflicts' /tmp/record-census.json
@@ -115,7 +133,25 @@ jq '.guarded.consent_to_another_body' /tmp/record-census.json
 jq '.review_sample.unlinked_adoptions' /tmp/record-census.json
 ```
 
-The heading rule has one real section behind it in this repository (42150). The parser inventory carries no headings, so its error rate is unknown until the conflict list above is read by hand. The bold and own-line outcome forms will raise `unattached_decisions`; compare the totals with the v2 run.
+### Which headings conflict falsely
+
+Before the heading rule was given to the quick Check it was measured on the text in this repository (kept as `test_stage_headings_over_the_inventory_conflict_only_where_the_minutes_do` in `apps/pipeline/tests/ledger/test_census.py`). The parser inventory (`research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json`) keeps the text after each outcome, which is the heading over the next motion, and `remaining-source-reconciliation-census.json` keeps 2,746 stored motions with their item titles.
+
+| Source | Adoption or reading claims under a printed stage | Conflicts under v3 | False |
+| --- | --- | --- | --- |
+| Native minutes, 4,660 motions | 1,149 | 5 | 2 |
+| Stored motion rows under item titles | 492 | 0 | 0 |
+
+The three real ones are May 2, 2016: "(ADOPTION)" over carried motions that give Bylaws 1628, 1629 and 1630 first reading. The two false ones are fixed in `legislative-decisions-v4`, in both rule sets, with the real text as shared fixtures:
+
+* A scan joined the words in "(SECOND, THIRD READINGS ANDADOPTION)" over a motion that gives the readings and adopts (Bylaw 2058, September 6, 2022). The heading is now read as printing adoption.
+* A heading for Bylaw 2138 "(ADOPTION)" sat over a motion on Bylaw 2139 (August 21, 2023; item 12.4 is missing from the text). A heading that names only other bylaws is no longer compared with the motion.
+
+Nineteen motions that rescind a reading under a stage heading, and fifteen stored motions that give a reading "as amended" or a "new" reading, raise no conflict. Sixteen stored titles print the stage on a later line; the quick Check prints a title's first line only, so those are not compared.
+
+Seven native motions sit under a heading that names only another bylaw. Three follow a gap in the lettering, so text was lost. Four look like a misprinted number in the minutes: on April 1, 2019 "a) BYLAW NO. 1784 … (ADOPTION)" is followed by "That Council adopt Bylaw No. 1794" and then "b) BYLAW NO. 1785"; the others are Bylaws 1848 under 1876 (November 18, 2019), 1855 under 1885 (August 17, 2020) and 1672 under 1682 (April 3, 2017). The rules still read those as decisions on the number the motion prints. They are not marked as conflicts, because the text cannot tell a misprint from a gap, and three of the seven would be false.
+
+Before step 2, rerun the census with v4. Expect a few fewer heading conflicts and no other change.
 
 `MATTER_INVESTIGATOR_SHADOW` stays off. See [matter-investigation.md](matter-investigation.md).
 

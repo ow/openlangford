@@ -136,7 +136,7 @@ describe("itemRecords and the meeting's minutes", () => {
       { id: 975, meeting_id: 73, title: "Public Hearing Policy - Presentation", meetings: { meeting_date: "2020-01-20" } }] };
     const { text } = await itemRecords(fakeSupabase(both), [973, 975]);
     expect(text.match(/That Council approve Council Policy/g)).toHaveLength(1);
-    expect(text).toContain("MINUTES OR REPORT TEXT FROM THIS MEETING: the same text as given under ITEM 973.");
+    expect(text).toContain("MINUTES OR REPORT TEXT FROM THIS MEETING (section:5132): the same text as given under ITEM 973.");
   });
 });
 

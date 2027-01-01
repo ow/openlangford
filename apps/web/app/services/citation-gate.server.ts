@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
-import { bylawNumbers, instruments } from "./record-decisions.server";
+import { atomicClaims, blockClaims, bylawNumbers, decisionBlocks, instruments, motionClaims, recordTitle, type AtomicClaim } from "./record-decisions.server";
 import { reviewTrace } from "./review-trace.server";
 
 /** A citation must exist in a primary record AND actually establish the claim it is offered for.
@@ -45,8 +45,8 @@ export function quoteBacked(quote: string | null | undefined, record: string): b
 
 /** Group duplicate views of the same source by its canonical ref. Two different refs remain
  * ambiguous; the same ITEM and RECORD item:n are not two independent sources. */
-function citationHeadings(q: CitationQuestion): string[] {
-  if (q.heading) return [q.heading];
+function citations(q: CitationQuestion): { ref: string | null; heading: string }[] {
+  if (q.heading) return [{ ref: null, heading: q.heading }];
   const chunks = q.record.split(SPLIT);
   const hits: { ref: string; container: string; heading: string }[] = [];
   for (const chunk of chunks) {
@@ -82,7 +82,16 @@ function citationHeadings(q: CitationQuestion): string[] {
     const ref = hit.ref === hit.container && aliases.length === 1 ? aliases[0] : hit.ref;
     if (!headings.has(ref)) headings.set(ref, hit.heading);
   }
-  return [...headings.values()];
+  return [...headings].map(([ref, heading]) => ({ ref: /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref) ? ref : null, heading }));
+}
+const citationHeadings = (q: CitationQuestion): string[] => citations(q).map((c) => c.heading);
+
+/** The one record a quote is found in, as a ref ("section:11654", "motion:12", "item:6206"). Null when the quote is
+ * in no record, in more than one, or in a record the tools give no ref for. */
+export function citationRef(q: CitationQuestion): string | null {
+  if (!quoteBacked(q.quote, q.record)) return null;
+  const found = citations(q);
+  return found.length === 1 ? found[0].ref : null;
 }
 
 const SPLIT = /(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |DATED BYLAW |BYLAW COPY \(|SOURCE ))/m;
@@ -134,6 +143,100 @@ export function differentFile(q: CitationQuestion): string | null {
   return reason;
 }
 
+// A motion as the tools print it: "MOTION: … | RESULT: CARRIED | …" in an item, "… | RESULT: CARRIED" in a
+// cross-filed motion, or the wording with "RESULT: CARRIED" on the next line in a motion read on its own.
+const MOTION_TEXT = /^\s*(?:MOTION(?: motion:\d+)?:\s*)?([\s\S]*?)\s*(?:\|\s*|\n\s*)RESULT:\s*([A-Za-z ]+?)\s*(?:[|;(\n]|$)/;
+const STEP = (claim: AtomicClaim) => claim.kind === "adopted" || claim.kind === "reading";
+/** Words by which a statement says a bylaw passed a stage. A statement without them is about something else. */
+const SAYS_A_STEP =
+  /\b(?:adopt\w*|readings?|pass(?:e[sd]|ing|age)?|enact\w*|approv\w+|in\s+force|into\s+(?:force|effect)|took\s+effect|became\s+law)\b/i;
+
+/** The adoptions and readings one record takes while its own heading, or its agenda item's title, prints another
+ * stage for the same bylaw. A motion row is read under its item's title; minutes text under its own headings only,
+ * because the minutes an item block carries may concern other items. */
+function contestedIn(chunk: string): AtomicClaim[] {
+  const [head, ...rest] = chunk.split("\n");
+  const body = rest.join("\n");
+  // An address page's rule-read line says so itself.
+  const marked = /^RECORD \S+ \(.*?RECORD CONFLICT, not proof of either step \((.*?)\) on [^,]+, read by rule: .*?\): "(.*)"\s*$/.exec(head);
+  if (marked) return atomicClaims(marked[2], null).filter(STEP).map((claim) => ({ ...claim, conflict: marked[1] }));
+  const title = recordTitle(head);
+  // A motion read on its own is one motion under its item's title. An item holds several parts.
+  const alone = /^(?:MOTION \d+ \(|Motion at )/.test(head);
+  const claims: AtomicClaim[] = [];
+  for (const part of alone ? [body] : body.split(PARTS)) {
+    if (/^\s*(?:NOTES |VIDEO TRANSCRIPT)/.test(part)) continue;
+    const motion = title !== null && (alone || /^\s*MOTION/.test(part)) ? MOTION_TEXT.exec(part) : null;
+    if (motion) claims.push(...motionClaims(motion[1], motion[2], title));
+    else claims.push(...decisionBlocks(part).flatMap((block) => (block.body ? blockClaims(block) : [])));
+  }
+  return claims.filter((claim) => STEP(claim) && claim.conflict);
+}
+
+/** The adoptions and readings a passage's own words take, whether or not it prints a result. */
+function quotedSteps(quote: string): AtomicClaim[] {
+  const blocks = decisionBlocks(quote).filter((block) => block.body);
+  const wording = quote.replace(/\s*(?:\|\s*|\n\s*)RESULT:[\s\S]*$/, "");
+  return (blocks.length ? blocks.map((block) => block.body!) : [wording]).flatMap((text) => atomicClaims(text, null)).filter(STEP);
+}
+
+/** The record a passage is in and the step in it that the record contradicts, whatever the passage is offered for. */
+function contestedPassage(q: CitationQuestion): { where: string; claim: AtomicClaim; names: string[] } | null {
+  if (!q.quote) return null;
+  const quoted = quotedSteps(q.quote);
+  if (!quoted.length) return null;
+  const chunks = q.heading ? [q.record] : q.record.split(SPLIT).filter((chunk) => quoteBacked(q.quote, chunk));
+  for (const chunk of chunks) {
+    for (const claim of contestedIn(chunk)) {
+      // The same step: the same kind on the same bylaw and, for a reading, a stage in common.
+      const names = claim.instruments.filter((name) => quoted.some((step) => step.kind === claim.kind && step.instruments.includes(name) &&
+        (claim.kind !== "reading" || !claim.stages.length || !step.stages.length || step.stages.some((stage) => claim.stages.includes(stage)))));
+      if (!names.length) continue;
+      const head = chunk.split("\n", 1)[0];
+      return { where: /^(?:(?:ITEM|MOTION|SECTION) \d+ \([^)]*\)|RECORD \S+|Motion at [^:]*|Agenda item \d+)/.exec(head)?.[0] ?? head.slice(0, 80), claim, names };
+    }
+  }
+  return null;
+}
+
+/**
+ * Why a passage cannot settle a statement about a bylaw's adoption or reading: the passage is a motion that takes
+ * the step, and the record it is in prints a different stage over it (a "(FIRST READING)" heading or item title
+ * over "That Council adopt Bylaw No. 1596"). The record disagrees with itself, so it proves neither step, supports
+ * no correction, and needs a person. The same step on the same bylaw elsewhere in that record is held to it too.
+ *
+ * Exact cases only. Null when the passage names no bylaw, takes another step, or only proposes one; when the
+ * statement says nothing of a step, or names only other bylaws; and when the record prints no stage. Those go to
+ * the blind judge as before, and so does every other passage from the same item.
+ */
+export function contestedStep(q: CitationQuestion): string | null {
+  const statement = q.subject ?? q.claim;
+  if (!SAYS_A_STEP.test(statement)) return null;
+  const found = contestedPassage(q);
+  if (!found) return null;
+  const about = instruments(statement).filter((name) => name.startsWith("Bylaw "));
+  if (about.length && !about.some((name) => found.names.includes(name))) return null;
+  const { claim } = found;
+  const step = claim.kind === "adopted" ? "adopts" : `gives ${claim.stages.length ? claim.stages.join(", ") + " reading" : "a reading"} to`;
+  return `${found.where}: ${claim.conflict}, and the motion under it ${step} ${found.names.join(", ")}`;
+}
+
+/**
+ * Whether a passage is, read by rule, a carried decision on a named bylaw or permit file: the operative words, the
+ * bylaw or file, and a printed result that passes, with no condition attached and nothing in its record printing
+ * another stage over it. Such a passage is exact enough to keep when a later search fails to find it again.
+ */
+export function carriedDecision(q: CitationQuestion): boolean {
+  if (!q.quote || !quoteBacked(q.quote, q.record) || contestedPassage(q)) return false;
+  // An address page's rule-read line prints the result beside the motion's words, not inside them. The whole of
+  // such a line's quotation, marked DECISION, is one.
+  const line = (chunk: string) => /^RECORD \S+ \([^;\n]*; DECISION on [^\n]*?\): "(.*)"\s*$/.exec(chunk.split("\n", 1)[0])?.[1];
+  if (q.record.split(SPLIT).some((chunk) => { const words = line(chunk); return !!words && normalizeCitation(words) === normalizeCitation(q.quote!); })) return true;
+  const motion = MOTION_TEXT.exec(q.quote);
+  const claims = [...decisionBlocks(q.quote).flatMap((block) => (block.body ? blockClaims(block) : [])), ...(motion ? atomicClaims(motion[1], motion[2]) : [])];
+  return claims.some((claim) => claim.decided);
+}
+
 /** A carried motion to consider or recommend adoption is not adoption. This guard is deliberately
  * limited to clear procedural wording; the blind judge handles all other stage distinctions. */
 export function onlyProposes(quote: string, claim: string) {
@@ -147,10 +250,13 @@ export function onlyProposes(quote: string, claim: string) {
  * call; an absent, malformed, duplicate or unreturned verdict never authorizes a correction. */
 export async function checkCitations(questions: CitationQuestion[], signal?: AbortSignal): Promise<Map<string, CitationVerdict>> {
   const verdicts = new Map<string, CitationVerdict>();
+  const conflicts = new Map(questions.map(q => [q, contestedStep(q)]));
   const candidates = questions.filter(q => {
     if (!quoteBacked(q.quote, q.record) || citationHeadings(q).length !== 1) { verdicts.set(q.id, "does_not_state"); return false; }
     // Decided by rule, for every relation: a passage about another permit neither supports nor contradicts this one.
     if (differentFile(q)) { verdicts.set(q.id, "does_not_state"); return false; }
+    // Decided by rule, for every relation: a record that disagrees with itself about a step proves neither side.
+    if (conflicts.get(q)) { verdicts.set(q.id, "does_not_state"); return false; }
     if ((q.relation ?? "supports") === "supports" && onlyProposes(q.quote!, q.claim)) {
       verdicts.set(q.id, "only_proposes"); return false;
     }
@@ -178,6 +284,6 @@ ${JSON.stringify(candidates.map(q => ({ id: q.id, relation: q.relation ?? "suppo
       for (const q of candidates) verdicts.set(q.id, "does_not_state");
     }
   }
-  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id), ...(differentFile(q) ? { different_file: differentFile(q) } : {}) })));
+  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id), ...(differentFile(q) ? { different_file: differentFile(q) } : {}), ...(conflicts.get(q) ? { record_conflict: conflicts.get(q) } : {}) })));
   return verdicts;
 }

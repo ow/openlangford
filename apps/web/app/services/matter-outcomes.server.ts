@@ -38,7 +38,8 @@ export function legislativeIdentifiers(text: string): string[] {
     ...Array.from(text.matchAll(/\bbylaw\s*(?:no\.?\s*|#\s*)?(\d{3,5})\b/gi), m => "Bylaw " + m[1]),
   ])].filter(key => key !== "Bylaw 300");
 }
-export interface CandidateRecord { ref: string; date: string | null; text: string; result?: string | null }
+/** `title` is the agenda item a motion is filed under. It prints the stage ("… (FIRST READING)"), which the motion's own words do not. */
+export interface CandidateRecord { ref: string; date: string | null; text: string; result?: string | null; title?: string | null }
 
 /** Never turn a SEARCH preview or mere proximity into a quotable event. Admit only
  * whole motions/minutes explicitly naming one of this matter's identifiers. Keep
@@ -54,7 +55,9 @@ export function crossFiledEvidence(keys: string[], candidates: CandidateRecord[]
     seen.add(c.ref);
     const body = c.text.replace(/\s+/g, " ").trim() +
       (source[1] === "motion" ? " | RESULT: " + (c.result || "not recorded") : "");
-    const record = `${source[1].toUpperCase()} ${source[2]} (${c.date}): Cross-filing candidate for ${identifiers.join(", ")}; verify the same subject and action\n  ${body}\n\n`;
+    // The citation gate reads the item title from this heading line (record-decisions.server.ts); a heading is never quotable.
+    const filed = source[1] === "motion" && c.title ? `. Its agenda item: ${c.title.replace(/\s+/g, " ").trim()}` : "";
+    const record = `${source[1].toUpperCase()} ${source[2]} (${c.date}): Cross-filing candidate for ${identifiers.join(", ")}; verify the same subject and action${filed}\n  ${body}\n\n`;
     if (text.length + record.length > 80_000) { incomplete = true; continue; }
     text += record;
   }
