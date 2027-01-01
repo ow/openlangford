@@ -8,6 +8,9 @@ export const PropertyCitations = z.array(z.string()).describe(
 export type Passage = {
   ref: string; selector?: string; heading: string; record: string; quote: string;
   meetingId?: number;
+  /** Exact ordinary paragraphs outside the operative votes in mixed
+   * minutes. Internal provenance used to distinguish reported facts. */
+  nonOperativeProse?: string[];
   /** Additional primary text identifying a short, numbered vote. Never supplies a result. */
   identity?: { selector: string; heading: string; passage: string; kind: "same_vote" | "same_file" }[];
   /** Actual item titles/motion rows linked to this section at its meeting.
@@ -18,19 +21,41 @@ export type PropertyPassages = Map<string, Map<string, Passage>>;
 
 export const withoutPassageLabels = (text: string) => text.replace(/\[(?:cite|end) (?:motion|section):\d+(?:\/\d+)?\]/g, "");
 
+/** Original document formatting separates a factual report paragraph
+ * from the title, mover/seconder labels and the operative resolution.
+ * Use the exact primary paragraphs only, not semantic keyword guesses. */
+function nonOperativeParagraphs(raw: string): string[] {
+  const blocks = decisionBlocks(raw);
+  if (!blocks.length || blocks.some(b=>!b.body)) return [];
+  const ordinary: string[] = [];
+  let from = 0;
+  for (const block of blocks) {
+    ordinary.push(raw.slice(from,block.start));
+    from = block.end;
+  }
+  ordinary.push(raw.slice(from));
+  return ordinary.flatMap(text=>text.split(/\n[ \t]*\n/)).map(text=>text.trim()).filter(text=>
+    text.length && !/^\s*(?:#{1,6}\s|\[Image|\*{0,2}(?:MOVED|SECONDED)|COUNCILLOR\b|MAYOR\b|["“])/i.test(text) &&
+    !/(?:^|\n)\s*\*{0,2}(?:MOVED|SECONDED)\b/i.test(text) && /[\p{L}\p{N}]/u.test(text)
+  ).map(tidy);
+}
+
 /** Give the verifier a handle on an actual primary passage, not on its own transcription.
  * Keep the motion with its printed result. In minutes put a break AFTER each outcome so
  * a vote from the next motion cannot supply the result. All of the text still goes to the
  * verifier; selection is by the model, not keyword matching or a list of preferred votes. */
-export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = [], meetingId?: number): string {
+export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = [], meetingId?: number, rawText = text): string {
   if (!index || !text) return text;
   const motion = ref.startsWith("motion:");
   const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
+  const prose = motion ? [] : nonOperativeParagraphs(rawText);
   const add = (id: string, quote: string) => {
     const previous = index.get(id);
     const same = previous?.ref === ref && previous.meetingId === meetingId && previous.heading === heading && previous.record === record && previous.quote === quote;
     const linked = [...new Set([...(same ? previous.conflictRecords ?? [] : []), ...conflictRecords])];
-    index.set(id, { ref, selector: id, heading, record, quote, meetingId, ...(linked.length ? { conflictRecords: linked } : {}) });
+    const nonOperativeProse = prose.filter(p=>tidy(quote).includes(p));
+    index.set(id, { ref, selector: id, heading, record, quote, meetingId,
+      ...(nonOperativeProse.length ? {nonOperativeProse} : {}), ...(linked.length ? { conflictRecords: linked } : {}) });
     // The id used to follow a motion but precede a section. In consecutive
     // votes that made the *next* selector look like the previous vote's ID.
     return `[cite ${id}] ${motion ? "MOTION: " : ""}${quote} [end ${id}]`;
@@ -123,7 +148,7 @@ export function citedPassages(index: PropertyPassages, context: string | undefin
     });
     // The same source can appear in several proposal contexts: its primary
     // text/provenance (not the enclosing context) determines identity.
-    const identity = (p: Passage) => JSON.stringify([p.ref, p.meetingId, p.quote, p.heading, p.record]);
+    const identity = (p: Passage) => JSON.stringify([p.ref, p.meetingId, p.quote, p.heading, p.record, p.nonOperativeProse ?? []]);
     const unique = new Map(hits.filter(h => !context || h.key === context).map(({found}) => [identity(found), found]));
     if (unique.size !== 1) {
       const identifier = /^(?:section|item|motion|source|bylaw):\d{1,12}(?:\/\d{1,8})?$/.test(id);

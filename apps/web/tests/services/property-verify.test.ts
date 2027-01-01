@@ -1117,7 +1117,7 @@ it.each([
     return {data:{findings}};
   });
   const result=await page.check();
-  expect(seen).toBe(1);
+  expect(seen).toBe(["closure","agreement"].includes(fixture.id)?0:1);
   if(["completed","not_claimed"].includes(fixture.state))expect(result.coverage).toBeNull();
   else if(fixture.state==="timeout")expect(result.coverage).toContain("Coverage incomplete: Independent citation verification did not finish");
   else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
@@ -1160,7 +1160,8 @@ it("checks a rewritten property lead using freshly scoped primary passages and t
       throw new Error("unexpected call");
     });
     expect((await recheckPropertyFix(db,"2895-west-shore-parkway",claims)).get("lead")?.verdict).toBe(fixture.expected);
-    expect(json.mock.calls.map(([c])=>c.schemaName)).toEqual(["page_recheck","citation_entailment","property_completion"]);
+    if(fixture.state==="completed")expect(json.mock.calls.map(([c])=>c.schemaName)).toEqual(["page_recheck","citation_entailment","property_completion"]);
+    else expect(json.mock.calls.map(([c])=>c.schemaName)).not.toContain("property_completion");
   }
 });
 
@@ -1218,4 +1219,82 @@ it("a completed secondary negative action judgment becomes a note, not an incomp
   const result=await page.check();
   expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
   expect(result.flags).toEqual([]);
+});
+
+it("accepts a separately recorded completion paragraph in minutes, not the operative vote or heading",async()=>{
+  const factual="The transfer was registered when the registrar processed the deed on June 29.";
+  const wrongHeading="### The transfer was registered on June 29";
+  for(const realFact of [true,false]){
+    const raw=(realFact?"### Registration report\n\n"+factual:wrongHeading)+"\n\nMOVED BY: A\nSECONDED: B\n\nThat Council receive the report.\n\nCARRIED.";
+    const t=tables({document_sections:[...document_sections,section(99991,minutes,2486,raw,4)]});
+    const claim="The transfer was registered on June 29.";
+    t.properties[0].meta.summary=claim;
+    const page=await renderLot(fakeSupabase(t));
+    answer(honest({"lead-0":{verdict:"supported",citations:["section:99991/1"],source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const response=await prior(call);
+      const payload=call.prompt.includes("CASES\n")?JSON.parse(call.prompt.split("CASES\n")[1]):null;
+      if(call.schemaName==="citation_entailment"){
+        const q=payload.find((c:Row)=>c.id==="lead-0");
+        if(q)response.data.verdicts.find((v:Row)=>v.id===q.id).proof=[
+          {fact:claim,selector:"section:99991/1",quote:realFact?factual:"The transfer was registered on June 29",
+            effect:"completed_event",instrument:null,readings:[]},
+        ];
+      }
+      if(call.schemaName==="property_completion"){
+        for(const c of payload.cases)if(c.id==="lead-0")Object.assign(response.data.findings.find((v:Row)=>v.id===c.id),
+          {classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
+      }
+      return response;
+    });
+    const result=await page.check();
+    if(realFact)expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(result.flags).toEqual([]);
+  }
+});
+
+it("recognizes a loose same-meeting notice packet by its exact leading agenda heading, not the first imported neighboring motion",async()=>{
+  const dec={...meetings.april,id:32,meeting_date:"2021-02-16"};
+  const entries=[
+    ["DVP20-0007 - 3003 Irwin Road","That Development Variance Permit No. DVP20-0007 be issued at 3003 Irwin Road."],
+    ["DVP20-0013 - 738 & 742 Walfred Road","That Development Variance Permit No. DVP20-0013 be issued at 738 and 742 Walfred Road."],
+    ["DVP20-0014 - 1995 & 2000 Hannington Road","That Development Variance Permit No. DVP20-0014 be issued at 1995 and 2000 Hannington Road."],
+    ["TU20-0007 - 1121 Bearspaw Plateau","That Temporary Use Permit No. TUP20-0007 be issued subject to the stated parking terms."],
+  ];
+  const packet=(heading:string)=>"## 9. "+heading+"\n\n"+entries.map(([title,words],i)=>
+    "### "+String.fromCharCode(97+i)+") "+title+"\n\nMOVED BY: A\nSECONDED: B\n\n"+words+"\n\nCARRIED.").join("\n\n");
+  const doc={id:32,meeting_id:32,meetings:dec,category:"Minutes"};
+  const t=tables({
+    properties:[{id:1,slug:"1121-bearspaw-plateau",address:"1121 Bearspaw Plateau",civic_number:"1121",street:"Bearspaw Plateau",meta:{}}],
+    matters:[],property_links:[{id:1,property_id:1,agenda_item_id:285,matter_id:null,hidden:false}],
+    agenda_items:[item(285,null as any,dec,"NOTICE OF INTENT")],motions:[motion(8012,285,0,dec,entries[0][1])],
+    documents:[doc],document_sections:[section(2099,doc,null,packet("NOTICE OF INTENT"),1)],
+  });
+  const db=fakeSupabase(t);
+  const path="/properties/1121-bearspaw-plateau";
+  const headline="Notice of Intent · Notices of intent were listed for several development variance permit applications and a temporary use application.";
+  const check=async(text:string,refs:string[],effect:string)=>{
+    setPageRenderer(async()=>new Response('<html><main><h1>1121 Bearspaw Plateau</h1><li data-review-entry="item-285">'+text+'</li></main></html>'));
+    answer(honest({"item-285":{verdict:"supported",citations:refs,source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const reply=await prior(call);
+      if(call.schemaName==="citation_entailment"){
+        const [c]=JSON.parse(call.prompt.split("CASES\n")[1]);
+        expect(c.omnibus).toMatchObject({address:"1121 Bearspaw Plateau",localFiles:["TUP 20-0007"],localSelectors:["section:2099/4"]});
+        reply.data.verdicts[0].proof=c.passages.map((p:Row)=>({fact:text,selector:p.selector??p.ref,
+          quote:p.passage,effect,instrument:null,readings:[]}));
+      }
+      return reply;
+    });
+    return runCheck(db,"https://openlangford.test",path);
+  };
+  expect((await check(headline,entries.map((_,i)=>"section:2099/"+(i+1)),"proposal")).coverage).toBeNull();
+  expect((await check("Council issued the permit",["motion:8012"],"issued")).coverage).toMatch(/^Coverage notes \(1\):/);
+  // A merely mentioned notice title in a different leading packet does
+  // not change the record's scope, even when nearby passages match the lot.
+  t.document_sections[0].section_text=packet("OTHER BUSINESS")+"\n\nNotice of Intent";
+  expect((await check(headline,entries.map((_,i)=>"section:2099/"+(i+1)),"proposal")).coverage).toContain("Couldn’t verify:");
 });

@@ -193,7 +193,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
       if (facts) lines.push(`  NOTES (model-extracted from report "${d.title}"): ${facts}`);
     }
     const text = sections.filter((s) => s.agenda_item_id === item.id)
-      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords, item.meeting_id)).join(" ").replace(/\s+/g, " ");
+      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords, item.meeting_id, String(s.section_text || ""))).join(" ").replace(/\s+/g, " ");
     if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
     const pattern = subjectPattern(item.title);
     const identifiers = legislativeIdentifiers(item.title ?? "");
@@ -213,7 +213,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
         // headings, NOT the item that happened to match a search. This also
         // gives the same physical passage a stable identity across contexts.
         const heading = `SECTION ${t.id} (${meeting?.meeting_date ?? "date unknown"}): Unattached ${t.minutes ? "minutes" : "report text"} of ${meeting?.title ?? "this meeting"} (may concern other items)`;
-        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords, item.meeting_id);
+        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords, item.meeting_id, t.text);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
         else { shown.set(t.id, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${labelled}`); }
       }

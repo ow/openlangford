@@ -87,11 +87,32 @@ function omnibusMention(text: string, records: string, itemId: number, index: Ma
   if (!index || instruments(text).length || instruments(heading).length || / · [“"]/.test(text)) return;
   const sections = [...index.values()].filter(p => p.ref.startsWith("section:") &&
     p.heading.startsWith(`ITEM ${itemId} (`));
-  const files = new Set(sections.flatMap(p => instruments(p.quote)));
-  if (files.size < 2) return;
   const wanted = tidy(address);
   if (!wanted) return;
-  const own = [...index.values()].filter(p => {
+  if (new Set(sections.flatMap(p => instruments(p.quote))).size < 2) {
+    // Older imports leave the full notices packet unattached. Use only
+    // a unique same-meeting section whose leading primary heading is
+    // exactly this agenda item, with multiple subitems and our address.
+    // A later mention of the title or an adjacent section is not enough.
+    const title = heading.match(/^ITEM \d+ \([^)]+\):\s*(.+)$/)?.[1];
+    const date = heading.match(/\((\d{4}-\d{2}-\d{2})\)/)?.[1];
+    if (title && date) {
+      const escaped = title.replace(/[.*+?^\${}()|[\]\\]/g,"\\$&");
+      const start = new RegExp("^\\s*#{1,6}\\s+(?:\\d+(?:\\.\\d+)*\\.?\\s+)?" + escaped + "(?=\\s+#{1,6}\\s+)","i");
+      const groups = new Map<string,Passage[]>();
+      for (const p of index.values()) {
+        if (!p.heading.startsWith(`SECTION ${p.ref.slice(8)} (${date}): Unattached minutes `) ||
+            !start.test(p.record.slice(p.heading.length))) continue;
+        groups.set(p.ref,[...(groups.get(p.ref) ?? []),p]);
+      }
+      const matches = [...groups.values()].filter(group=>
+        new Set(group.flatMap(p=>instruments(p.quote))).size >= 2 &&
+        group.some(p=>tidy(p.quote).includes(wanted)));
+      if (matches.length === 1) sections.push(...matches[0]);
+    }
+  }
+  if (new Set(sections.flatMap(p => instruments(p.quote))).size < 2) return;
+  const own = [...sections,...[...index.values()].filter(p=>p.ref.startsWith("motion:") && p.heading.startsWith(`ITEM ${itemId} (`))].filter(p => {
     const source = tidy(p.quote);
     const at = source.indexOf(wanted);
     return instruments(p.quote).length <= 1 && at >= 0 && (at === 0 || !/\w/.test(source[at - 1])) &&
@@ -258,7 +279,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
       const title = squash(topics.find((t) => t.id === row.matter_id)?.title);
       const context = "matter-" + row.matter_id;
       const { outcome, decisive } = timelineDecision(row.motions);
-      const badge = /^(Passed|Defeated|Postponed) · /.exec(squash(e.text));
+      const badge = /^(Passed|Defeated|Postponed|Amendment passed|Amendment defeated|Deferral defeated) · /.exec(squash(e.text));
       const vote = decisive && passages.get(context)?.get("motion:" + decisive.id);
       let decision: Claim["decision"];
       let shown = squash(e.text);
@@ -279,7 +300,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
           }
         }
       }
-      const displayedVote = /^(Passed|Defeated|Postponed) · /.exec(shown);
+      const displayedVote = /^(Passed|Defeated|Postponed|Amendment passed|Amendment defeated|Deferral defeated) · /.exec(shown);
       const timeline = displayedVote ? { badge: displayedVote[1], narrative: shown.slice(displayedVote[0].length) } : undefined;
       claims.push({ id: e.key, key: e.key, context, decision, timeline, subject: rowSubject(shown, contexts.get(context) || "", row.id),
         text: `Timeline row for item ${row.id} at ${property.address}, a step of the topic "${title}"` +

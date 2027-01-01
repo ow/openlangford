@@ -295,13 +295,13 @@ it("independently distinguishes completed transfers, sales and payments from agr
   });
   const incomplete=vi.fn();
   const results=await checkCitations(tests,undefined,incomplete);
-  const expected=Object.fromEntries(fixtures.map(([id,,,state])=>[id,state==="completed"||state==="not_claimed"?"states":
+  const expected=Object.fromEntries(fixtures.map(([id,,,state])=>[id,["sale","receipt_motion"].includes(id)?"does_not_state":state==="completed"||state==="not_claimed"?"states":
     state==="not_recorded"?"does_not_state":"only_proposes"]));
   expect(Object.fromEntries(results)).toEqual(expected);
   expect(incomplete).not.toHaveBeenCalled();
   expect(primaryCalls()).toHaveLength(1);
   expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(1);
-  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1])).toHaveLength(fixtures.length);
+  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1])).toHaveLength(fixtures.length-2);
 });
 
 it("never borrows an item's title for a quote in loose minutes", async () => {
@@ -551,14 +551,15 @@ it("rejects missing or cross-question completion evidence and retries only unfin
 
 it("requires each independently declared completed event and doesn't let a vote result stand in for completion",async()=>{
   json.mockReset();
-  const quote="Staff received the signed deed on June 29. Council authorized disbursement of $25,000. CARRIED.";
+  const quote="Staff received the signed deed on June 29. The City paid $25,000.";
   const heading="SECTION 100 (2020-06-29): Unattached minutes";
   const claim="The deed was received and the $25,000 was paid.";
   const q={id:"settlement",claim,property:true,relation:"supports" as const,record:"",quote:null,
-    parts:[{ref:"section:100",heading,quote,record:heading+"\n"+quote}]};
+    parts:[{ref:"section:100",heading,quote,record:heading+"\n"+quote},
+      {ref:"motion:101",heading,quote:"Council authorized the disbursement. | RESULT: CARRIED",record:heading+"\nCouncil authorized the disbursement. | RESULT: CARRIED"}]};
   const first={data:{verdicts:[{id:q.id,verdict:"states",proof:[
     {fact:"The deed was received",selector:"section:100",quote:"Staff received the signed deed on June 29.",effect:"completed_event",instrument:null,readings:[]},
-    {fact:"the $25,000 was paid",selector:"section:100",quote:"Council authorized disbursement of $25,000.",effect:"completed_event",instrument:null,readings:[]},
+    {fact:"the $25,000 was paid",selector:"section:100",quote:"The City paid $25,000.",effect:"completed_event",instrument:null,readings:[]},
   ]}]}};
   json.mockImplementation(async call=>{
     if(call.schemaName!=="property_completion")return first;
@@ -576,7 +577,7 @@ it("requires each independently declared completed event and doesn't let a vote 
     if(call.schemaName!=="property_completion")return first;
     return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],events:[
       {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
-      {fact:"the $25,000 was paid",state:"completed",source:"e1",quote:"CARRIED"},
+      {fact:"the $25,000 was paid",state:"completed",source:"e2",quote:"CARRIED"},
     ]}]}};
   });
   expect((await checkCitations([q])).get(q.id)).toBe("does_not_state");
@@ -647,7 +648,7 @@ it("allows only a selected motion's heading as extra navigation context, never p
   expect(Object.fromEntries(await checkCitations([q("ok"),q("alone"),q("heading-as-action")],undefined,incomplete)))
     .toEqual({ok:"states",alone:"does_not_state","heading-as-action":"does_not_state"});
   expect(primaryCalls()).toHaveLength(2);
-  expect(JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]).every((c:any)=>c.repair.includes("heading identifies"))).toBe(true);
+  expect(JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]).map((c:any)=>c.id)).toEqual(["alone"]);
 });
 
 it("independent narrow action audit refuses generic effect labels and an unproved second action without duplicating positive proofs",async()=>{
@@ -697,4 +698,135 @@ it("does not lose an already verified ordinary contradiction and correction on a
   expect(Object.fromEntries(results)).toEqual({correct:"states",contra:"states",support:"does_not_state"});
   expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["support"]);
   expect(primaryCalls()).toHaveLength(3);
+});
+
+it("requires transaction evidence apart from the vote even when both model judgments overclaim",async()=>{
+  const heading="ITEM 62 (2020-06-29): Road closure";
+  const vote="That Council enter into an agreement to sell the strip of road for $25,000. | RESULT: CARRIED";
+  const conditional="That Council authorize the transfer if the owner pays $25,000. | RESULT: CARRIED";
+  const report="The strip of road has an area of 33 m².";
+  const part=(ref:string,quote:string)=>({ref,heading,quote,record:heading+"\n"+quote});
+  const q=(id:string,claim:string,parts:ReturnType<typeof part>[])=>({id,claim,subject:claim,quote:null,record:"",relation:"supports" as const,property:true,parts});
+  const fixtures=[
+    q("sole-sale","Council sold 33 m² for $25,000.",[part("motion:1",vote)]),
+    q("sole-transfer","The transfer was registered on June 29.",[part("motion:2",conditional)]),
+    q("sale-plus-report","Council sold 33 m² for $25,000.",[part("motion:1",vote),part("section:2",report)]),
+    q("reported-but-mislabelled","Council sold 33 m² for $25,000.",[part("section:2",report),part("motion:1",vote)]),
+    q("conveyance","The land conveyance was recorded on June 29.",[part("motion:1",vote)]),
+    q("agreement","Council agreed to sell the strip of road for $25,000.",[part("motion:1",vote)]),
+    q("awarded","Council awarded a contract.",[part("motion:3","That Council award the paving contract. | RESULT: CARRIED")]),
+    q("performance","The contractor completed the paving.",[part("motion:3","That Council award the paving contract. | RESULT: CARRIED")]),
+    q("registered","The transfer was registered on June 29.",[part("section:4","The land conveyance was recorded on June 29.")]),
+  ];
+  json.mockReset().mockImplementation(async call=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>{
+      const source=input.sources.find((s:any)=>s.id===c.sources[0]);
+      // The two models miss the sale in the report and mistake the
+      // operative vote as reporting completion on the novel phrasing.
+      const completed=["conveyance","performance","registered"].includes(c.id);
+      return {id:c.id,classification:completed?"completed_events":"not_claimed",unsupportedActions:[],
+        events:completed?[{fact:c.claim,state:"completed",source:source.id,quote:source.passage}]:[]};
+    })}};
+    return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:c.claim,selector:c.passages[0].ref,quote:c.passages[0].passage,
+        effect:c.id==="awarded"?"other_decision":c.id==="performance"?"completed_event":"recorded_fact",instrument:null,readings:[]},
+    ]}))}};
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(fixtures,undefined,incomplete))).toEqual({
+    "sole-sale":"does_not_state","sole-transfer":"does_not_state","sale-plus-report":"does_not_state",
+    "reported-but-mislabelled":"does_not_state",conveyance:"does_not_state",agreement:"states",awarded:"states",
+    performance:"does_not_state",registered:"states",
+  });
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1]).map((q:any)=>q.id)).not.toContain("sole-sale");
+});
+
+it("retains a structurally proved formal permit issuance and recommendation despite a completion classification error",async()=>{
+  const permit="That Development Variance Permit No. DVP17-0017 be issued by the Council to reduce the front lot line setback from 7.5m to 5.2m at 2895 West Shore Parkway subject to the following terms and conditions: [site developed in accordance with site plan; conditions imposed under Section 498].";
+  const recommendation="That the Planning, Zoning and Affordable Housing Committee recommend that Council: 1. Direct staff to proceed with consideration of the following variances for 2895 West Shore Parkway.";
+  const make=(id:string,headline:string,words:string,ref:string)=>({id,claim:headline,property:true,quote:null,record:"",relation:"supports" as const,
+    parts:[{ref,heading:"ITEM 1 (2018-05-07): West Shore Parkway",quote:words+" | RESULT: CARRIED",
+      record:"ITEM 1 (2018-05-07): West Shore Parkway\n"+words+" | RESULT: CARRIED"}]});
+  // The lexical parser confirms that the permit itself was issued; a
+  // carried recommendation is an actual recommendation, not issuance.
+  const cases=[make("permit","Setback variance permit issued May 7, 2018.",permit,"motion:968"),
+    make("recommendation","Committee recommends consideration of West Shore Parkway setback variance",recommendation,"motion:8891")];
+  json.mockReset().mockImplementation(async call=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
+      id:c.id,classification:"completed_events",unsupportedActions:[],events:[{fact:c.claim,
+        state:c.id==="permit"?"authorized":"agreed",source:c.sources[0],quote:input.sources.find((s:any)=>s.id===c.sources[0]).passage}],
+    }))}};
+    return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:c.claim,selector:c.passages[0].ref,quote:c.id==="permit"?permit:recommendation,
+        effect:c.id==="permit"?"issued":"proposal",instrument:c.id==="permit"?"DVP 17-0017":null,readings:[]},
+    ]}))}};
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(cases,undefined,incomplete))).toEqual({permit:"states",recommendation:"states"});
+  expect(incomplete).not.toHaveBeenCalled();
+});
+
+it("retries a transient completion error once but never verifies an aborted or failed second review",async()=>{
+  const quote="The land conveyance was recorded on June 29.";
+  const q={id:"transfer",claim:quote,property:true,relation:"supports" as const,quote,record:quote};
+  for(const kind of ["network","timeout"]){
+    const controller=new AbortController();
+    let calls=0;
+    json.mockReset().mockImplementation(async call=>{
+      if(call.schemaName!=="property_completion")return {data:{verdicts:[{id:q.id,verdict:"states",proof:[
+        {fact:quote,selector:"quoted_record",quote,effect:"completed_event",instrument:null,readings:[]},
+      ]}]}};
+      if(++calls===1)throw Object.assign(new Error("transient"),{kind});
+      return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],
+        events:[{fact:quote,state:"completed",source:"e1",quote}]}]}};
+    });
+    expect((await checkCitations([q],controller.signal)).get(q.id)).toBe("states");
+    expect(calls).toBe(2);
+    calls=0;
+    const incomplete=vi.fn();
+    const primary=json.getMockImplementation()!;
+    json.mockImplementation(async call=>{
+      if(call.schemaName!=="property_completion")return primary(call);
+      calls++;controller.abort();throw Object.assign(new Error("aborted"),{kind});
+    });
+    expect((await checkCitations([q],controller.signal,incomplete)).get(q.id)).toBe("does_not_state");
+    expect(calls).toBe(1);
+    expect(incomplete).toHaveBeenCalledWith(q.id);
+  }
+});
+
+it("checks a carried amendment as the amendment itself, not enactment of the proposed main action",async()=>{
+  json.mockReset();
+  const heading="ITEM 2532 (2025-05-20): E-Comm 911 Contract";
+  const words="THAT the motion be amended to include that staff be directed to continue to request that the City be provided an invoice or explanation that includes a detailed breakdown of the charges.";
+  const narrative="Council added a direction to keep requesting a detailed breakdown of E-Comm charges.";
+  const quote=words+" | RESULT: CARRIED";
+  const q={id:"amendment",claim:"Amendment passed · "+narrative,timeline:{badge:"Amendment passed",narrative},
+    relation:"supports" as const,property:true,record:"",quote:null,parts:[{ref:"motion:1635",heading,quote,record:heading+"\n"+quote}]};
+  json.mockImplementation(async call=>{
+    const c=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,classification:"not_claimed",unsupportedActions:[],events:[]}]}};
+    return {data:{verdicts:[{id:q.id,verdict:"states",proof:[
+      {fact:"Amendment passed",selector:"motion:1635",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]},
+      {fact:narrative,selector:"motion:1635",quote:words,effect:"direction",instrument:null,readings:[]},
+    ]}]}};
+  });
+  expect((await checkCitations([q])).get(q.id)).toBe("states");
+});
+
+it("does not turn a generic carried authorization into evidence a contract was executed",async()=>{
+  const heading="ITEM 2532 (2025-05-20): E-Comm contract";
+  const quote="That Council approve the agreement and authorize the Mayor to sign it. | RESULT: CARRIED";
+  const q={id:"contract",claim:"The contract was signed that day.",property:true,quote:null,record:"",relation:"supports" as const,
+    parts:[{ref:"motion:1636",heading,quote,record:heading+"\n"+quote}]};
+  json.mockReset().mockImplementation(async call=>{
+    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],
+      events:[{fact:q.claim,state:"authorized",source:"e1",quote}]}]}};
+    return {data:{verdicts:[{id:q.id,verdict:"states",proof:[{fact:q.claim,selector:"motion:1636",quote,
+      effect:"other_decision",instrument:null,readings:[]}]}]}};
+  });
+  expect((await checkCitations([q])).get(q.id)).toBe("only_proposes");
 });
