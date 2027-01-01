@@ -2,6 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FlagResearch, PageFlag } from "../lib/page-review-types";
 import { itemRecords, mapLimit } from "./page-verify.server";
 import { readRecord, research, type ResearchGoal } from "./record-research.server";
+import { quoteBacked } from "./citation-gate.server";
+import type { ReadPage } from "./page-check.server";
 
 /**
  * The fix agent's investigation, before it plans: for every flag staff agreed with (and their note), it searches and
@@ -131,11 +133,41 @@ export async function investigate(supabase: SupabaseClient, input: {
 /** The whole records the findings rest on (each ref read once), for the re-check, so it reads what the agent read. */
 export async function investigatedRecords(supabase: SupabaseClient, investigations: Investigation[]): Promise<string> {
   // A finding may name more than one ref ("item:973; section:5132").
-  const refs = [...new Set(investigations.flatMap((i) => (i.finding?.ref || "").split(/[;,\s]+/))
+  const refs = [...new Set(investigations.flatMap((i) => [...(i.finding?.ref || "").split(/[;,\s]+/), ...(i.finding?.sources ?? []).map((s) => s.ref)])
     .filter((r) => /^[a-z]+:\d+(:[\d.]+)?$/.test(r)))];
   const texts = await Promise.all(refs.map(async (ref) => {
     const text = await readRecord(supabase, ref).catch(() => "");
     return text && !text.startsWith("No record") && !text.startsWith("Unknown reference") ? `RECORD ${ref} (read by the fix agent):\n${text}` : "";
   }));
   return texts.filter(Boolean).join("\n\n");
+}
+
+/**
+ * An investigation's finding was proved against the page and the records as they were when Check ran, perhaps days
+ * before staff agreed with it. Before the fix agent plans anything, each agreed finding is proved again: the text it
+ * is about must read as it did, and every record it cites must still hold the quoted words. Returns, for each finding
+ * that no longer holds, why (for staff); those are left for a person and nothing is changed for them.
+ */
+export async function unprovedFindings(supabase: SupabaseClient, flags: PageFlag[], page: ReadPage): Promise<Map<PageFlag, string>> {
+  const unproved = new Map<PageFlag, string>();
+  const records = new Map<string, Promise<string>>();
+  const read = (ref: string) => {
+    if (!records.has(ref)) records.set(ref, readRecord(supabase, ref).catch(() => ""));
+    return records.get(ref)!;
+  };
+  for (const flag of flags.filter((f) => f.source === "investigation")) {
+    const now = flag.key ? page.entries.find((e) => e.key === flag.key)?.text : page.body || page.heading;
+    if (now !== flag.excerpt) {
+      unproved.set(flag, flag.key && now === undefined ? "The entry is no longer on the page. Press Check to investigate the page as it is now."
+        : "The page changed after it was investigated. Press Check to investigate the page as it is now.");
+      continue;
+    }
+    const sources = flag.research?.sources?.length ? flag.research.sources
+      : flag.research?.ref && flag.research.quote ? [{ ref: flag.research.ref, quote: flag.research.quote }] : [];
+    const held = await Promise.all(sources.map(async (s) => quoteBacked(s.quote, await read(s.ref))));
+    if (!sources.length || held.includes(false)) {
+      unproved.set(flag, "A record this finding cites no longer holds the quoted words (or could not be read). Press Check to investigate again.");
+    }
+  }
+  return unproved;
 }

@@ -4,7 +4,13 @@ export type PageReviewStatus = "reviewed" | "needs_work" | "fixing" | "fixed";
 export type FlagProblem = "unclear_why" | "generic_text" | "different_story" | "duplicate" | "wrong_detail" | "unsupported" | "editor_issue" | "page_issue";
 export type FlagVerdict = "agree" | "disagree";
 /** What researching a flagged statement in all of the City's records found (services/record-research.server.ts). */
-export type FlagResearch = { verdict: "supported" | "contradicted" | "not_found"; explanation: string; quote: string | null; ref: string | null; verified?: boolean };
+export type FlagResearch = { verdict: "supported" | "contradicted" | "not_found"; explanation: string; quote: string | null; ref: string | null; verified?: boolean;
+  /** Every record an investigation finding rests on, oldest first, each openable as evidence. */
+  sources?: InvestigationSource[] };
+/** One passage the investigator read and quoted, with the date of the meeting or record it comes from. */
+export type InvestigationSource = { date: string; ref: string; quote: string };
+export type InvestigationFindingKind = "missing_outcome" | "stale_status" | "superseded_detail" | "contradicted_detail"
+  | "different_subject" | "unsourced_detail" | "records_disagree" | "presentation";
 export type PageFlag = {
   key: string | null; problem: FlagProblem; reason: string; excerpt: string; verdict: FlagVerdict | null;
   /** Set when the entry was removed (by staff or the fix agent): an agreed flag is then resolved. */
@@ -19,6 +25,11 @@ export type PageFlag = {
   research?: FlagResearch;
   /** A verified plan whose topic summary work ran out of time; resume only if its approval is unchanged. */
   pendingPropertySummary?: { matter: number; instruction: string; approval: string };
+  /** Raised by the independent investigation of the City's records, not by reading the page. Its evidence is checked
+   * again at Fix, a quick check can neither raise nor resolve it, and rating it teaches no later check. */
+  source?: "investigation";
+  /** What kind of problem the investigation found, for its label. */
+  finding?: InvestigationFindingKind;
   /** The fix agent's check of its own fix, in the same request: whether the new text holds against the records. */
   recheck?: { holds: boolean; at: string; /** True when the new text was read against the records; false for a removal or move, which shows on the page. */ checked: boolean; reason?: string };
 };
@@ -66,12 +77,53 @@ export type PageReview = {
   agent_at: string | null;
   /** What the last fix did, slot by slot, drawn on the page for staff (lib/fix-changes.ts). */
   agent_changes?: AgentChange[] | null;
+  /** The independent investigation that follows a topic's check: what it looked into, established and left open. */
+  ai_investigation?: InvestigationReport | null;
   /** Staff's own note on the page, for whoever reviews it next; never public. */
   internal_note?: string | null;
   internal_note_at?: string | null;
 };
 
-type CoverageReview = Pick<PageReview, "ai_checked_at" | "ai_page_issue"> & Partial<Pick<PageReview, "kind">>;
+/** "queued" until the worker saves a result. "stale": the page changed while it ran, so nothing was added to the flags.
+ * "incomplete": it finished with work left undone; what it did prove is still flagged. */
+export type InvestigationStatus = "queued" | "complete" | "incomplete" | "failed" | "stale";
+/** Stored on page_reviews.ai_investigation by the Studio worker (pipeline/ai/page_check.py). */
+export type InvestigationReport = {
+  version: 1;
+  status: InvestigationStatus;
+  /** The check this investigation follows. A newer check replaces it. */
+  job: number;
+  /** Fingerprint of the page text that was investigated. */
+  digest: string;
+  queued_at: string;
+  finished_at?: string;
+  /** Flags it added to this review's list. */
+  added?: number;
+  counts?: { searches: number; reads: number; turns: number; seconds: number };
+  /** The lookups the investigator chose, in order, in plain words. */
+  searched?: string[];
+  /** The dated steps it established from the records, each with the passage that proves it. */
+  timeline?: (InvestigationSource & { what: string; outcome: string })[];
+  leads?: { what: string; status: "open" | "followed" | "dead end" }[];
+  /** Why it is not complete, in plain words. */
+  gaps?: string[];
+  findings?: { kind: InvestigationFindingKind; key: string | null; detail: string; suggestion: string; sources: InvestigationSource[]; flagged: boolean }[];
+};
+/** What the bar shows: the stored status, or the live state of a queued job. */
+export type InvestigationState = InvestigationStatus | "running";
+export const INVESTIGATION_FINDING_LABELS: Record<InvestigationFindingKind, string> = {
+  missing_outcome: "Missing decision", stale_status: "Status out of date", superseded_detail: "Superseded detail",
+  contradicted_detail: "Contradicted by the record", different_subject: "Different subject",
+  unsourced_detail: "No source found", records_disagree: "Records disagree", presentation: "Grouping or order",
+};
+/** An investigation that cannot vouch for the page: still waiting or running, failed, overtaken by an edit, or
+ * stopped before it had followed every lead. */
+export function investigationUnfinished(review?: Pick<PageReview, "ai_investigation"> | null) {
+  const status = review?.ai_investigation?.status;
+  return status === "queued" || status === "failed" || status === "stale" || status === "incomplete";
+}
+
+type CoverageReview = Pick<PageReview, "ai_checked_at" | "ai_page_issue"> & Partial<Pick<PageReview, "kind" | "ai_investigation">>;
 /** Only the property verifier emits these prefixes. An older "Coverage incomplete"
  * count alone cannot tell us whether a follow-up actually ran. */
 export function propertyFinding(review?: CoverageReview | null) {
@@ -112,10 +164,12 @@ export function coverageScope(review: Pick<PageReview, "ai_checked_at" | "ai_pag
   return issue || null;
 }
 export const coverageToken = (review?: Pick<PageReview, "ai_checked_at"> | null) => review?.ai_checked_at ?? "unchecked";
+/** Marking a topic Reviewed needs an explicit acknowledgement when its check established nothing, or when the
+ * investigation that follows the check has no result yet. */
 export function coverageAcknowledged(path: string, review: PageReview | null | undefined, token?: string | null) {
-  return !path.startsWith("/matters/") || coverageState(review) !== "unverified" || token === coverageToken(review);
+  return !path.startsWith("/matters/") || (coverageState(review) !== "unverified" && !investigationUnfinished(review)) || token === coverageToken(review);
 }
-export function recordEvidenceHref(path: string, research: FlagResearch) {
+export function recordEvidenceHref(path: string, research: Pick<FlagResearch, "ref">) {
   return research.ref && /^(?:section|motion|item|bylaw|source):[1-9]\d*$|^report:[1-9]\d*:[0-9]+$|^transcript:[1-9]\d*:[0-9]+(?:\.[0-9]+)?$/.test(research.ref)
     ? "/admin/reviews/evidence?" + new URLSearchParams({ path, ref: research.ref }).toString() : null;
 }

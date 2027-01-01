@@ -7,6 +7,10 @@ carries out fixes for the flags staff agreed with. This page explains where each
 
 1. **The bar posts the request.** It posts to `/api/page-review` (`app/routes/api.page-review.ts`), which sets the
    page to "fixing" and waits for `fixPage` (`app/services/page-fix.server.ts`).
+   Before anything else, a flag that came from a topic's investigation (see
+   [matter-investigation.md](matter-investigation.md)) is proved again: `unprovedFindings` re-reads the page text the
+   finding was about and every record it cites. If either no longer matches, that finding is left for a person with
+   "No change made" and never reaches the plan.
 2. **The agent looks into each problem.** For every flag staff agreed with, and their note, it searches and reads the
    City's records itself (`app/services/fix-investigation.server.ts`, using `research()` from
    `record-research.server.ts`). The question fits the problem:

@@ -24,6 +24,9 @@ vi.mock("../../app/services/page-reviews.server", async (original) => ({
 vi.mock("../../app/services/page-links.server", async (original) => ({
   ...await original<object>(), matterForPath: async () => null,
 }));
+vi.mock("../../app/services/studio-check.server", async (original) => ({
+  ...await original<object>(), investigationState: async () => null,
+}));
 vi.mock("../../app/services/page-visibility.server", async (original) => ({
   ...await original<object>(), isPageHidden: async () => false,
 }));
@@ -52,4 +55,17 @@ it.each([
   const result=await api.request("/review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path,status:"reviewed",coverage_ack:ack})});
   expect(result.status).toBe(ok?200:409);
   expect(setPageReview).toHaveBeenCalledTimes(ok?1:0);
+});
+
+it.each([
+  ["queued", undefined, false], ["failed", undefined, false], ["stale", undefined, false], ["incomplete", undefined, false],
+  ["queued", at, true], ["incomplete", at, true], ["complete", undefined, true],
+] as const)("does not mark a topic Reviewed unasked while its investigation is %s", async (status, ack, ok) => {
+  const path = "/matters/a";
+  getPageReview.mockResolvedValue({ ...row(path, "Coverage checked: 2 entries compared with the available records."),
+    ai_investigation: { version: 1, status, job: 1, digest: "d", queued_at: at } });
+  const form = new URLSearchParams({ intent: "reviewed", path, ...(ack ? { coverage_ack: ack } : {}) });
+  const web = await action({ request: new Request("https://openlangford.ca/api/page-review", { method: "POST", body: form }), context: {}, params: {} } as Parameters<typeof action>[0]);
+  expect((web as any).data?.ok === true).toBe(ok);
+  expect(setPageReview).toHaveBeenCalledTimes(ok ? 1 : 0);
 });

@@ -1,4 +1,4 @@
-import { enqueueStudioCheck, latestStudioCheck } from "../services/studio-check.server";
+import { enqueueStudioCheck, investigationState, latestStudioCheck } from "../services/studio-check.server";
 import { data, redirect } from "react-router";
 import { decidePropertySuggestion, findPropertyMissing, listPropertySuggestions, requestPropertyLead } from "../services/property-search.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -85,7 +85,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     for (const s of (state.links as any)?.sources || []) {
       if (s.url && !s.archive_url) { const work = archiveSource(supabase, s.id, s.url); work.catch(() => {}); cf?.waitUntil?.(work); }
     }
-    return { path, checkStatus, checkWait: check?.wait ?? null, checkFailure: check?.failure ?? null, review: path ? await getPageReview(supabase, path) : null, ...state };
+    const review = path ? await getPageReview(supabase, path) : null;
+    return { path, checkStatus, checkWait: check?.wait ?? null, checkFailure: check?.failure ?? null, review,
+      investigation: await investigationState(supabase, review), ...state };
   });
 }
 
@@ -307,6 +309,8 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
         checkQueueError = true;
       }
     }
-    return data({ ok: true as const, ...(queued ? { path, checkStatus: "queued" } : {}), ...(checkQueueError ? { checkQueueError: true } : {}), message, review: await getPageReview(supabase, path), ...(await pageState(supabase, path)) },
+    const review = await getPageReview(supabase, path);
+    return data({ ok: true as const, ...(queued ? { path, checkStatus: "queued" } : {}), ...(checkQueueError ? { checkQueueError: true } : {}), message, review,
+      investigation: await investigationState(supabase, review), ...(await pageState(supabase, path)) },
       { headers: privateAdminHeaders() });
 }

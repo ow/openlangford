@@ -89,3 +89,14 @@ lease. Reloading the page reads its latest job state. A failed check is retryabl
 prior flags, notes and staff decisions are preserved. Restart the check worker
 after updating its checkout to rebuild its local bundle. The transient relay
 above remains for interactive edit tools, not these background checks.
+
+**Every check of a topic is followed by an investigation.** The same launcher
+runs a second consumer for `investigate_matter` jobs, which the check queues
+when it saves. It needs `VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY` in the Studio's
+`.env`: the investigator runs with the public read key and refuses the service
+key. It waits in the queue while a check, fix or missing-entry search is
+pending, pauses between turns for interactive work, and stops itself inside
+the 30-minute subprocess limit. Its result is merged into the page's review
+only if the page has not changed since the check. There is no switch to set:
+`MATTER_INVESTIGATOR_SHADOW` is no longer read. Deployment order, rollback and
+what the editor sees are in `docs/matter-investigation.md`.

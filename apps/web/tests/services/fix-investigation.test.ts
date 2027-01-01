@@ -9,7 +9,7 @@ vi.mock("../../app/services/page-verify.server", () => ({
   mapLimit: async <T, R>(items: T[], _limit: number, fn: (item: T) => Promise<R>) => Promise.all(items.map(fn)),
 }));
 
-const { investigate, investigatedRecords, investigationQuestion, investigationLine, needsInvestigation, INVESTIGATION_TURNS } =
+const { investigate, investigatedRecords, investigationQuestion, investigationLine, needsInvestigation, unprovedFindings, INVESTIGATION_TURNS } =
   await import("../../app/services/fix-investigation.server");
 
 const flag = (over: Partial<PageFlag>): PageFlag => ({ key: null, problem: "generic_text", reason: "r", excerpt: "e", verdict: "agree", ...over });
@@ -112,5 +112,52 @@ describe("investigatedRecords", () => {
     ]);
     expect(readRecord).toHaveBeenCalledTimes(2);
     expect(text).toBe("RECORD section:5132 (read by the fix agent):\nMINUTES … That Council approve … CARRIED.");
+  });
+});
+
+describe("an investigation's finding at Fix", () => {
+  const adoption = "That Council adopt Bylaw No. 3011. | RESULT: CARRIED";
+  const reading = "That Council give Bylaw No. 3011 third reading. | RESULT: CARRIED";
+  const page = { title: "t", heading: "Rockland Road rezoning", description: "", body: "Where it stands: one step from final approval.",
+    entries: [{ key: "agenda-12", text: "Feb 1, 2010 · Council approved a grant request." }] };
+  const found = (over: Partial<PageFlag> = {}): PageFlag => flag({
+    source: "investigation", finding: "stale_status", problem: "page_issue", excerpt: page.body,
+    research: { verdict: "supported", verified: false, explanation: "", ref: "item:3802", quote: adoption,
+      sources: [{ date: "2022-03-01", ref: "item:21", quote: reading }, { date: "2022-04-19", ref: "item:3802", quote: adoption }] },
+    ...over });
+  const records = (texts: Record<string, string>) => readRecord.mockImplementation(async (_s: unknown, ref: string) => texts[ref] ?? `No record ${ref}.`);
+  beforeEach(() => readRecord.mockReset());
+
+  it("is proved again from the page and every cited record as they are now", async () => {
+    records({ "item:21": "MOTION motion:21: " + reading, "item:3802": "MOTION motion:3802: " + adoption });
+    const entry = found({ key: "agenda-12", finding: "different_subject", excerpt: page.entries[0].text });
+    expect((await unprovedFindings({} as any, [found(), entry, flag({ key: "agenda-12" })], page)).size).toBe(0);
+    expect(readRecord.mock.calls.map((c) => c[1]).sort()).toEqual(["item:21", "item:3802"]);  // each record read once
+  });
+
+  it("is left for a person when the page reads differently, the entry is gone, or a cited record no longer holds its quote", async () => {
+    records({ "item:21": "MOTION motion:21: " + reading, "item:3802": "MOTION motion:3802: " + adoption });
+    const edited = found();
+    const gone = found({ key: "agenda-99", excerpt: "An entry since removed." });
+    const out = await unprovedFindings({} as any, [edited, gone], { ...page, body: "Where it stands: adopted April 19, 2022." });
+    expect(out.get(edited)).toContain("The page changed after it was investigated");
+    expect(out.get(gone)).toContain("The entry is no longer on the page");
+    expect(readRecord).not.toHaveBeenCalled();
+
+    // One of two cited records was corrected after the investigation: the finding as a whole no longer stands.
+    records({ "item:21": "MOTION motion:21: " + reading, "item:3802": "MOTION motion:3802: That Council adopt Bylaw No. 3027. | RESULT: CARRIED" });
+    const moved = found();
+    expect((await unprovedFindings({} as any, [moved], page)).get(moved)).toContain("no longer holds the quoted words");
+    records({});
+    expect((await unprovedFindings({} as any, [moved], page)).size).toBe(1);
+    const unsourced = found({ research: { verdict: "supported", verified: false, explanation: "", ref: null, quote: null } });
+    expect((await unprovedFindings({} as any, [unsourced], page)).size).toBe(1);
+  });
+
+  it("gives the plan and the re-check every record the finding cites, not only the last", async () => {
+    records({ "item:21": "THIRD READING TEXT", "item:3802": "ADOPTION TEXT" });
+    const text = await investigatedRecords({} as any, [{ index: 0, key: null, question: "", finding: found().research! }]);
+    expect(text).toContain("RECORD item:21 (read by the fix agent):\nTHIRD READING TEXT");
+    expect(text).toContain("RECORD item:3802 (read by the fix agent):\nADOPTION TEXT");
   });
 });

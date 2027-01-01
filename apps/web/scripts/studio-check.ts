@@ -11,23 +11,25 @@ import { STUDIO_MODEL } from "../app/services/ai/providers/studio.server";
 import { local } from "./studio-local";
 import { withReviewTrace } from "../app/services/review-trace.server";
 import { matterForPath } from "../app/services/page-links.server";
-import { investigateMatter } from "../app/services/matter-investigator.server";
+import { investigateMatter, investigationReport, investigationToFlags } from "../app/services/matter-investigator.server";
 import { PageChangedError, studioSnapshot } from "./studio-snapshot";
 import { createHash } from "node:crypto";
 
 async function main() {
   const path = process.argv[2];
-  const origin = "https://openlangford.ca";
+  // The public site, always. A loopback origin is for replaying a check against a local dev server and database.
+  const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(process.env.REVIEW_ORIGIN ?? "");
+  const origin = loopback ? process.env.REVIEW_ORIGIN! : "https://openlangford.ca";
   const url = new URL(path, origin);
   if (url.origin !== origin || url.pathname !== path || reviewPath(path) !== path ||
       process.env.STAFF_GLIMMER_MODEL !== STUDIO_MODEL) throw new Error("Invalid page check");
   const snapshot = studioSnapshot(url);
   setPageRenderer(snapshot.render);
   const endpoint = process.env.SUPABASE_URL!;
-  if (process.argv[3] === "--shadow") {
+  if (process.argv[3] === "--investigate") {
     // The separate investigator process gets only the public RLS key. The parent
     // checks priority without granting the investigator access to private jobs.
-    if (process.env.SUPABASE_SECRET_KEY) throw new Error("Shadow must not have staff access");
+    if (process.env.SUPABASE_SECRET_KEY) throw new Error("The investigator must not have staff access");
     const db = createClient(endpoint, process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY!, {
       auth: { persistSession: false }, global: { fetch: readOnlyFetch(endpoint) },
     });
@@ -43,8 +45,18 @@ async function main() {
       throw new Error("Missing or inconsistent trial snapshot");
     const { value, trace } = await withReviewTrace(() => runWithAiRequestContext(
       { job: "worker:investigate_matter", staffStudio: { local } }, () => investigateMatter(db, matter, page, { yieldToInteractive })));
-    // Shadow suggestions never flow back through page_reviews or the fix agent.
-    process.stdout.write(JSON.stringify({ digest, trace, shadow: value, ai_model: STUDIO_MODEL }));
+    // The findings describe the page as it was checked. If it reads differently now (a fix, a hand edit, a
+    // re-ingest), or can't be read to compare, the worker shows them without adding any to the flags.
+    let stale = true;
+    try {
+      await snapshot.render(new Request(url.href));
+      stale = (await snapshot.checkedDigest()) !== digest;
+    } catch { /* unreadable now: not shown to be unchanged */ }
+    // Proposals only: unrated flags an editor approves, with the report of what was and wasn't looked into.
+    const flags = investigationToFlags(value, page).map(({ pageDigest: _, ...flag }) => flag);
+    process.stdout.write(JSON.stringify({
+      digest, trace, shadow: value, ai_model: STUDIO_MODEL, stale, flags, report: investigationReport(value, flags),
+    }));
     return;
   }
   const db = createClient(endpoint, process.env.SUPABASE_SECRET_KEY!, { auth: { persistSession: false } });

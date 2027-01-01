@@ -125,6 +125,15 @@ describe("agreedStillOpen", () => {
       flag({ verdict: "agree", problem: "editor_issue" })], [])).toEqual([]);
     expect(agreedStillOpen([flag({ verdict: "agree" })], [flag({})])).toEqual([]);
   });
+  it("keeps an agreed finding of the investigation only while the text it is about is unchanged", () => {
+    const entry = flag({ verdict: "agree", source: "investigation", finding: "different_subject", problem: "different_story", excerpt: "Council approved a grant request." });
+    const whole = flag({ key: null, verdict: "agree", source: "investigation", finding: "stale_status", problem: "page_issue", excerpt: "One step from final approval." });
+    // A reading of the page can't rule it out: it is neither resolved nor dropped while the text stands.
+    expect(agreedStillOpen([entry, whole], [], () => entry.excerpt, whole.excerpt)).toEqual([entry, whole]);
+    // Once the text reads differently the agreement no longer applies; the next investigation raises it again, unrated.
+    expect(agreedStillOpen([entry, whole], [], () => "Council approved the choir's request.", "Adopted April 19, 2022.")).toEqual([]);
+    expect(agreedStillOpen([entry], [], () => undefined, whole.excerpt)).toEqual([]);
+  });
   it("resolves an agreed flag whose entry has changed since, when the check no longer raises it", () => {
     const agreed = flag({ verdict: "agree", excerpt: "Matter: Solid Waste Bylaw (FIRST, SECOND AND THIRD READINGS)" });
     const unchanged = agreedStillOpen([agreed], [], () => agreed.excerpt);

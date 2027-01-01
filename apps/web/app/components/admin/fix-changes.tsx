@@ -187,7 +187,7 @@ export function FixChanges({ changes, path, slot, hidden = false }: { changes: A
 
 /** One change, as it is drawn on the page: the tracked wording inline, or a single line for what has no wording. */
 function Mark({ change, path, how, stale }: { change: AgentChange; path: string; how: Placed["how"]; stale: boolean }) {
-  const href = change.ref ? recordEvidenceHref(path, { verdict: "supported", explanation: "", quote: null, ref: change.ref }) : null;
+  const href = change.ref ? recordEvidenceHref(path, { ref: change.ref }) : null;
   const record = href && (
     <> <a href={href} target="_blank" rel="noreferrer" title={change.ref ?? undefined}
       className="whitespace-nowrap text-xs font-medium text-brand-700 underline print:hidden">Read record</a></>

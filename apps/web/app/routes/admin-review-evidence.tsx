@@ -15,8 +15,13 @@ export async function loader({ request }: { request: Request }) {
     if (!path || !ref) throw new Response("Not found", { status: 404 });
     const db = getSupabaseAdminClient();
     const review = await getPageReview(db, path);
-    const research = review?.ai_flags?.find(f => f.research?.ref === ref)?.research;
-    // Only refs actually retained in this page's review are eligible, never arbitrary database IDs.
+    // Only refs actually retained in this page's review are eligible, never arbitrary database IDs: a flag's
+    // research, each record an investigation finding rests on, and the steps and findings in its report.
+    const flagged = review?.ai_flags?.find(f => f.research?.ref === ref)?.research;
+    const report = review?.ai_investigation;
+    const cited = review?.ai_flags?.flatMap(f => f.research?.sources ?? []).find(s => s.ref === ref)
+      ?? report?.timeline?.find(s => s.ref === ref) ?? report?.findings?.flatMap(f => f.sources).find(s => s.ref === ref);
+    const research = flagged ?? (cited ? { ref, quote: cited.quote, verified: false } : null);
     if (!research || !recordEvidenceHref(path, research)) throw new Response("Evidence not found", { status: 404 });
     return { path, ref, research, record: await readRecord(db, ref) };
   });

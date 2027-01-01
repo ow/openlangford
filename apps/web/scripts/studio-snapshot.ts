@@ -10,7 +10,8 @@ export function studioSnapshot(url: URL, load: typeof fetch = fetch) {
   const fresh = new URL(url);
   // A non-data query opts out of workers/public-meeting-cache, whose HTML
   // can predate a lead rewrite or removed row. Keep the review URL canonical.
-  if (address) fresh.searchParams.set("review", "1");
+  // A topic's investigation is tied to the fingerprint of what was read, so it reads the current page too.
+  if (address || url.pathname.startsWith("/matters/")) fresh.searchParams.set("review", "1");
   let digest = "";
   async function read() {
     const response = await load(fresh, { redirect: "error", signal: AbortSignal.timeout(30000), headers: { Accept: "text/html" } });

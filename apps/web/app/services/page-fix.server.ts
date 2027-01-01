@@ -13,7 +13,7 @@ import { sourceRecordLines, sourcesFor } from "./sources.server";
 import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, FOLD_AMENDED_FIELDS, FOLD_AMENDED_PROMPT, FOLD_DUPLICATE_PROMPT, foldAmended, foldDuplicate, MERGE_ADDRESS_FIELDS, MERGE_ADDRESS_PROMPT, REWRITE_DECISION_FIELDS, REWRITE_DECISION_PROMPT, UNLINK_ADDRESS_FIELDS, UNLINK_ADDRESS_PROMPT, addressesBlock, capital,
   decisionLines, decisionsBlock, editSourceOnPage, quoteInRecords, heldByHandLine, loadSources, mappedAddresses, mergeAddress, rewriteDecision, saveEditorNotes, summaryInstruction, unfollowedLine,
   unlinkAddress, writeEntryText } from "./fix-ops.server";
-import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation, type Investigation } from "./fix-investigation.server";
+import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation, unprovedFindings, type Investigation } from "./fix-investigation.server";
 import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel, type RecheckVerdicts } from "../lib/page-recheck";
 import { pageChanges, pageSnapshot, type AgentChange } from "../lib/fix-changes";
 import { sameSiteTopics } from "./properties";
@@ -372,17 +372,25 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
   try {
     const { data: row } = await supabase.from("page_reviews").select("ai_flags, note, internal_note").eq("path", path).maybeSingle();
     const flags = ((row?.ai_flags || []) as PageFlag[]);
-    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
+    const allAgreed = flags.filter((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
     const matterId = await matterForPath(supabase, path);
     if (!matterId) return finish("needs_work", "The agent fixes topic and meeting pages so far. This one needs a person.");
     // Read before accepting suggestions: a stale review can point at a topic merged since the browser loaded it.
     // Never apply the old page's approved edits to the surviving page.
     const beforeHtml = await renderPage(origin, path);
     let page = readPage(beforeHtml);
+    // Findings of the investigation are proved again on the page and records as they are now. One that no longer
+    // holds is left for a person: the agent never plans from it.
+    const unproved = await unprovedFindings(supabase, allAgreed, page);
+    const agreed = allAgreed.filter((f) => !unproved.has(f));
+    const unprovedLines = [...unproved].map(([f, why]) => `${capital(entryLabel(f.key, flags))}: ${brief(f.reason, 160)} (${why} No change made.)`);
     // The page as it read before this run wrote anything: what each change is shown against afterwards.
     const beforeFix = pageSnapshot(beforeHtml, page);
     // Entries the search found that staff rated 👍: added first, so the plan (and the one summary rewrite) sees them.
     const agreedFound = (await listSuggestions(supabase, matterId).catch(() => [] as Suggestion[])).filter((x) => x.agreed);
+    if (unproved.size && !agreed.length && !row?.note && !agreedFound.length) {
+      return finish("needs_work", `Changed nothing.\n\nNeeds a person:\n${unprovedLines.map((d) => `• ${d}`).join("\n")}`);
+    }
     if (!agreed.length && !row?.note && !agreedFound.length) {
       // Everything agreed is already fixed (perhaps by a run a moment ago): back to "fixed", as that run left it
       // (returning without that would leave the page saying the agent is still working).
@@ -599,6 +607,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const fixedKeys = new Set<string>();
     const blockedKeys = new Set<string | null>();
     const blockedWhy = new Map<string | null, string>();  // why an entry was left as it was, for the note on the page
+    for (const [f, why] of unproved) { blockedKeys.add(f.key ?? null); blockedWhy.set(f.key ?? null, why); }
+    left.push(...unprovedLines);
     // Entries taken off the page. A rewritten entry is fixed but still there, so a later remove_entry still applies.
     const removed = new Set<string>();
     const moves: { item_id: number; to_matter_id: number | null; refile?: boolean; reason: string }[] = [];
@@ -1091,7 +1101,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // resolved by a summary rewrite that follows its instruction.
     // An answered question (no_change) or an unlinked related topic settles the flag it was about.
     const settled = (f: PageFlag) => f.verdict === "agree" && (answeredKeys.has(f.key ?? null) || (!f.key && answeredKeys.has(null)));
-    const updated = flags.map((f) => !blockedKeys.has(f.key ?? null) &&
+    // A finding of the investigation is resolved only by a fix staff approved for it, never as a side effect of
+    // another flag's fix on the same entry.
+    const updated = flags.map((f) => !blockedKeys.has(f.key ?? null) && !(f.source === "investigation" && (f.verdict !== "agree" || unproved.has(f))) &&
       ((f.key && fixedKeys.has(f.key)) || (!f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || settled(f))
       ? { ...f, key: renamed.get(f.key!) ?? f.key, fixed: true } : { ...f, key: renamed.get(f.key!) ?? f.key });
     if (refiles.length) {

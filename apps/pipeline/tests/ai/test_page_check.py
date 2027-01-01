@@ -21,45 +21,156 @@ def test_newer_staff_write_wins(version):
     assert "reviewed_by" not in sql and "internal_note" not in sql
 
 
-def test_shadow_has_no_staff_key_or_public_writes(monkeypatch):
+def finding(**over):
+    flag = {"key": None, "problem": "page_issue", "source": "investigation", "finding": "stale_status", "verdict": None,
+            "excerpt": "One step from final approval.", "reason": "Council adopted the bylaw.", "fix": "Update the status.",
+            "research": {"verdict": "supported", "verified": False, "ref": "item:3802", "quote": "That Council adopt Bylaw No. 3011.",
+                         "sources": [{"date": "2022-04-19", "ref": "item:3802", "quote": "That Council adopt Bylaw No. 3011."}]}}
+    return {**flag, **over}
+
+
+def investigated(flags=(), status="complete", stale=False, digest="b" * 64):
+    return {"shadow": {"status": status}, "digest": digest, "trace": {}, "ai_model": "muse-glimmer-1.5:latest",
+            "stale": stale, "flags": list(flags), "report": {"version": 1, "status": status, "digest": digest}}
+
+
+def test_investigator_has_no_staff_key_and_only_proposes(monkeypatch):
     import json
     from pipeline.ai import page_check as check
     for k in ("SUPABASE_SECRET_KEY", "VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY", "SUPABASE_URL"):
         monkeypatch.setenv(k, k)
     monkeypatch.setenv("STAFF_GLIMMER_MODEL", check.MODEL)
+    monkeypatch.setenv("REVIEW_ORIGIN", "https://elsewhere.example")
     monkeypatch.setattr(check, "watch_priority", lambda *_: None)
     digest = "b" * 64
-    response = {"shadow": {"status": "complete"}, "digest": digest, "trace": {}, "ai_model": check.MODEL}
+    response = investigated([finding()])
     process = MagicMock(return_value=MagicMock(returncode=0, stdout=json.dumps(response)))
     monkeypatch.setattr(check.subprocess, "run", process)
-    assert read_page("/matters/one", shadow_digest=digest, snapshot="{}") == response
+    assert read_page("/matters/one", investigation_digest=digest, snapshot="{}") == response
+    assert process.call_args.args[0][-2:] == ["--investigate", digest]
     assert process.call_args.kwargs["input"] == b"{}"
     env = process.call_args.kwargs["env"]
     assert env["OPENAI_API_KEY"] == "" and env["PYTHON_DOTENV_DISABLED"] == "1"
     assert "SUPABASE_SECRET_KEY" not in env and "DATABASE_URL" not in env
     assert "VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY" in env
+    assert "REVIEW_ORIGIN" not in env  # only a loopback origin is ever passed on
     with pytest.raises(ValueError, match="did not match"):
-        read_page("/matters/one", shadow_digest="c" * 64, snapshot="{}")
-    with pytest.raises(ValueError, match="Invalid shadow"):
-        read_page("/meetings/one", shadow_digest=digest, snapshot="{}")
+        read_page("/matters/one", investigation_digest="c" * 64, snapshot="{}")
+    with pytest.raises(ValueError, match="Invalid investigation"):
+        read_page("/meetings/one", investigation_digest=digest, snapshot="{}")
+    # A finding that arrives rated, fixed, verified or without its evidence is not a proposal: the whole result is refused.
+    for bad in (finding(verdict="agree"), finding(fixed=True), finding(source=None), finding(research=None),
+                finding(research={"verified": True, "ref": "item:1"}), finding(research={"verified": False})):
+        process.return_value.stdout = json.dumps(investigated([bad]))
+        with pytest.raises(ValueError, match="did not match"):
+            read_page("/matters/one", investigation_digest=digest, snapshot="{}")
+    process.return_value.stdout = json.dumps({**investigated(), "report": {"status": "verified"}})
+    with pytest.raises(ValueError, match="did not match"):
+        read_page("/matters/one", investigation_digest=digest, snapshot="{}")
 
 
-def test_shadow_never_updates_review(monkeypatch):
+def run_investigation(monkeypatch, review, data=None, error=None, history=None):
+    """Runs an investigate_matter job against a mocked row. `review` is (ai_flags, status, ai_investigation)."""
     from pipeline.ai import page_check as check
-    path = "/matters/one"
-    mock = MagicMock()
-    cur = mock.cursor.return_value.__enter__.return_value
-    cur.fetchone.side_effect = [None, ("a" * 64, "{}"), (1,)]
-    cur.rowcount = 1
-    monkeypatch.setattr(check, "connect", lambda: mock)
-    monkeypatch.setattr(check, "read_page", lambda *args, **kwargs: {
-        "digest": "a" * 64, "trace": {}, "shadow": {"status": "incomplete"}})
+    cur = MagicMock(rowcount=1)
+    db = MagicMock()
+    db.cursor.return_value.__enter__.return_value = cur
+    row = None if review is None else (review[0], history, review[1], review[2])
+    cur.fetchone.side_effect = [None, ("b" * 64, '{"page":"original","matter":1}'), (1,), row]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    read = MagicMock(side_effect=error) if error else MagicMock(return_value=data)
+    monkeypatch.setattr(check, "read_page", read)
     result = check.run({"id": 2, "job_type": "investigate_matter", "locked_by": "worker",
-                        "attempt_count": 1, "args": {"quick_job": 1, "path": path}})
-    assert result["shadow"] and result["status"] == "incomplete"
-    sql = " ".join(call.args[0].lower() for call in cur.execute.call_args_list)
-    assert "insert into langford_inference.review_runs" in sql
-    assert "update public.page_reviews" not in sql and "insert into public.page_reviews" not in sql
+                        "attempt_count": 1, "args": {"quick_job": 1, "path": "/matters/one"}})
+    read.assert_called_once_with("/matters/one", investigation_digest="b" * 64, snapshot='{"page":"original","matter":1}')
+    updates = [c for c in cur.execute.call_args_list if c.args[0].startswith("update public.page_reviews")]
+    return result, updates, cur
+
+
+QUEUED = {"version": 1, "status": "queued", "job": 1, "digest": "b" * 64, "queued_at": "2027-01-01T00:00:00+00:00"}
+
+
+def test_investigation_appends_unrated_findings_and_keeps_every_staff_decision(monkeypatch):
+    rated = {"key": "agenda-5", "problem": "generic_text", "reason": "Vague", "excerpt": "x", "verdict": "agree", "note": "Say what passed"}
+    result, updates, cur = run_investigation(monkeypatch, ([rated], None, QUEUED), investigated([finding()], status="incomplete"))
+    assert result == {"model": "muse-glimmer-1.5:latest", "investigation": True, "status": "incomplete", "added": 1}
+    assert len(updates) == 1
+    sql, (flags, report, path) = updates[0].args
+    # Only the flag list and the report are written: no status, rating, note or reviewer.
+    assert sql == "update public.page_reviews set ai_flags=%s, ai_investigation=%s where path=%s" and path == "/matters/one"
+    assert flags.adapted == [rated, finding()]
+    assert report.adapted["status"] == "incomplete" and report.adapted["added"] == 1 and report.adapted["job"] == 1
+    assert report.adapted["queued_at"] == QUEUED["queued_at"] and report.adapted["finished_at"]
+    assert "for update" in next(c.args[0] for c in cur.execute.call_args_list if "ai_investigation" in c.args[0] and "select" in c.args[0])
+
+
+def test_investigation_does_not_repeat_a_finding_or_ask_again_after_a_no(monkeypatch):
+    agreed = finding(verdict="agree")
+    result, updates, _ = run_investigation(monkeypatch, ([agreed], None, QUEUED), investigated([finding(), finding(key="agenda-9", excerpt="y")]),
+                                           history=[finding(key="agenda-9", excerpt="y", verdict="disagree")])
+    flags = updates[0].args[1][0].adapted
+    assert result["added"] == 1
+    assert flags == [agreed, finding(key="agenda-9", excerpt="y", verdict="disagree")]
+
+
+@pytest.mark.parametrize("stale,status", [(True, None), (False, "fixing")])
+def test_findings_for_a_page_that_changed_or_is_being_fixed_are_reported_not_added(monkeypatch, stale, status):
+    result, updates, _ = run_investigation(monkeypatch, ([], status, QUEUED), investigated([finding()], stale=stale))
+    assert result["status"] == "stale" and result["added"] == 0
+    flags, report, _ = updates[0].args[1]
+    assert flags.adapted == [] and report.adapted["status"] == "stale" and report.adapted["added"] == 0
+
+
+@pytest.mark.parametrize("review", [
+    None,
+    ([], None, None),
+    ([], None, {**QUEUED, "job": 7}),            # a newer check owns the review
+    ([], None, {**QUEUED, "status": "complete"}),  # already answered
+])
+def test_an_investigation_of_a_replaced_check_changes_nothing(monkeypatch, review):
+    result, updates, cur = run_investigation(monkeypatch, review, investigated([finding()]))
+    assert result["status"] == "superseded" and updates == []
+    assert any("insert into langford_inference.review_runs" in c.args[0] for c in cur.execute.call_args_list)
+
+
+def test_a_timed_out_investigation_is_saved_as_failed_with_its_reason(monkeypatch):
+    import subprocess
+    result, updates, cur = run_investigation(monkeypatch, ([], None, QUEUED), error=subprocess.TimeoutExpired("node", 1800))
+    assert result["status"] == "failed" and result["added"] == 0
+    flags, report, _ = updates[0].args[1]
+    assert flags.adapted == []
+    assert report.adapted["status"] == "failed" and report.adapted["gaps"] == ["It ran past the Studio's 30-minute limit and was stopped."]
+    saved = next(s for s in cur.execute.call_args_list if "insert into langford_inference.review_runs" in s.args[0])
+    assert saved.args[1][4].adapted["kind"] == "TimeoutExpired"
+    assert saved.args[1][6].adapted["findings"] == []
+
+
+def test_every_check_of_a_topic_queues_one_investigation_of_the_page_it_read(monkeypatch):
+    from pipeline.ai import page_check as check
+    monkeypatch.delenv("MATTER_INVESTIGATOR_SHADOW", raising=False)
+    for path, priority, expected in (("/matters/one", 10, -5), ("/matters/one", 0, -10), ("/meetings/2022-04-19-council", 10, None)):
+        cur = MagicMock(rowcount=1)
+        db = MagicMock()
+        db.cursor.return_value.__enter__.return_value = cur
+        cur.fetchone.side_effect = [None, ("77", None), (1,)]
+        monkeypatch.setattr(check, "connect", lambda db=db: db)
+        data = dict.fromkeys(FIELDS)
+        data.update(digest="a" * 64, trace={}, ai_entries=1, ai_flags=[], snapshot="{}")
+        read = MagicMock(return_value=data)
+        monkeypatch.setattr(check, "read_page", read)
+        check.run({"id": 3, "job_type": "check_page", "locked_by": "worker", "attempt_count": 1, "priority": priority,
+                   "municipality_id": 1, "args": {"path": path}})
+        read.assert_called_once_with(path, capture=expected is not None)
+        calls = cur.execute.call_args_list
+        saved = next(c for c in calls if c.args[0].startswith("update public.page_reviews"))
+        queued = saved.args[1][len(FIELDS)]
+        jobs = [c for c in calls if "'investigate_matter'" in c.args[0] and c.args[0].lstrip().startswith("insert")]
+        if expected is None:
+            assert queued is None and not jobs  # an old report never survives a new check, on any page
+            continue
+        assert queued.adapted["status"] == "queued" and queued.adapted["job"] == 3 and queued.adapted["digest"] == "a" * 64
+        assert len(jobs) == 1 and jobs[0].args[1][1].adapted == {"path": path, "quick_job": 3} and jobs[0].args[1][2] == expected
+        assert any("status='cancelled'" in c.args[0] and "investigate_matter" in c.args[0] for c in calls)
 
 
 def test_local_missing_search_does_not_fall_back_to_remote(monkeypatch):
@@ -67,26 +178,6 @@ def test_local_missing_search_does_not_fall_back_to_remote(monkeypatch):
     monkeypatch.setenv("REVIEW_AI_PROVIDER", "openai")
     with pytest.raises(RuntimeError, match="local review model"):
         matter_names.suggest_links(42, local_only=True)
-
-
-def test_shadow_failure_is_counted_and_uses_snapshot_even_after_staff_edits(monkeypatch):
-    import subprocess
-    from pipeline.ai import page_check as check
-    cur = MagicMock(rowcount=1)
-    db = MagicMock()
-    db.cursor.return_value.__enter__.return_value = cur
-    cur.fetchone.side_effect = [None, ("b"*64, '{"page":"original","matter":1}'), (1,)]
-    monkeypatch.setattr(check, "connect", lambda: db)
-    read = MagicMock(side_effect=subprocess.TimeoutExpired("node", 1800))
-    monkeypatch.setattr(check, "read_page", read)
-    result = check.run({"id": 2, "job_type": "investigate_matter", "locked_by": "worker",
-                        "attempt_count": 1, "args": {"quick_job": 1, "path": "/matters/one"}})
-    read.assert_called_once_with("/matters/one", shadow_digest="b"*64, snapshot='{"page":"original","matter":1}')
-    assert result["status"] == "incomplete"
-    assert not any("public.page_reviews" in s.args[0] for s in cur.execute.call_args_list)
-    saved = next(s for s in cur.execute.call_args_list if "insert into langford_inference.review_runs" in s.args[0])
-    assert saved.args[1][4].adapted["kind"] == "TimeoutExpired"
-    assert saved.args[1][6].adapted["findings"] == []
 
 
 def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):

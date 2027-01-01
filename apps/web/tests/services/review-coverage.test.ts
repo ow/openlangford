@@ -69,3 +69,16 @@ describe("review coverage",()=>{
     expect(recordEvidenceHref("/matters/test",{...research,ref:"report:42:7"})).toContain("ref=report%3A42%3A7");
   });
 });
+
+it("asks for an acknowledgement until a topic's investigation has finished, and never for one that did", () => {
+  const path = "/matters/test";
+  const row = (status: string | null) => ({ path, kind: "matters", ai_checked_at: "2027-01-01T00:00:00Z", ai_page_issue: "Coverage checked: 3 entries compared with the available records.",
+    ai_investigation: status ? { version: 1, status, job: 1, digest: "d", queued_at: "2027-01-01T00:00:00Z" } : null }) as unknown as PageReview;
+  for (const status of ["queued", "failed", "stale", "incomplete"]) {
+    expect(coverageAcknowledged(path, row(status))).toBe(false);
+    expect(coverageAcknowledged(path, row(status), "old")).toBe(false);
+    expect(coverageAcknowledged(path, row(status), coverageToken(row(status)))).toBe(true);
+  }
+  for (const status of ["complete", null]) expect(coverageAcknowledged(path, row(status))).toBe(true);
+  expect(coverageAcknowledged("/meetings/test", row("queued"))).toBe(true);
+});
