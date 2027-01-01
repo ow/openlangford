@@ -22,258 +22,86 @@ def extract_and_store_documents(
     municipality_id: int = 1,
     agenda_item_id: int | None = None,
 ) -> dict:
-    """Extract documents from an agenda PDF and store in the database.
-
-    Pass ``agenda_item_id`` when the PDF is known to belong to one agenda item
-    (e.g. an eSCRIBE attachment); it overrides the model's guess.
-
-    Orchestrates the full pipeline:
-    1. AI boundary detection (document boundaries, types, agenda links)
-    2. AI content extraction (markdown per document)
-    3. PyMuPDF image extraction + R2 upload
-    4. Section splitting and database insertion
-
-    Raises on provider failure. Caller handles the error.
-
-    Returns stats dict: {boundaries_found, documents_extracted, sections_created, images_extracted}
-    """
-    from pipeline.ingestion.pdf_extractor import (
-        detect_boundaries as detect_boundaries_from_pdf,
-        extract_content as extract_content_from_pdf,
-    )
-    from pipeline.ingestion.image_extractor import (
-        assign_images_by_number,
-        extract_images,
-        upload_images_to_r2,
-    )
+    """Prepare and atomically publish one complete PDF. Never replace earlier rows."""
+    from pipeline.ingestion import pdf_extractor, pdf_store
+    from pipeline.ingestion.pdf_validation import IncompletePDF, validate_partition
+    from pipeline.ingestion.image_extractor import assign_images_by_number, extract_images, upload_images_to_r2
+    from pipeline.ingestion.letter_privacy import scrub
     from pipeline.ingestion.local_context_extractor import (
-        detect_boundaries_from_package,
-        extract_content_from_package,
-        package_needs_pdf_fallback,
+        detect_boundaries_from_package, extract_content_from_package, package_needs_pdf_fallback,
     )
     from pipeline.ingestion.local_pdf_package import build_pdf_package
 
-    known_item_id = agenda_item_id
-    stats = {
-        "boundaries_found": 0,
-        "documents_extracted": 0,
-        "sections_created": 0,
-        "images_extracted": 0,
-    }
+    src = pdf_store.Source.read(document_id, meeting_id, municipality_id, pdf_path)
+    skipped = dict(already_extracted=True, boundaries_found=0, documents_extracted=0,
+                   sections_created=0, images_extracted=0)
+    if pdf_store.already_extracted(supabase, src):
+        return skipped
 
-    # Clean up existing data for this document to prevent duplicates on re-runs
-    try:
-        existing = (
-            supabase.table("extracted_documents")
-            .select("id")
-            .eq("document_id", document_id)
-            .execute()
-        )
-        if existing.data:
-            ed_ids = [row["id"] for row in existing.data]
-            for ed_id in ed_ids:
-                supabase.table("document_sections").delete().eq(
-                    "extracted_document_id", ed_id
-                ).execute()
-            for ed_id in ed_ids:
-                supabase.table("document_images").delete().eq(
-                    "extracted_document_id", ed_id
-                ).execute()
-            supabase.table("extracted_documents").delete().eq(
-                "document_id", document_id
-            ).execute()
-            logger.info(
-                "Cleaned up %d existing extracted_documents for doc %d",
-                len(ed_ids), document_id,
-            )
-    except Exception as e:
-        logger.warning("Cleanup before insert failed for doc %d: %s", document_id, e)
+    package = build_pdf_package(pdf_path)
+    if [p.page_number for p in package.pages] != list(range(1, src.pages + 1)) or package.page_count != src.pages:
+        raise IncompletePDF(f"PDF {document_id}: physical page count mismatch")
+    weak = [(p.page_number, p.quality.label) for p in package.pages
+            if p.quality.label in {"empty", "scanned_or_ocr_needed", "image_dominant"}]
+    if weak:
+        logger.warning("PDF %d: visual/empty pages require separate text review: %s", document_id, weak)
+    if package.has_usable_text:
+        boundaries = detect_boundaries_from_package(package)
+    else:
+        # Preserve the configured scan path. Never switch providers on a failed window.
+        boundaries = pdf_extractor.detect_boundaries(pdf_path)
+    boundaries.sort(key=lambda b: b["page_start"])
+    validate_partition(boundaries, 1, src.pages)
 
-    package = None
-    try:
-        package = build_pdf_package(pdf_path)
-    except Exception as e:
-        logger.warning("Local PDF packaging failed for document %d: %s", document_id, e)
-
-    # Step 1: Detect document boundaries via local context first. Fall back to
-    # provider PDF reading only when local extraction is unavailable or weak.
-    try:
-        boundaries = detect_boundaries_from_package(package) if package else []
-        if boundaries:
-            logger.info(
-                "Detected %d boundaries from local PDF package for document %d",
-                len(boundaries),
-                document_id,
-            )
-        else:
-            logger.info(
-                "Local boundary detection produced no results; falling back to PDF provider"
-            )
-            boundaries = detect_boundaries_from_pdf(pdf_path)
-    except Exception as e:
-        logger.error("Boundary detection failed for document %d: %s", document_id, e)
-        raise
-
-    stats["boundaries_found"] = len(boundaries)
-
-    if not boundaries:
-        logger.warning("No boundaries detected for document %d — skipping", document_id)
-        return stats
-
-    # Step 2: Process each boundary document
+    prepared = []
     for boundary in boundaries:
-        title = boundary.get("title", "Untitled")
-        doc_type = boundary.get("type", "other")
-        page_start = boundary.get("page_start")
-        page_end = boundary.get("page_end")
-        summary = boundary.get("summary")
-        key_facts = boundary.get("key_facts")
-        agenda_item_str = boundary.get("agenda_item")
+        lo, hi = boundary["page_start"], boundary["page_end"]
+        title = boundary["title"]
+        item = agenda_item_id
+        if item is None and boundary.get("agenda_item"):
+            item = _resolve_agenda_item(boundary["agenda_item"], meeting_id, supabase)
+        letter = boundary["type"] == "correspondence"
 
-        # Resolve agenda item (a known item from the caller wins over the model's guess)
-        item_id = known_item_id
-        if item_id is None and agenda_item_str:
-            item_id = _resolve_agenda_item(agenda_item_str, meeting_id, supabase)
+        def clean(text):
+            return scrub((text or "").replace("\x00", ""), address_lines=letter)[0].strip()
 
-        # Insert into extracted_documents
-        try:
-            ed_data = {
-                "document_id": document_id,
-                "agenda_item_id": item_id,
-                "title": title,
-                "document_type": doc_type,
-                "page_start": page_start,
-                "page_end": page_end,
-                "summary": summary,
-                "key_facts": key_facts,
-                "municipality_id": municipality_id,
-            }
-            ed_result = supabase.table("extracted_documents").insert(ed_data).execute()
-            extracted_doc_id = ed_result.data[0]["id"]
-        except Exception as e:
-            logger.error("Failed to insert extracted_document '%s': %s", title, e)
-            continue
-
-        stats["documents_extracted"] += 1
-
-        # Step 3: Extract images FIRST (needed for content extraction)
-        images = []
-        if page_start and page_end:
-            try:
-                images = extract_images(pdf_path, page_start, page_end)
-            except Exception as e:
-                logger.warning("Image extraction failed for '%s': %s", title, e)
-
-        # Step 4: Extract markdown content from local context first, using
-        # provider PDF reading as fallback for scanned/weak ranges.
-        markdown = ""
-        if page_start and page_end:
-            try:
-                if package and not package_needs_pdf_fallback(package, page_start, page_end):
-                    markdown = extract_content_from_package(
-                        package,
-                        page_start,
-                        page_end,
-                        title,
-                        images=images if images else None,
-                    )
-                if not markdown:
-                    logger.info(
-                        "Falling back to provider PDF content extraction for '%s' p%s-%s",
-                        title,
-                        page_start,
-                        page_end,
-                    )
-                    markdown = extract_content_from_pdf(
-                        pdf_path, page_start, page_end, title,
-                        images=images if images else None,
-                    )
-            except Exception as e:
-                logger.error("Content extraction failed for '%s': %s", title, e)
-
-        # Step 5: Split markdown into sections and insert
-        if markdown:
-            sections = _split_markdown_into_sections(markdown)
+        # Never re-publish embedded contact blocks or raw scans from correspondence.
+        images = [] if letter else extract_images(pdf_path, lo, hi)
+        if package_needs_pdf_fallback(package, lo, hi):
+            markdown = pdf_extractor.extract_content(pdf_path, lo, hi, title, images=images or None)
         else:
-            # No content extracted — create a single section from summary
-            sections = []
-            if summary:
-                sections = [{
-                    "section_title": title,
-                    "section_text": summary,
-                    "section_order": 1,
-                    "token_count": int(len(summary.split()) * 1.3),
-                }]
+            markdown = extract_content_from_package(package, lo, hi, title, images=images or None)
+        sections = _split_markdown_into_sections(clean(markdown))
+        if not sections:
+            raise IncompletePDF(f"PDF {document_id}: no usable content for pages {lo}-{hi}; retry or review scan")
+        boundary = {**boundary, "title": clean(title) or "Document",
+                    "summary": clean(boundary.get("summary")) or None,
+                    "key_facts": [v for v in map(clean, boundary.get("key_facts") or []) if v]}
+        prepared.append(dict(boundary=boundary, item=item, sections=sections))
 
-        # Residents' personal email addresses never enter the public tables.
-        from pipeline.ingestion.letter_privacy import scrub_emails
-        for section in sections:
-            section["section_text"] = scrub_emails(section["section_text"])
-
-        # Track inserted sections with their IDs for image matching
-        inserted_sections = []
-        for section in sections:
-            try:
-                section_data = {
-                    "document_id": document_id,
-                    "extracted_document_id": extracted_doc_id,
-                    "agenda_item_id": item_id,
-                    "section_title": section["section_title"],
-                    "section_text": section["section_text"],
-                    "section_order": section["section_order"],
-                    "page_start": page_start,
-                    "page_end": page_end,
-                    "token_count": section["token_count"],
-                    "municipality_id": municipality_id,
-                }
-                sec_result = supabase.table("document_sections").insert(section_data).execute()
-                section_id = sec_result.data[0]["id"]
-                inserted_sections.append({
-                    "section_id": section_id,
-                    "section_text": section["section_text"],
-                })
-                stats["sections_created"] += 1
-            except Exception as e:
-                logger.error(
-                    "Failed to insert section '%s' for '%s': %s",
-                    section.get("section_title", "?"), title, e,
-                )
-
-        # Step 6: Assign images to sections by number (the model's [Image N:] tags)
-        if images and inserted_sections:
-            images = assign_images_by_number(inserted_sections, images)
-
-        # Step 7: Upload images and insert metadata
-        if images:
-            uploaded = upload_images_to_r2(images, meeting_id, extracted_doc_id)
-
-            for img_meta in uploaded:
-                try:
-                    img_data = {
-                        "extracted_document_id": extracted_doc_id,
-                        "r2_key": img_meta["r2_key"],
-                        "page": img_meta["page"],
-                        "width": img_meta["width"],
-                        "height": img_meta["height"],
-                        "format": img_meta["format"],
-                        "file_size": img_meta["file_size"],
-                        "description": img_meta.get("description"),
-                        "document_section_id": img_meta.get("section_id"),
-                        "municipality_id": municipality_id,
-                    }
-                    supabase.table("document_images").insert(img_data).execute()
-                    stats["images_extracted"] += 1
-                except Exception as e:
-                    logger.warning("Failed to insert image metadata: %s", e)
-
-    logger.info(
-        "Document extraction complete for document %d: %d boundaries, %d extracted, "
-        "%d sections, %d images",
-        document_id, stats["boundaries_found"], stats["documents_extracted"],
-        stats["sections_created"], stats["images_extracted"],
-    )
-
-    return stats
+    if pdf_store.sha256(src.path) != src.digest:
+        raise IncompletePDF(f"PDF {document_id}: file changed during generation")
+    # Don't keep every image in a large agenda resident while generating text.
+    # Upload outside the transaction; a retry reuses the same source-scoped keys.
+    for plan in prepared:
+        b = plan["boundary"]
+        plan["images"] = []
+        if b["type"] == "correspondence":
+            continue
+        images = extract_images(pdf_path, b["page_start"], b["page_end"])
+        local_sections = [dict(section_id=s["section_order"], section_text=s["section_text"])
+                          for s in plan["sections"]]
+        kept = assign_images_by_number(local_sections, images)
+        if kept:
+            key = f"pdf-{src.document_id}-{src.digest}-{b['page_start']}"
+            plan["images"] = upload_images_to_r2(kept, meeting_id, key)
+            if len(plan["images"]) < len(kept):
+                logger.warning("PDF %d: %d optional image(s) not uploaded", document_id, len(kept)-len(plan["images"]))
+    if not pdf_store.publish(src, prepared):
+        return skipped
+    return dict(already_extracted=False, boundaries_found=len(boundaries), documents_extracted=len(prepared),
+                sections_created=sum(len(p["sections"]) for p in prepared),
+                images_extracted=sum(len(p["images"]) for p in prepared), visual_review_pages=weak)
 
 
 def _split_markdown_into_sections(
@@ -427,26 +255,11 @@ def _resolve_agenda_item(
     # Normalize the input string
     normalized_input = _normalize_item_number(agenda_item_str)
 
-    # Try exact match first
-    for ai in agenda_items:
-        item_order = ai.get("item_order") or ""
-        normalized_order = _normalize_item_number(item_order)
-
-        if normalized_input == normalized_order:
-            return ai["id"]
-
-    # Try containment match
-    for ai in agenda_items:
-        item_order = ai.get("item_order") or ""
-        normalized_order = _normalize_item_number(item_order)
-
-        if not normalized_input or not normalized_order:
-            continue
-
-        if normalized_input in normalized_order or normalized_order in normalized_input:
-            return ai["id"]
-
-    return None
+    # A substring ("1" in "8.1.2") is not a parent relationship. Leave
+    # ambiguous numbers to the separate agenda relinker.
+    matches = [ai["id"] for ai in agenda_items if normalized_input
+               and _normalize_item_number(ai.get("item_order") or "") == normalized_input]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _normalize_item_number(s: str) -> str:

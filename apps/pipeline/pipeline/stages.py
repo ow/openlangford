@@ -382,7 +382,7 @@ def run_escribe_attachments(ctx: StageContext):
             with usage_context(meeting_id=m["id"]):
                 print(f"  [Attachments] {m['meeting_date']} (meeting {m['id']}): {ingest_meeting_attachments(client, m, _meeting_folder(m))}", flush=True)
         except Exception as exc:
-            print(f"  [!] Attachments for meeting {m['id']}: {exc}", flush=True)
+            raise RuntimeError(f"Attachments for meeting {m['id']}: {exc}") from exc
 
     if len(meetings) == 1 or ctx.post_ingest:
         for m in meetings:

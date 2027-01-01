@@ -500,7 +500,7 @@ def optimize_image(data: bytes, src_format: str) -> tuple[bytes, int, int, str]:
 
 
 def upload_images_to_r2(
-    images: list[dict], meeting_id: int, extracted_doc_id: int
+    images: list[dict], meeting_id: int, extracted_doc_id: int | str
 ) -> list[dict]:
     """Optimize and upload extracted images to Cloudflare R2.
 
@@ -555,7 +555,7 @@ def upload_images_to_r2(
 
     if uploaded:
         logger.info(
-            "Uploaded %d/%d images to R2 (meeting=%d, doc=%d)",
+            "Uploaded %d/%d images to R2 (meeting=%d, doc=%s)",
             len(uploaded), len(images), meeting_id, extracted_doc_id,
         )
 

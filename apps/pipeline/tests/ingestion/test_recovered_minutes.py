@@ -211,8 +211,12 @@ def test_ingest_is_idempotent_and_dry_run_writes_nothing(tmp_path):
     from pipeline.ingestion.recovered_minutes import sha256_file
     fake = _Fake(existing_docs=[{"id": 7, "file_hash": sha256_file(path)}], extracted_rows=3)
     calls = []
-    stats = ingest_recovered_minutes(fake, {"id": 119}, path, extract=lambda *a: calls.append(a))
-    assert not fake.store["upserts"] and not calls and stats["document_id"] == 7 and not stats["extracted"]
+    def validate(*args):
+        calls.append(args)
+        return {"already_extracted": True}
+    stats = ingest_recovered_minutes(fake, {"id": 119}, path, extract=validate)
+    assert not fake.store["upserts"] and len(calls) == 1 and stats["document_id"] == 7 and not stats["extracted"]
+    calls.clear()
     dry = _Fake()
     ingest_recovered_minutes(dry, {"id": 119}, path, dry_run=True, extract=lambda *a: calls.append(a))
     assert not dry.store["upserts"] and not dry.store["updates"] and not calls

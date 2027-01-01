@@ -245,21 +245,12 @@ def ingest_meeting_attachments(supabase, meeting: dict, meeting_folder: str, *, 
     for row in rows:
         file_path = os.path.join(meeting_folder, ATTACHMENTS_DIR, row["path"])
         if not os.path.exists(file_path):
-            continue
+            raise FileNotFoundError(file_path)
         existing = (
-            supabase.table("documents").select("id, file_hash").eq("source_url", row["url"]).limit(1).execute().data
+            supabase.table("documents").select("id, file_hash").eq("meeting_id", meeting["id"]).eq("source_url", row["url"]).limit(1).execute().data
         )
         if existing and existing[0].get("file_hash") == row["sha256"]:
             doc_id = existing[0]["id"]
-            already = (
-                supabase.table("extracted_documents").select("id", count="exact").eq("document_id", doc_id).limit(1).execute().count
-            )
-            if already:
-                item_id = links.get(row["doc_id"])
-                if item_id:  # fill in links for documents extracted before a match was found
-                    supabase.table("extracted_documents").update({"agenda_item_id": item_id}).eq("document_id", doc_id).is_("agenda_item_id", "null").execute()
-                    supabase.table("document_sections").update({"agenda_item_id": item_id}).eq("document_id", doc_id).is_("agenda_item_id", "null").execute()
-                continue
         else:
             record = {
                 "meeting_id": meeting["id"],
@@ -271,8 +262,7 @@ def ingest_meeting_attachments(supabase, meeting: dict, meeting_folder: str, *, 
                 "municipality_id": municipality_id,
             }
             if existing:
-                supabase.table("documents").update(record).eq("id", existing[0]["id"]).execute()
-                doc_id = existing[0]["id"]
+                raise RuntimeError(f"Attachment {existing[0]['id']} changed; preserve old citations for review")
             else:
                 doc_id = supabase.table("documents").insert(record).execute().data[0]["id"]
             stats["documents"] += 1
@@ -295,15 +285,16 @@ def ingest_meeting_attachments(supabase, meeting: dict, meeting_folder: str, *, 
 
     def run(job: tuple[str, int, str]) -> bool:
         file_path, doc_id, escribe_doc = job
-        try:
-            extract_and_store_documents(
-                file_path, doc_id, meeting["id"], thread_client(), municipality_id=municipality_id,
-                agenda_item_id=links.get(escribe_doc),
-            )
-            return True
-        except Exception as exc:
-            print(f"  [!] extraction failed for {os.path.basename(file_path)}: {exc}")
-            return False
+        client = thread_client()
+        item_id = links.get(escribe_doc)
+        result = extract_and_store_documents(
+            file_path, doc_id, meeting["id"], client, municipality_id=municipality_id,
+            agenda_item_id=item_id,
+        )
+        if result.get("already_extracted") and item_id:
+            from pipeline.ingestion.pdf_store import link_unassigned
+            link_unassigned(doc_id, meeting["id"], item_id)
+        return not result.get("already_extracted")
 
     with ThreadPoolExecutor(max_workers=EXTRACT_WORKERS) as pool:
         stats["extracted"] = sum(pool.map(run, to_extract))

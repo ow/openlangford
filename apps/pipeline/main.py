@@ -87,16 +87,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--reextract-images",
         action="store_true",
-        help="Re-extract documents that have images to get AI-powered image-to-section mapping. "
-             "Clears extraction data for image-bearing PDFs, then runs normal extraction. "
-             "Use --limit N and --concurrency N as with --extract-documents.",
+        help="Retired: destructive image re-extraction would break stable citations.",
     )
 
     parser.add_argument(
         "--extract-documents",
         action="store_true",
         help="Run AI-powered document extraction on all agenda PDFs (resumable). "
-             "Replaces existing document_sections. Use --force to delete and reprocess all. "
+             "Checks physical page coverage. Use --force to ignore prior queue order, never to delete. "
              "Use --limit N to process only N meetings.",
     )
 
@@ -117,7 +115,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Force re-processing (delete and recreate existing data). Used with --extract-documents or --backfill-sections.",
+        help="Ignore prior extraction queue order. Never deletes prior sections or citations.",
     )
 
     parser.add_argument(

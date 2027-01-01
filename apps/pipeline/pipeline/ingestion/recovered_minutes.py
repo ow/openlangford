@@ -212,6 +212,8 @@ def ingest_recovered_minutes(supabase, meeting: dict, pdf_path: str, *, municipa
         if dry_run:
             stats["created"] = True
             return stats
+        if existing:
+            raise RuntimeError("Recovered minutes changed; preserve old citations for review")
         with fitz.open(pdf_path) as pdf:
             text = "\n".join(page.get_text() for page in pdf).strip()
             page_count = len(pdf)
@@ -223,17 +225,14 @@ def ingest_recovered_minutes(supabase, meeting: dict, pdf_path: str, *, municipa
                   "category": "Minutes", "source_url": source_url, "file_path": rel, "file_hash": file_hash,
                   "full_text": scrub_emails(text) if text else None, "page_count": page_count,
                   "municipality_id": municipality_id}
-        doc_id = supabase.table("documents").upsert(record, on_conflict="meeting_id,file_path").execute().data[0]["id"]
+        doc_id = supabase.table("documents").upsert(record, on_conflict="meeting_id,file_path", ignore_duplicates=True).execute().data[0]["id"]
         stats["created"] = True
     stats["document_id"] = doc_id
     if dry_run:
         return stats
-    already = (supabase.table("extracted_documents").select("id", count="exact")
-               .eq("document_id", doc_id).limit(1).execute().count)
-    if not already:
-        if extract is None:
-            from pipeline.ingestion.document_extractor import extract_and_store_documents as extract
-        extract(pdf_path, doc_id, meeting["id"], supabase, municipality_id)
-        stats["extracted"] = True
+    if extract is None:
+        from pipeline.ingestion.document_extractor import extract_and_store_documents as extract
+    result = extract(pdf_path, doc_id, meeting["id"], supabase, municipality_id)
+    stats["extracted"] = not (result or {}).get("already_extracted")
     supabase.table("meetings").update({"has_minutes": True}).eq("id", meeting["id"]).execute()
     return stats

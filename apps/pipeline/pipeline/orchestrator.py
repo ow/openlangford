@@ -958,8 +958,8 @@ class Archiver:
                 except Exception as e:
                     print(f"  [!] {root}: {e}")
 
-    def extract_documents_for_meeting(self, meeting_id: int, force=False):
-        """Run document extraction for one already-ingested meeting."""
+    def extract_documents_for_meeting(self, meeting_id: int, force=False, *, include_minutes=False):
+        """Check all agenda PDFs. On retry, check downloaded minutes too."""
         from pipeline.ingestion.document_extractor import extract_and_store_documents
 
         supabase_key = config.SUPABASE_SECRET_KEY or config.SUPABASE_KEY
@@ -988,6 +988,9 @@ class Archiver:
         )
         agenda_dir = os.path.join(meeting_folder, "Agenda")
         pdf_paths = sorted(glob.glob(os.path.join(glob.escape(agenda_dir), "*.pdf")))
+        if include_minutes:
+            minutes_dir = glob.escape(os.path.join(meeting_folder, "Minutes"))
+            pdf_paths.extend(sorted(glob.glob(os.path.join(minutes_dir, "*.pdf"))))
         if not pdf_paths:
             from bs4 import BeautifulSoup
 
@@ -1015,27 +1018,18 @@ class Archiver:
 
         for pdf_path in pdf_paths:
             pdf_filename = os.path.basename(pdf_path)
-            rel_file_path = os.path.join("Agenda", pdf_filename)
+            rel_file_path = os.path.relpath(pdf_path, meeting_folder)
             doc_id = self._find_or_create_document(
                 supabase, meeting_id, pdf_filename, rel_file_path, municipality_id
             )
             if not doc_id:
                 raise RuntimeError(f"Could not find or create document for {pdf_filename}")
 
-            if not force:
-                existing = (
-                    supabase.table("extracted_documents")
-                    .select("id", count="exact")
-                    .eq("document_id", doc_id)
-                    .execute()
-                )
-                if existing.count:
-                    print(f"  [i] Skipping already extracted document: {pdf_filename}")
-                    continue
-
             result_stats = extract_and_store_documents(
                 pdf_path, doc_id, meeting_id, supabase, municipality_id
             )
+            if result_stats.get("already_extracted"):
+                continue
             stats["documents"] += 1
             for key in (
                 "boundaries_found",
@@ -1178,13 +1172,13 @@ class Archiver:
         """Backfill extracted documents and sections for all existing documents.
 
         Uses the document model for boundary detection + content extraction.
-        Falls back to PyMuPDF chunker if AI extraction fails.
+        Fail closed on partial model output.
 
         Two-pass approach:
         Pass 1 (this method): Extract and create sections for all documents
         Pass 2 (called separately): _embed_new_content() generates embeddings
 
-        Idempotent: skips documents that already have extracted_documents unless force=True.
+        Only structurally complete PDFs may be skipped; never replace old IDs.
         """
         import time as _time
 
@@ -1198,30 +1192,10 @@ class Archiver:
         supabase = create_client(config.SUPABASE_URL, supabase_key)
         municipality_id = self.municipality.id if self.municipality else 1
 
-        # If force, delete ALL existing extraction data to start fresh
-        if force:
-            print("  [!] Force mode: deleting all extracted_documents, document_images, and document_sections...")
-            try:
-                # document_images has CASCADE from extracted_documents, so deleting
-                # extracted_documents handles images. document_sections with
-                # extracted_document_id will have that FK set to NULL via CASCADE.
-                # We also delete document_sections explicitly for a clean slate.
-                supabase.table("document_sections").delete().eq(
-                    "municipality_id", municipality_id
-                ).execute()
-                supabase.table("extracted_documents").delete().eq(
-                    "municipality_id", municipality_id
-                ).execute()
-                print("  [+] Cleared existing extraction data")
-            except Exception as e:
-                print(f"  [!] Error clearing data: {e}")
-
-        # Fetch all documents with file paths
-        result = supabase.table("documents").select(
+        from pipeline.postgrest import paginate
+        documents = paginate(lambda: supabase.table("documents").select(
             "id, meeting_id, title, file_path"
-        ).eq("municipality_id", municipality_id).execute()
-
-        documents = result.data or []
+        ).eq("municipality_id", municipality_id).order("id"))
         print(f"  Found {len(documents)} documents to process")
 
         if not documents:
@@ -1238,21 +1212,9 @@ class Archiver:
             title = doc["title"] or f"Document {doc_id}"
             file_path = doc.get("file_path")
 
-            if not file_path:
+            if not file_path or not file_path.lower().endswith(".pdf") or file_path.startswith("Attachments/"):
                 skipped += 1
                 continue
-
-            # Check idempotency on extracted_documents table (not document_sections)
-            if not force:
-                try:
-                    existing = supabase.table("extracted_documents").select(
-                        "id", count="exact"
-                    ).eq("document_id", doc_id).execute()
-                    if existing.count and existing.count > 0:
-                        skipped += 1
-                        continue
-                except Exception:
-                    pass  # Table might not exist; proceed
 
             # Resolve full PDF path
             meeting_result = supabase.table("meetings").select(
@@ -1261,7 +1223,7 @@ class Archiver:
 
             if not meeting_result.data or not meeting_result.data.get("archive_path"):
                 print(f"  [!] No archive_path for meeting {meeting_id}, skipping {title}")
-                skipped += 1
+                errors += 1
                 continue
 
             archive_path = meeting_result.data["archive_path"]
@@ -1271,14 +1233,17 @@ class Archiver:
             pdf_path = os.path.join(archive_path, file_path)
             if not os.path.exists(pdf_path):
                 print(f"  [!] PDF not found: {pdf_path}, skipping {title}")
-                skipped += 1
+                errors += 1
                 continue
 
-            # Extract using the AI pipeline (with automatic fallback)
+            # The extractor checks both page ranges and persisted sections.
             try:
                 stats = extract_and_store_documents(
                     pdf_path, doc_id, meeting_id, supabase, municipality_id
                 )
+                if stats.get("already_extracted"):
+                    skipped += 1
+                    continue
                 processed += 1
                 print(
                     f"  [+] {title}: {stats['boundaries_found']} boundaries, "
@@ -1293,89 +1258,11 @@ class Archiver:
 
         print(f"\n  Backfill complete: {processed} documents extracted, {skipped} skipped, {errors} errors")
 
+        if errors:
+            raise RuntimeError(f"{errors} PDFs need retry or repair")
+
     def prepare_reextract_images(self):
-        """Clear extraction data for documents that have images, so they get re-extracted
-        with AI image-to-section matching.
-
-        Deletes extracted_documents rows (CASCADE cleans document_sections + document_images),
-        then removes those meeting IDs from backfill_progress.json so backfill picks them up.
-        """
-        supabase_key = config.SUPABASE_SECRET_KEY or config.SUPABASE_KEY
-        if not config.SUPABASE_URL or not supabase_key:
-            print("  [!] SUPABASE_URL/KEY not set, aborting.")
-            return
-
-        supabase = create_client(config.SUPABASE_URL, supabase_key)
-
-        # 1. Find extracted_documents that have images
-        print("  Finding documents with images...")
-        image_doc_ids = set()
-        offset = 0
-        page_size = 1000
-        while True:
-            result = (
-                supabase.table("document_images")
-                .select("extracted_document_id")
-                .range(offset, offset + page_size - 1)
-                .execute()
-            )
-            if not result.data:
-                break
-            for row in result.data:
-                image_doc_ids.add(row["extracted_document_id"])
-            if len(result.data) < page_size:
-                break
-            offset += page_size
-
-        if not image_doc_ids:
-            print("  No documents with images found. Nothing to do.")
-            return
-
-        # 2. Get the document_id and meeting_id for each extracted_document
-        print(f"  Found {len(image_doc_ids)} extracted documents with images")
-        meeting_ids = set()
-        extracted_doc_list = list(image_doc_ids)
-        # Query in batches to avoid URL length limits
-        batch_size = 100
-        for i in range(0, len(extracted_doc_list), batch_size):
-            batch = extracted_doc_list[i : i + batch_size]
-            result = (
-                supabase.table("extracted_documents")
-                .select("id, document_id")
-                .in_("id", batch)
-                .execute()
-            )
-            if result.data:
-                doc_ids = [row["document_id"] for row in result.data]
-                # Look up meeting_ids from documents table
-                doc_result = (
-                    supabase.table("documents")
-                    .select("meeting_id")
-                    .in_("id", doc_ids)
-                    .execute()
-                )
-                if doc_result.data:
-                    for row in doc_result.data:
-                        meeting_ids.add(row["meeting_id"])
-
-        print(f"  Spans {len(meeting_ids)} meetings")
-
-        # 3. Delete extracted_documents (CASCADE removes sections + images)
-        print("  Deleting extraction data (CASCADE: sections + images)...")
-        for i in range(0, len(extracted_doc_list), batch_size):
-            batch = extracted_doc_list[i : i + batch_size]
-            supabase.table("extracted_documents").delete().in_("id", batch).execute()
-        print(f"  Deleted {len(image_doc_ids)} extracted_documents")
-
-        # 4. Remove those meeting IDs from backfill progress
-        progress = self._load_backfill_progress()
-        processed = set(progress.get("processed_meeting_ids", []))
-        removed = processed & meeting_ids
-        processed -= meeting_ids
-        self._save_backfill_progress(processed, progress.get("errors", {}))
-        print(f"  Removed {len(removed)} meeting IDs from backfill progress")
-
-        print(f"\n  Ready: {len(meeting_ids)} meetings queued for re-extraction")
+        raise RuntimeError("Destructive image re-extraction retired; preserve cited document IDs")
 
     def backfill_extracted_documents(self, force=False, limit=None, concurrency=1):
         """Backfill document extraction for all meetings with agenda PDFs from the local archive.
@@ -1388,7 +1275,7 @@ class Archiver:
         and restarted without reprocessing completed meetings.
 
         Args:
-            force: If True, delete progress file and all extraction data, start fresh.
+            force: If True, ignore prior queue order; never remove cited rows.
             limit: If set, only process this many meetings (for testing).
             concurrency: Number of meetings to process in parallel (default 1).
         """
@@ -1405,19 +1292,8 @@ class Archiver:
         # Load or initialize progress
         progress = self._load_backfill_progress(force)
 
-        if force:
-            print("  [!] Force mode: deleting all extraction data and progress...")
-            try:
-                supabase.table("document_sections").delete().eq(
-                    "municipality_id", municipality_id
-                ).execute()
-                supabase.table("extracted_documents").delete().eq(
-                    "municipality_id", municipality_id
-                ).execute()
-                print("  [+] Cleared existing extraction data")
-            except Exception as e:
-                print(f"  [!] Error clearing data: {e}")
-
+        # Legacy progress marked failed or truncated meetings as processed.
+        # Recheck against the current files and rows, never trust meeting IDs.
         processed_ids = set(progress.get("processed_meeting_ids", []))
         error_log = progress.get("errors", {})
 
@@ -1460,11 +1336,8 @@ class Archiver:
 
         print(f"  Found {len(meeting_folders)} meeting folders with agenda PDFs")
 
-        if limit:
-            meeting_folders = meeting_folders[:limit]
-            print(f"  Limiting to {limit} meetings")
-
-        # Filter out already-processed meetings before dispatching
+        # Never let a held archival case monopolize a limited queue. A
+        # progress entry is scheduling information, not a coverage proof.
         work_items = []
         skipped_count = 0
         for meeting_folder, pdf_paths in meeting_folders:
@@ -1475,11 +1348,12 @@ class Archiver:
                 skipped_count += 1
                 continue
             meeting_id = meeting["id"]
-            if meeting_id in processed_ids and not force:
-                skipped_count += 1
-                continue
             work_items.append((meeting_folder, pdf_paths, meeting))
 
+        work_items.sort(key=lambda job: (job[2]["id"] in processed_ids,
+                                         str(job[2]["id"]) in error_log))
+        if limit:
+            work_items = work_items[:limit]
         print(f"  Work queue: {len(work_items)} meetings to process, {skipped_count} already done")
 
         if not work_items:
@@ -1535,9 +1409,12 @@ class Archiver:
 
             # Update shared state under locks
             with progress_lock:
-                processed_ids.add(meeting_id)
                 if meeting_had_error:
+                    processed_ids.discard(meeting_id)
                     error_log[str(meeting_id)] = f"Partial or full failure for {meeting_title}"
+                else:
+                    processed_ids.add(meeting_id)
+                    error_log.pop(str(meeting_id), None)
                 self._save_backfill_progress(processed_ids, error_log)
 
             with stats_lock:
@@ -1570,6 +1447,7 @@ class Archiver:
                     except Exception as e:
                         mt = futures[future]
                         tqdm.write(f"  [!] Unhandled error for meeting {mt.get('id', '?')}: {e}")
+                        raise
 
         pbar.close()
         elapsed = _time.time() - start_time
@@ -1587,6 +1465,9 @@ class Archiver:
                 print(f"    Meeting {mid}: {msg}")
             if len(error_log) > 10:
                 print(f"    ... and {len(error_log) - 10} more")
+
+        if error_count:
+            raise RuntimeError(f"{error_count} meeting(s) need PDF retry or repair")
 
     def _find_or_create_document(self, supabase, meeting_id, pdf_filename, rel_file_path, municipality_id):
         """Find existing document record or create one for the given PDF.
@@ -1612,7 +1493,7 @@ class Archiver:
             doc_data = {
                 "meeting_id": meeting_id,
                 "title": title,
-                "category": "Agenda",
+                "category": rel_file_path.split("/")[0],
                 "file_path": rel_file_path,
                 "municipality_id": municipality_id,
             }
@@ -1627,12 +1508,9 @@ class Archiver:
     def _load_backfill_progress(self, force=False):
         """Load progress from the backfill progress JSON file.
 
-        If force=True or file doesn't exist, returns empty progress.
+        Force ignores queue order; it never removes existing records.
         """
-        if force and os.path.exists(BACKFILL_PROGRESS_FILE):
-            os.remove(BACKFILL_PROGRESS_FILE)
-
-        if os.path.exists(BACKFILL_PROGRESS_FILE):
+        if not force and os.path.exists(BACKFILL_PROGRESS_FILE):
             try:
                 with open(BACKFILL_PROGRESS_FILE, "r", encoding="utf-8") as f:
                     progress = json.load(f)
