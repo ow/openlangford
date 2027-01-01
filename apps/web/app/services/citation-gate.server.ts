@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
-import { atomicClaims, blockClaims, bylawNumbers, decisionBlocks, instruments, motionClaims, recordTitle, type AtomicClaim } from "./record-decisions.server";
+import { atomicClaims, blockClaims, bylawNumbers, decisionBlocks, headingOverAnotherBylaw, instruments, motionClaims, recordTitle, type AtomicClaim } from "./record-decisions.server";
 import { reviewTrace } from "./review-trace.server";
 
 /** A citation must exist in a primary record AND actually establish the claim it is offered for.
@@ -151,6 +151,9 @@ const STEP = (claim: AtomicClaim) => claim.kind === "adopted" || claim.kind === 
 const SAYS_A_STEP =
   /\b(?:adopt\w*|readings?|pass(?:e[sd]|ing|age)?|enact\w*|approv\w+|in\s+force|into\s+(?:force|effect)|took\s+effect|became\s+law)\b/i;
 
+/** The name a record's first line gives it ("ITEM 7000 (2015-10-19)"), for a note that tells a person where to look. */
+const WHERE = /^(?:(?:ITEM|MOTION|SECTION) \d+ \([^)]*\)|RECORD \S+|Motion at [^:]*|Agenda item \d+)/;
+
 /** The adoptions and readings one record takes while its own heading, or its agenda item's title, prints another
  * stage for the same bylaw. A motion row is read under its item's title; minutes text under its own headings only,
  * because the minutes an item block carries may concern other items. */
@@ -193,7 +196,7 @@ function contestedPassage(q: CitationQuestion): { where: string; claim: AtomicCl
         (claim.kind !== "reading" || !claim.stages.length || !step.stages.length || step.stages.some((stage) => claim.stages.includes(stage)))));
       if (!names.length) continue;
       const head = chunk.split("\n", 1)[0];
-      return { where: /^(?:(?:ITEM|MOTION|SECTION) \d+ \([^)]*\)|RECORD \S+|Motion at [^:]*|Agenda item \d+)/.exec(head)?.[0] ?? head.slice(0, 80), claim, names };
+      return { where: WHERE.exec(head)?.[0] ?? head.slice(0, 80), claim, names };
     }
   }
   return null;
@@ -219,6 +222,26 @@ export function contestedStep(q: CitationQuestion): string | null {
   const { claim } = found;
   const step = claim.kind === "adopted" ? "adopts" : `gives ${claim.stages.length ? claim.stages.join(", ") + " reading" : "a reading"} to`;
   return `${found.where}: ${claim.conflict}, and the motion under it ${step} ${found.names.join(", ")}`;
+}
+
+/**
+ * Why a passage cannot settle a statement about a bylaw's adoption or reading: its heading names the statement's
+ * bylaw and the motion under that heading adopts, or gives a reading to, another ("l) Bylaw No. 1576 … (First
+ * Reading)" over "That Council adopt Bylaw No. 1561. Carried."). Text was lost between the two or a number is
+ * misprinted; either way the passage records no step on the heading's bylaw, for support, contradiction or
+ * correction. What it says about the motion's own bylaw is untouched, and the census lists the pair for a person.
+ *
+ * Exact cases only. Null when the statement says nothing of a step or names no bylaw, when any motion in the passage
+ * names the statement's bylaw, and when the heading prints no stage.
+ */
+export function otherBylawHeading(q: CitationQuestion): string | null {
+  const statement = q.subject ?? q.claim;
+  if (!q.quote || !SAYS_A_STEP.test(statement)) return null;
+  const found = headingOverAnotherBylaw(decisionBlocks(q.quote), instruments(statement).filter((name) => name.startsWith("Bylaw ")));
+  if (!found) return null;
+  const chunk = q.heading ? q.record : q.record.split(SPLIT).find((part) => quoteBacked(q.quote, part));
+  const where = chunk ? WHERE.exec(chunk.split("\n", 1)[0])?.[0] : null;
+  return `${where ? where + ": " : ""}the heading names ${found.heading.join(", ")} and the motion under it is on ${found.motion.join(", ")}`;
 }
 
 /**
@@ -267,6 +290,8 @@ export async function checkCitations(questions: CitationQuestion[], signal?: Abo
     if (differentFile(q)) { verdicts.set(q.id, "does_not_state"); return false; }
     // Decided by rule, for every relation: a record that disagrees with itself about a step proves neither side.
     if (conflicts.get(q)) { verdicts.set(q.id, "does_not_state"); return false; }
+    // Decided by rule, for every relation: a heading for this bylaw over a motion on another records no step on it.
+    if (otherBylawHeading(q)) { verdicts.set(q.id, "does_not_state"); return false; }
     if ((q.relation ?? "supports") === "supports" && onlyProposes(q.quote!, q.claim)) {
       verdicts.set(q.id, "only_proposes"); return false;
     }
@@ -294,6 +319,6 @@ ${JSON.stringify(candidates.map(q => ({ id: q.id, relation: q.relation ?? "suppo
       for (const q of candidates) verdicts.set(q.id, "does_not_state");
     }
   }
-  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id), ...(differentFile(q) ? { different_file: differentFile(q) } : {}), ...(conflicts.get(q) ? { record_conflict: conflicts.get(q) } : {}) })));
+  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id), ...(differentFile(q) ? { different_file: differentFile(q) } : {}), ...(conflicts.get(q) ? { record_conflict: conflicts.get(q) } : {}), ...(otherBylawHeading(q) ? { other_bylaw_heading: otherBylawHeading(q) } : {}) })));
   return verdicts;
 }

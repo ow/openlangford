@@ -20,7 +20,7 @@ vi.mock("../../app/services/review-learning.server", () => ({
 
 import { setPageRenderer } from "../../app/lib/page-render.server";
 import { coverageState } from "../../app/lib/page-review-types";
-import { carriedDecision, checkCitations, citationRef, contestedStep } from "../../app/services/citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading } from "../../app/services/citation-gate.server";
 import { crossFiledEvidence, extractEvents } from "../../app/services/matter-outcomes.server";
 import { runCheck } from "../../app/services/page-check.server";
 import { claimsAndRecords } from "../../app/services/page-verify.server";
@@ -293,6 +293,80 @@ describe("the rule's reach in the citation gate", () => {
     ]);
     expect(Object.fromEntries(verdicts)).toEqual({ supports: "does_not_state", contradicts: "does_not_state", correction: "does_not_state", read: "does_not_state", marked: "does_not_state", clean: "states" });
     expect(judged().map((c) => c.id)).toEqual(["clean"]);
+  });
+});
+
+describe("a heading for one bylaw over a motion on another (June 15, 2015, section 42125)", () => {
+  // From the production census review: 9(e) "Bylaw No. 1561 (Adoption)" and 9(l) "Bylaw No. 1576, 2207 Millstream Rd
+  // (First Reading)" both sit over "That Council adopt Bylaw No. 1561. Carried.", and motions 7170 and 7171 are both
+  // filed under the item for Bylaw 1561 (ADOPTION). The item and meeting ids and the page wording are made up.
+  const SECTION_42125 = shared.records.find((r) => r.name.startsWith("Section 42125"))!.text;
+  const NINE_L = SECTION_42125.slice(SECTION_42125.indexOf("### l)"));
+  const NINE_E = SECTION_42125.slice(0, SECTION_42125.indexOf("### l)")).trim();
+  const ADOPT_1561 = "That Council adopt Bylaw No. 1561.";
+  const june2015 = { id: 820, slug: "2015-06-15-council", title: "Regular Council", meeting_date: "2015-06-15", type: "Regular Council", municipality_id: 1, meta: {} };
+  const db = () => fakeSupabase({
+    ...tables(),
+    meetings: [...Object.values(meetings), june2015],
+    agenda_items: [
+      item(7500, null, june2015, `BYLAWS e) BYLAW NO. 1561 "Langford Zoning Bylaw, Amendment No. 421, 2015" (ADOPTION)`, "Council adopted Bylaw No. 1561."),
+      item(7501, null, june2015, `BYLAWS l) BYLAW NO. 1576 "Langford Zoning Bylaw, Amendment No. 430, (2207 Millstream Rd), 2015" (FIRST READING)`, "Council gave Bylaw No. 1576 first reading."),
+    ],
+    motions: [motion(7170, 7500, ADOPT_1561), motion(7171, 7500, ADOPT_1561)],
+    documents: [{ id: 9002, meeting_id: 820, category: "Minutes" }],
+    document_sections: [section(42125, 9002, SECTION_42125)],
+  });
+  const PAGE = `<html><head><title>Regular Council, June 15, 2015 | Open Langford</title></head><body><main><h1>Regular Council</h1>` +
+    `<div data-review-entry="item-7500">Council adopted Bylaw No. 1561.</div><div data-review-entry="item-7501">Council gave Bylaw No. 1576 first reading.</div></main></body></html>`;
+
+  it("proves no step for Bylaw 1576 on the meeting page, keeps Bylaw 1561's adoption, and says where to look", async () => {
+    // The verifier quotes each item's own passage of the minutes, heading and all.
+    answer((id) => supported(id === "item-7500" ? NINE_E : id === "item-7501" ? NINE_L : null));
+    const result = await check(db(), "/meetings/2015-06-15-council", PAGE);
+    // The blind judge never sees the 9(l) passage. Bylaw 1561's adoption under its own item is judged as before.
+    expect(judged().map((c) => c.id)).toEqual(["item-7500"]);
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: /);
+    expect(result.coverage).toContain("the heading names Bylaw 1576 and the motion under it is on Bylaw 1561");
+    expect(result.coverage).toContain("1 remains unverified");
+    expect(result.coverage).not.toContain("disagrees with itself");
+  });
+
+  it("is refused for every relation, and only where the heading's bylaw is the statement's and the motion names another", async () => {
+    const record = `ITEM 7501 (2015-06-15): BYLAWS l) BYLAW NO. 1576 (FIRST READING)\n  MINUTES OR REPORT TEXT FROM THIS MEETING (section:42125; may concern other items): ${SECTION_42125.replace(/\s+/g, " ")}`;
+    const q = (claim: string, quote: string, over: Row = {}) => ({ id: "x", claim, quote, record, ...over });
+    const why = "ITEM 7501 (2015-06-15): the heading names Bylaw 1576 and the motion under it is on Bylaw 1561";
+    expect(otherBylawHeading(q("Council gave Bylaw No. 1576 first reading.", NINE_L))).toBe(why);
+    expect(otherBylawHeading(q("Council adopted Bylaw No. 1576.", NINE_L))).toBe(why);
+    expect(otherBylawHeading(q("Council adopted Bylaw No. 1576.", SECTION_42125))).toBe(why);
+    // The motion's own bylaw is untouched, under either heading: Bylaw 1561 was adopted that night.
+    expect(otherBylawHeading(q("Council adopted Bylaw No. 1561.", NINE_L))).toBeNull();
+    expect(otherBylawHeading(q("Council adopted Bylaw No. 1561.", SECTION_42125))).toBeNull();
+    expect(contestedStep(q("Council adopted Bylaw No. 1561.", SECTION_42125))).toBeNull();
+    // Not the rule's: a statement that names no step or no bylaw, and a passage whose motion does name the heading's bylaw.
+    expect(otherBylawHeading(q("Bylaw No. 1576 would rezone 2207 Millstream Rd.", NINE_L))).toBeNull();
+    expect(otherBylawHeading(q("Council gave the rezoning first reading.", NINE_L))).toBeNull();
+    const agrees = NINE_L.replace(ADOPT_1561, "That Council give Bylaw No. 1576 first reading.");
+    expect(otherBylawHeading({ id: "x", claim: "Council gave Bylaw No. 1576 first reading.", quote: agrees, record: agrees })).toBeNull();
+    const both = `${NINE_L}\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council give Bylaw No. 1576 first reading.\n\n**Carried.**`;
+    expect(otherBylawHeading({ id: "x", claim: "Council gave Bylaw No. 1576 first reading.", quote: both, record: both })).toBeNull();
+    // A heading that prints no stage is not read as a heading; that passage goes to the judge as before.
+    const plain = NINE_L.replace("**(First Reading)**", "");
+    expect(otherBylawHeading({ id: "x", claim: "Council adopted Bylaw No. 1576.", quote: plain, record: plain })).toBeNull();
+
+    answer(() => null);
+    const verdicts = await checkCitations([
+      q("Council gave Bylaw No. 1576 first reading.", NINE_L, { id: "supports" }),
+      q("Council has not given Bylaw No. 1576 a reading.", NINE_L, { id: "contradicts", relation: "contradicts" }),
+      q("Original statement: Bylaw No. 1576 had first reading. Correction: say Council adopted Bylaw No. 1576.", NINE_L, { id: "correction", relation: "correction" }),
+      // The motion alone, without its heading: a passage about another bylaw (the rule from #143).
+      q("Council gave Bylaw No. 1576 first reading.", `${ADOPT_1561}\n\n**Carried.**`, { id: "bare", subject: "Council gave Bylaw No. 1576 first reading." }),
+      q("Council adopted Bylaw No. 1561.", NINE_L, { id: "the motion's bylaw" }),
+    ]);
+    expect(Object.fromEntries(verdicts)).toEqual({ supports: "does_not_state", contradicts: "does_not_state", correction: "does_not_state", bare: "does_not_state", "the motion's bylaw": "states" });
+    expect(judged().map((c) => c.id)).toEqual(["the motion's bylaw"]);
+    // Nor is the passage a kept decision for a statement on the topic of Bylaw 1576 when a search misses.
+    expect(carriedDecision({ id: "x", claim: "Where it stands: At first reading.", quote: NINE_L, record }, ["Bylaw 1576"])).toBe(false);
   });
 });
 

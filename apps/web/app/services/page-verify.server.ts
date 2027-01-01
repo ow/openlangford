@@ -10,7 +10,7 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { carriedDecision, checkCitations, citationRef, contestedStep, quoteBacked, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading, quoteBacked, type CitationQuestion } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -469,7 +469,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
-  const priority = (v: { id: string; verdict: string }) => v.verdict === "contradicted" ? 0 : v.verdict === "not_in_record" || contested.has(v.id) ? 1 : v.verdict === "cannot_check" ? 2 : 3;
+  // Statements whose quoted proof is a heading for their bylaw over a motion on another bylaw. Refused the same way.
+  const misheaded = new Map(firstCited.flatMap(q => { const why = otherBylawHeading(q); return why ? [[q.id, why] as const] : []; }));
+  const priority = (v: { id: string; verdict: string }) => v.verdict === "contradicted" ? 0 : v.verdict === "not_in_record" || contested.has(v.id) || misheaded.has(v.id) ? 1 : v.verdict === "cannot_check" ? 2 : 3;
   const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
     .sort((a,b) => priority(a)-priority(b));
   // Page-level budget, not one unbounded loop per sentence. Four sessions with
@@ -554,6 +556,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   // "not looked at", and this one needs a person to read the minutes.
   const unsettled = [...new Set(pending.filter(v => contested.has(v.id) && proofs.get(v.id) !== "states").map(v => contested.get(v.id)!))];
   if (unsettled.length) warn(`The record disagrees with itself and proves neither step (${unsettled.join("; ")}). An editor has to settle it.`);
+  const mismatched = [...new Set(pending.filter(v => misheaded.has(v.id) && proofs.get(v.id) !== "states").map(v => misheaded.get(v.id)!))];
+  if (mismatched.length) warn(`A heading names one bylaw and the motion under it another, which proves no step on the heading's bylaw (${mismatched.join("; ")}). An editor has to read the minutes.`);
   const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
   const checkedCount = input.claims.length - missingVerdicts;
   reviewTrace("verification_coverage", { checked: checkedCount, researched: doubted.length, budgetSkipped: pending.length - doubted.length, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
