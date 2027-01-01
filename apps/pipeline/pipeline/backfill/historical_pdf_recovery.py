@@ -673,6 +673,7 @@ def rollback(connection, manifest):
     # must block rollback rather than be cascaded or have its citation nulled.
     dependencies=query(connection,"""SELECT ref.relname AS target, src.relname AS source, ns.nspname AS schema,
         c.conkey::int[] AS source_keys,c.confkey::int[] AS target_keys,
+        c.conrelid=to_regclass('document_sections') AS is_recovery_sections,
         ca.attname AS source_column,ta.attname AS target_column
         FROM pg_constraint c JOIN pg_class ref ON ref.oid=c.confrelid
         JOIN pg_class src ON src.oid=c.conrelid JOIN pg_namespace ns ON ns.oid=src.relnamespace
@@ -688,7 +689,7 @@ def rollback(connection, manifest):
         query(connection,sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE NOWAIT").format(table))
         stmt=sql.SQL("SELECT 1 FROM {} WHERE {}=ANY(%s)").format(table,sql.Identifier(ref["source_column"]))
         args=[ids[ref["target"]]]
-        if ref["source"]=="document_sections" and ref["target"]=="extracted_documents":
+        if ref["is_recovery_sections"] and ref["target"]=="extracted_documents":
             stmt+=sql.SQL(" AND id<>ALL(%s)")
             args.append(ids["document_sections"])
         if query(connection,stmt+sql.SQL(" LIMIT 1"),tuple(args)):
