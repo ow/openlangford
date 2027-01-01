@@ -25,8 +25,10 @@ import { PROPERTY_VERIFY_GUIDANCE, propertyEvidence, refInContext } from "./prop
  */
 
 /** `context` names the one block of records a statement may be proved from (an address page keeps its proposals
- * apart: property-evidence.server.ts). Without it, the page's records as a whole back the statement. */
-export type Claim = { id: string; key: string | null; text: string; context?: string };
+ * apart: property-evidence.server.ts). Without it, the page's records as a whole back the statement.
+ * `subject` is the statement's own words without the topic title that frames it: the permit and bylaw numbers in it
+ * say which application it is about, and a record about another one is never its proof (citation-gate.server.ts). */
+export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string };
 /** Why a page's statements were or weren't compared with the records. Only "compared" and "incomplete" reach the model. */
 export type VerifyState = "unsupported_type" | "not_found" | "no_claims" | "no_records" | "incomplete" | "compared";
 const VERIFIED_KINDS: Record<string, string> = { matters: "topic", meetings: "meeting", properties: "address" };
@@ -437,7 +439,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     // On an address page a statement is proved from its own proposal's records, never another's.
     const record = claim.context ? input.contexts?.get(claim.context) ?? "" : itemId ? input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
       .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "" : input.records;
-    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const};
+    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const, subject: claim.subject};
   }));
   const priority = (verdict: string) => verdict === "contradicted" ? 0 : verdict === "not_in_record" ? 1 : verdict === "cannot_check" ? 2 : 3;
   const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
@@ -474,7 +476,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const questions: CitationQuestion[] = findings.flatMap(({ finding, record }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = doubted[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text,
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: byId.get(v.id)!.subject,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, heading: record.split("\n")[0] };
     // The original verify model wrote a fix before research had even started. It must independently
@@ -536,7 +538,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
   const byId = new Map(claims.map(c => [c.id, c]));
   const proofs = await checkCitations(data.verdicts.flatMap(v =>
     byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records,
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: byId.get(v.id)!.subject,
       relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }] : []), signal);
   return new Map(claims.map(c => {

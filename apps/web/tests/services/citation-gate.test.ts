@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { checkCitations, quoteBacked } from "../../app/services/citation-gate.server";
+import { checkCitations, differentFile, quoteBacked } from "../../app/services/citation-gate.server";
 import { recheckClaims, verifyAgainstRecords } from "../../app/services/page-verify.server";
 import { applyRecheck } from "../../app/lib/page-recheck";
 
@@ -118,6 +118,70 @@ describe("citation safety gates", () => {
     const proposed = "Council consider giving Road Closure Bylaw 2095 readings. CARRIED";
     expect((await checkCitations([{ id: "reading", claim: "reading", quote: proposed, record: proposed }])).get("reading")).toBe("only_proposes");
     expect(json).toHaveBeenCalledTimes(1);
+  });
+
+  // One topic (988 McCallum Road) holds two permits: TUP20-0006, issued in 2023, and TUP26-0007, only noticed in 2026.
+  // The shape is from the review of #143; the wording of both motions is made up.
+  const ISSUED = "That Council issue Temporary Use Permit No. TUP20-0006 for 988 McCallum Road for a period of three years.";
+  const NOTICE = "That Council direct staff to provide notice that Council will consider issuing Temporary Use Permit No. TUP26-0007 for 988 McCallum Road.";
+  const mccallum = `ITEM 3104 (2023-11-20): Temporary Use Permit - 988 McCallum Road
+  MOTION: ${ISSUED} | RESULT: CARRIED | MOTION ID: 2013
+ITEM 13767 (2026-12-08): Notice of Intent - Temporary Use Permit - 988 McCallum Road
+  MOTION: ${NOTICE} | RESULT: CARRIED | MOTION ID: 9620`;
+
+  it("never lets one permit's motion prove or contradict a statement about another permit in the same topic", async () => {
+    const about2026 = { claim: 'Timeline row for item 13767, a step of the topic "Temporary Use Permits - 988 McCallum Road": Council issued the permit', subject: "Council issued permit TUP26-0007", record: mccallum };
+    expect(differentFile({ id: "a", ...about2026, quote: ISSUED })).toBe("the statement is about TUP 26-0007 and the passage is about 20-0006");
+    json.mockResolvedValue({ data: { verdicts: [{ id: "own", verdict: "states" }, { id: "same-file", verdict: "states" }] } });
+    const verdicts = await checkCitations([
+      { id: "supports", ...about2026, quote: ISSUED },
+      { id: "contradicts", ...about2026, quote: ISSUED, relation: "contradicts" },
+      { id: "correction", ...about2026, quote: ISSUED, relation: "correction" },
+      // Read back on its own after a search, under a heading that names no permit.
+      { id: "researched", ...about2026, quote: ISSUED, record: `RECORD motion:2013 (2023-11-20, Regular Council)\n${ISSUED} | RESULT: CARRIED`, heading: "RECORD motion:2013 (2023-11-20, Regular Council)" },
+      // The row's own motion, and the 2020 permit's own statement, still go to the blind check.
+      { id: "own", ...about2026, quote: NOTICE },
+      { id: "same-file", claim: "Council issued the permit in 2023", subject: "Council issued TUP20-0006 in November 2023", record: mccallum, quote: ISSUED },
+    ]);
+    expect(Object.fromEntries(verdicts)).toEqual({
+      supports: "does_not_state", contradicts: "does_not_state", correction: "does_not_state", researched: "does_not_state", own: "states", "same-file": "states",
+    });
+    // Decided by rule: the model was asked about the two compatible cases only.
+    expect(json).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(json.mock.calls[0][0].prompt.split("CASES\n")[1]).map((c: any) => c.id)).toEqual(["own", "same-file"]);
+  });
+
+  it("reads a record's text before its title, so a mislabelled report moves nothing (4373 West Shore Parkway)", () => {
+    // The staff report's title says TUP26-0007; its text and the motion are about TUP26-0005. Wording made up.
+    const report = "RECORD section:31433 (2026-11-16, Staff Report - TUP26-0007 - 4373 West Shore Parkway)\nThe applicant has applied for Temporary Use Permit TUP26-0005 to allow outdoor storage at 4373 West Shore Parkway. Staff recommend that Council issue the permit for three years.";
+    const ask = (subject: string, quote: string, record = report) => differentFile({ id: "a", claim: subject, subject, quote, record, heading: record.split("\n")[0] });
+    const recommend = "Staff recommend that Council issue the permit for three years.";
+    // The title alone does not make this passage about TUP26-0007.
+    expect(ask("Staff recommended issuing TUP26-0007 for 988 McCallum Road", recommend)).toBe("the statement is about TUP 26-0007 and the passage is about 26-0005");
+    // The file its text names is still provable from it.
+    expect(ask("Staff recommended issuing TUP26-0005", recommend)).toBeNull();
+    const issued = "That Council issue Temporary Use Permit No. TUP26-0005 for 4373 West Shore Parkway. | RESULT: CARRIED";
+    const motion = `RECORD motion:3959 (2026-11-16, Staff Report - TUP26-0007 - 4373 West Shore Parkway)\n${issued}`;
+    expect(ask("Council issued TUP26-0007", issued, motion)).toBe("the statement is about TUP 26-0007 and the passage is about 26-0005");
+    expect(ask("Council issued TUP26-0005", issued, motion)).toBeNull();
+  });
+
+  it("keeps later proof of the same bylaw valid, and stays out of it when either side names no number", () => {
+    const minutes = 'RECORD section:11654 (2020-06-29, Regular Council minutes)\n9. BYLAWS\n\na) BYLAW NO. 1891\n"Road Closure Bylaw No. 1891 (West Shore Parkway), 2020" (ADOPTION)\n\nThat Council adopt Bylaw 1891.\n\nCARRIED.';
+    const ask = (subject: string | undefined, quote: string, record = minutes) => differentFile({ id: "a", claim: "x", subject, quote, record, heading: record.split("\n")[0] });
+    expect(ask("ITEM 2486 (2020-06-29): BYLAWS a) BYLAW NO. 1891 - Road Closure Bylaw No. 1891 (ADOPTION)", "That Council adopt Bylaw 1891.")).toBeNull();
+    expect(ask("The road closure bylaw came back for adoption", "That Council adopt Bylaw 1891.")).toBeNull();
+    expect(ask(undefined, "That Council adopt Bylaw 1891.")).toBeNull();
+    expect(ask("Council adopted Bylaw 1895", "That Council adopt Bylaw 1891.")).toBe("the statement is about Bylaw 1895 and the passage is about 1891");
+    // A bylaw and a permit are different kinds of number and can belong to one application.
+    expect(ask("Council approved DVP17-0017 and Bylaw 1891", "That Council adopt Bylaw 1891.")).toBeNull();
+    // A statement about the bylaw being amended is not refused by the amending bylaw's motion.
+    expect(ask("Council changed Elections Bylaw No. 1819", "That Council adopt Elections Bylaw No. 1819, Amendment No. 2, Bylaw No. 2267, 2026.",
+      "RECORD motion:802 (2026-02-02)\nThat Council adopt Elections Bylaw No. 1819, Amendment No. 2, Bylaw No. 2267, 2026. | RESULT: CARRIED")).toBeNull();
+    // A passage that names no permit is judged by the rest of its own record.
+    const item = "ITEM 3104 (2023-11-20): Temporary Use Permit TUP20-0006 - 988 McCallum Road\n  MOTION: That the permit be issued. | RESULT: CARRIED | MOTION ID: 2013";
+    expect(differentFile({ id: "a", claim: "x", subject: "Council issued TUP26-0007", quote: "That the permit be issued.", record: item })).toContain("20-0006");
+    expect(differentFile({ id: "a", claim: "x", subject: "Council issued TUP20-0006", quote: "That the permit be issued.", record: item })).toBeNull();
   });
 
   it("does not reopen when a quoted fact and a general context statement were applied together", async () => {

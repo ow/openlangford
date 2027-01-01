@@ -275,8 +275,88 @@ describe("checking an address page against its records", () => {
     expect(input.contexts!.get("item-5000")).toContain("ITEM 5000 (2018-05-07): Monthly Accounts Payable - April 2018");
     expect(input.contexts!.get("matter-1802")).not.toContain("accounts payable");
     expect(input.claims.filter((c) => c.key?.startsWith("item-"))).toEqual([
-      { id: "item-5000", key: "item-5000", context: "item-5000", text: "Timeline row for meeting item 5000: Discussed · Monthly Accounts Payable - April 2018" }]);
+      { id: "item-5000", key: "item-5000", context: "item-5000", subject: expect.stringContaining("ITEM 5000 (2018-05-07)"),
+        text: "Timeline row for meeting item 5000: Discussed · Monthly Accounts Payable - April 2018" }]);
     expect(input.incomplete).toEqual([]);
+  });
+
+  // 988 McCallum Road, from the review of #143: topic 436 groups two permits. Item 3104 (motion 2013, 2023-11-20) issued
+  // TUP20-0006; item 13767 (motion 9620, 2026-12-08) only gave notice of TUP26-0007. The ids are real, the wording and
+  // the property id are made up. Both motions are the topic's own records, so the context alone cannot tell them apart.
+  describe("two permits in one topic", () => {
+    const nov = { id: 920, slug: "2023-11-20-council", title: "Regular Council", meeting_date: "2023-11-20", type: "Regular Council", municipality_id: 1 };
+    const dec = { id: 1480, slug: "2026-12-08-council", title: "Regular Council", meeting_date: "2026-12-08", type: "Regular Council", municipality_id: 1 };
+    const ISSUED = "That Council issue Temporary Use Permit No. TUP20-0006 for 988 McCallum Road for a period of three years.";
+    const NOTICE = "That Council direct staff to provide notice that Council will consider issuing Temporary Use Permit No. TUP26-0007 for 988 McCallum Road.";
+    const issue = motion(2013, 3104, 436, nov, ISSUED), notice = motion(9620, 13767, 436, dec, NOTICE);
+    const mccallum = () => {
+      const t = tables();
+      t.properties = [...t.properties, { id: 2100, slug: "988-mccallum-road", address: "988 McCallum Road", civic_number: "988", street: "McCallum Road", hidden: false, municipality_id: 1, meta: {} }];
+      t.matters = [...t.matters, { id: 436, slug: "temporary-use-permits-988-mccallum-road", municipality_id: 1, title: "Temporary Use Permits - 988 McCallum Road", identifier: "TUP20-0006; TUP26-0007",
+        status: "Active", first_seen: "2023-11-20", last_seen: "2026-12-08", merged_into: null, bylaw_id: null, plain_english_summary: "A storage yard at 988 McCallum Road runs on temporary permits.", meta: {} }];
+      t.agenda_items = [...t.agenda_items, item(3104, 436, nov, "Temporary Use Permit - 988 McCallum Road", [issue]), item(13767, 436, dec, "Notice of Intent - Temporary Use Permit - 988 McCallum Road", [notice])];
+      t.motions = [...t.motions, issue, notice];
+      t.property_links = [...t.property_links, { id: 40, property_id: 2100, matter_id: 436, agenda_item_id: null, hidden: false }];
+      return fakeSupabase(t);
+    };
+    const MCCALLUM = "/properties/988-mccallum-road";
+    // The rows as the page shows them: the 2026 row names its permit, the 2023 row does not.
+    const rows = [{ key: "step-13767", text: "Dec 8, 2026 · Council issued permit TUP26-0007 for three years" }, { key: "step-3104", text: "Nov 20, 2023 · Council issued a three-year permit" }];
+    const citationCases = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
+      .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string }[]).map((c) => c.id);
+    const verdict = (id: string, source: string) => ({ id, verdict: "supported", reason: "The record says so.", fix: null, source });
+
+    it("does not prove the 2026 notice row with the 2020 permit's issuance, in the first quote or after a search", async () => {
+      const db = mccallum();
+      const input = (await claimsAndRecords(db, MCCALLUM, rows))!;
+      // Both motions are in the one context, and the context check accepts both: it is not the guard.
+      expect([...input.contexts!.keys()]).toEqual(["matter-436"]);
+      for (const ref of ["motion:2013", "motion:9620"]) expect(refInContext(ref, input.contexts!.get("matter-436")!)).toBe(true);
+      expect(input.claims.find((c) => c.id === "step-13767")?.subject).toBe("Dec 8, 2026 · Council issued permit TUP26-0007 for three years");
+      // The 2023 row names no permit, so its own item's title and motion say which one it means.
+      expect(input.claims.find((c) => c.id === "step-3104")?.subject).toContain("TUP20-0006");
+
+      // First quote: the verifier backs both rows with the 2023 issuance.
+      answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
+      // The search then cites the same motion for the 2026 row, once as support and once as a contradiction.
+      research.mockResolvedValue({ verdict: "supported", quote: ISSUED, ref: "motion:2013", explanation: "Council issued the permit." });
+      readRecord.mockImplementation(async (_db, ref) => `RECORD ${ref} (2023-11-20, Regular Council)\n${ISSUED} | RESULT: CARRIED`);
+      const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      // Only the 2023 row's own proof ever reached the blind check; the 2026 row was refused by rule both times.
+      expect(citationCases()).toEqual(["step-3104"]);
+      expect(readRecord).toHaveBeenCalledWith(db, "motion:2013");
+      expect(coverage.warning).toBe("Checked 2 of 2 submitted claims; 1 remains unverified.");
+
+      answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
+      research.mockResolvedValue({ verdict: "contradicted", quote: ISSUED, ref: "motion:2013", explanation: "The permit was issued in 2023." });
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      expect(citationCases()).toEqual(["step-3104"]);
+    });
+
+    it("still proves each row from its own permit's motion", async () => {
+      const db = mccallum();
+      answer(() => [verdict("step-13767", NOTICE), verdict("step-3104", ISSUED)]);
+      const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
+      expect(await verifyAgainstRecords(db, MCCALLUM, rows, coverage)).toEqual([]);
+      expect(citationCases()).toEqual(["step-13767", "step-3104"]);
+      expect(coverage.warning).toBeNull();
+      expect(research).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a later adoption of the same bylaw provable from unattached minutes (section 11654)", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    answer(honest());
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
+      .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
+    // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
+    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION);
+    expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toBeNull();
   });
 
   it("knows which records are a context's own", () => {

@@ -47,6 +47,19 @@ export function refInContext(ref: string, context: string): boolean {
   return false;
 }
 
+/**
+ * What one timeline row is about: the row's own words and, when they name no permit or bylaw, its meeting item's
+ * title and motions. A topic can hold several permits over the years (a 2020 permit issued in 2023, its successor
+ * noticed in 2026), so the topic's title and the rest of its records do not say which one a row means. Report and
+ * minutes text is left out: a report's title can be wrong, and minutes text may concern other items.
+ */
+function rowSubject(text: string, records: string, itemId: number): string {
+  const shown = squash(text);
+  if (instruments(shown).length) return shown;
+  const block = records.split(/(?=^ITEM \d+ \()/m).find((b) => b.startsWith(`ITEM ${itemId} (`)) || "";
+  return [shown, ...block.split("\n").filter((line, i) => i === 0 || /^\s*MOTION\b/.test(line))].join("\n");
+}
+
 /** Every step the motions and minutes record on a topic's own bylaws and files, one cited line each. */
 async function ruleDecisions(supabase: SupabaseClient, matterId: number, names: string[]): Promise<{ text: string; incomplete: string[] }> {
   const incomplete: string[] = [];
@@ -149,7 +162,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const body = page && !Array.isArray(page) ? page.body : null;
   for (const [i, sentence] of sentences(lead).entries()) {
     // The lead is about the address as a whole, so any of its contexts may back it.
-    if (body === null || shownIn(sentence, body)) claims.push({ id: `lead-${i}`, key: null, text: `Lead of the page: ${sentence}` });
+    if (body === null || shownIn(sentence, body)) claims.push({ id: `lead-${i}`, key: null, subject: sentence, text: `Lead of the page: ${sentence}` });
   }
   for (const t of topics) {
     const key = `matter-${t.id}`;
@@ -159,11 +172,11 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     const first = sentences(t.plain_english_summary || "")[0] || squash(t.plain_english_summary);
     // The badge sits before the title on the card; a status word inside the title is not the badge.
     if (t.status && (!card || shownIn(t.status, card.split(title)[0])))
-      claims.push({ id: `${key}-badge`, key, context: key, text: `Status badge on the card for the topic "${title}": ${t.status}` });
+      claims.push({ id: `${key}-badge`, key, context: key, subject: t.status, text: `Status badge on the card for the topic "${title}": ${t.status}` });
     if (first && (!card || shownIn(first, card)))
-      claims.push({ id: `${key}-summary`, key, context: key, text: `What the page says the topic "${title}" is: ${first}` });
+      claims.push({ id: `${key}-summary`, key, context: key, subject: first, text: `What the page says the topic "${title}" is: ${first}` });
     if (t.meta?.status_line && (!card || shownIn(t.meta.status_line, card)))
-      claims.push({ id: `${key}-stands`, key, context: key, text: `Where the page says the topic "${title}" stands: ${squash(t.meta.status_line)}` });
+      claims.push({ id: `${key}-stands`, key, context: key, subject: squash(t.meta.status_line), text: `Where the page says the topic "${title}" stands: ${squash(t.meta.status_line)}` });
   }
   let uncovered = 0;
   for (const e of entries || []) {
@@ -174,10 +187,12 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
       if (!row) continue;
       if (!covered.has(row.id)) { uncovered++; continue; }
       const title = squash(topics.find((t) => t.id === row.matter_id)?.title);
-      claims.push({ id: e.key, key: e.key, context: `matter-${row.matter_id}`, text: `Timeline row for item ${row.id}, a step of the topic "${title}": ${squash(e.text)}` });
+      claims.push({ id: e.key, key: e.key, context: `matter-${row.matter_id}`, subject: rowSubject(e.text, contexts.get(`matter-${row.matter_id}`) || "", row.id),
+        text: `Timeline row for item ${row.id}, a step of the topic "${title}": ${squash(e.text)}` });
     } else if (item && mentions.includes(Number(item[1]))) {
       if (!covered.has(Number(item[1]))) { uncovered++; continue; }
-      claims.push({ id: e.key, key: e.key, context: e.key, text: `Timeline row for meeting item ${item[1]}: ${squash(e.text)}` });
+      claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1])),
+        text: `Timeline row for meeting item ${item[1]}: ${squash(e.text)}` });
     }
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
