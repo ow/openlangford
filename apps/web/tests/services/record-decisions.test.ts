@@ -8,6 +8,7 @@ import {
   decisionsIn,
   instruments,
   legislativeProof,
+  motionClaims,
   tidy,
 } from "~/services/record-decisions.server";
 
@@ -211,6 +212,38 @@ describe("proof of a legislative step from a quoted passage", () => {
     expect(
       legislativeProof(record, { outcome: "reading", action: "Council gave Bylaw No. 1608 second and third readings." })?.verdict,
     ).toBe("states");
+  });
+  it("reads the Markdown minutes of October 19, 2015 and refuses both adoptions (section 42150, as stored)", () => {
+    const stored = shared.records.find((r) => r.name.startsWith("Section 42150"))!.text;
+    expect(decisionsIn(stored).map((d) => [d.instruments[0], d.kind, d.decided, d.conflict])).toEqual([
+      ["Bylaw 1596", "adopted", false, "the heading over this motion says FIRST READING"],
+      ["Bylaw 1597", "adopted", false, "the heading over this motion says FIRST READING"],
+    ]);
+    const conflict = { verdict: "does_not_state", reason: expect.stringContaining("the heading over this motion says FIRST READING") };
+    expect(legislativeProof(stored, adopted(1596))).toEqual(conflict);
+    // The quote an investigator selects holds the motion and its bold outcome, and not the heading above them.
+    expect(legislativeProof("That Council adopt Bylaw No. 1597.\n\n**Carried.**", adopted(1597), stored)).toEqual(conflict);
+    // A first reading is not proved from it either: neither line is taken over the other.
+    expect(
+      legislativeProof(stored, { outcome: "reading", action: "Council gave Bylaw No. 1596 first reading." })?.verdict,
+    ).toBe("does_not_state");
+  });
+  it("reads a motion row under its agenda item's title (motions 7188 and 7189)", () => {
+    const title = 'j) Bylaw No. 1596 "Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015". (FIRST READING)';
+    expect(motionClaims("That Council adopt Bylaw No. 1596.", "CARRIED", title)).toMatchObject([
+      { kind: "adopted", decided: false, conflict: "the heading over this motion says FIRST READING" },
+    ]);
+    for (const clean of ["j) Bylaw No. 1596 (ADOPTION)", "BYLAWS", null, "Bylaw No. 1596 (Third Reading and Adoption)"])
+      expect(motionClaims("That Council adopt Bylaw No. 1596.", "CARRIED", clean)).toMatchObject([{ decided: true, conflict: null }]);
+    // The motion record and the item record as the tools print them: the title is on the first line, never in the quote.
+    const no = { verdict: "does_not_state", reason: expect.stringContaining("The record disagrees with itself") };
+    const motion = `Motion at Regular Council (2015-10-19), agenda item 17188: ${title}\nThat Council adopt Bylaw No. 1596.\nRESULT: CARRIED`;
+    expect(legislativeProof("That Council adopt Bylaw No. 1596.\nRESULT: CARRIED", adopted(1596), motion)).toEqual(no);
+    const item = `Agenda item 17188: ${title} (Regular Council, 2015-10-19)\nMOTION motion:7188: That Council adopt Bylaw No. 1596. | RESULT: CARRIED`;
+    expect(legislativeProof("That Council adopt Bylaw No. 1596. | RESULT: CARRIED", adopted(1596), item)).toEqual(no);
+    // The real adoption, under its own item, is still proved.
+    const later = "Agenda item 27188: j) Bylaw No. 1596 (ADOPTION) (Regular Council, 2016-01-18)\nMOTION motion:7688: That Council adopt Bylaw No. 1596. | RESULT: CARRIED";
+    expect(legislativeProof("That Council adopt Bylaw No. 1596. | RESULT: CARRIED", adopted(1596), later)?.verdict).toBe("states");
   });
   it("requires the reading that was claimed", () => {
     const quote = "That Council give Bylaw No. 1748 First Reading. CARRIED.";

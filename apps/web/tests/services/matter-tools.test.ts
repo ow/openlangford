@@ -331,6 +331,50 @@ describe("decisions and site tools", () => {
     await expect(crdTools.call("decisions", { identifier: "Bylaw No. 1" })).rejects.toThrow("one bylaw or file");
   });
 
+  it("holds the October 2015 rows of Bylaw 1596 as conflicts and keeps the later adoption (section 42150, motion 7188)", async () => {
+    // The section text and the motion wording are the record's. The 2016 meeting, its date and the item ids are made up.
+    const stored =
+      "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**";
+    const oct19 = { meeting_date: "2015-10-19", municipality_id: 1 };
+    const row = (id: number, meeting_id: number, meetings: object, title: string) => ({
+      id, agenda_item_id: id + 10000, meeting_id, result: "CARRIED", text_content: "That Council adopt Bylaw No. 1596.", meetings, agenda_items: { matter_id: 7, title },
+    });
+    const section = { table: "document_sections", count: 1, data: [{ id: 42150, agenda_item_id: null, section_text: stored, documents: { id: 1, category: "Minutes", meeting_id: 900, meetings: oct19 } }] };
+    const topic = { data: { id: 7, municipality_id: 1, title: "Bylaw No. 1596", identifier: "Bylaw 1596" } };
+    const f = fixture(topic, {
+      table: "motions", count: 2,
+      data: [row(7188, 900, oct19, "j) Bylaw No. 1596 (FIRST READING)"), row(7688, 960, { meeting_date: "2016-01-18", municipality_id: 1 }, "j) Bylaw No. 1596 (ADOPTION)")],
+    }, section);
+    const found: any = await (await f.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(found.rows.map((r: any) => [r.ref, r.date, r.decided, r.conflict, r.other_adoption_dates])).toEqual([
+      ["motion:7188", "2015-10-19", false, "the heading over this motion says FIRST READING", []],
+      ["section:42150", "2015-10-19", false, "the heading over this motion says FIRST READING", []],
+      // One clean adoption, on one date.
+      ["motion:7688", "2016-01-18", true, null, []],
+    ]);
+    expect(f.requests.find((r) => r.pathname.endsWith("/motions"))!.searchParams.get("select")).toContain("agenda_items(matter_id,title)");
+
+    // A motion row whose item title prints no stage still takes the conflict of the same step in that night's minutes.
+    const plain = fixture(topic, { table: "motions", count: 1, data: [row(7188, 900, oct19, "BYLAWS")] }, section);
+    const spread: any = await (await plain.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(spread.rows.map((r: any) => [r.ref, r.decided, r.conflict])).toEqual([
+      ["motion:7188", false, "the heading over this motion says FIRST READING (section:42150, the same step at the same meeting)"],
+      ["section:42150", false, "the heading over this motion says FIRST READING"],
+    ]);
+
+    // With no heading to contradict either, two adoption dates are shown on both rows and neither is settled.
+    const twice = fixture(topic, {
+      table: "motions", count: 2,
+      data: [row(7188, 900, oct19, "BYLAWS"), row(7688, 960, { meeting_date: "2016-01-18", municipality_id: 1 }, "BYLAWS")],
+    }, { table: "document_sections", count: 0, data: [] });
+    const both: any = await (await twice.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(both.rows.map((r: any) => [r.date, r.decided, r.other_adoption_dates])).toEqual([
+      ["2015-10-19", true, ["2016-01-18"]],
+      ["2016-01-18", true, ["2015-10-19"]],
+    ]);
+    expect(both.note).toContain("the date is not settled by either row");
+  });
+
   it("shows the other topics on a lot and on its other spelling without linking any of them", async () => {
     const f = fixture(
       // The fixture answers requests for a named table in order: the topic itself, its visibility, then the site's topics.

@@ -894,4 +894,28 @@ describe("decisions the verifier used to drop", () => {
     expect(result.notes.leads).toContainEqual(expect.objectContaining({ status: "open", why: expect.stringContaining("An editor has to settle it.") }));
     expect(result.status).toBe("incomplete");
   });
+
+  it("refuses the October 2015 rows of Bylaw 1596 by rule, from the stored minutes and from the motion row (section 42150, motion 7188)", async () => {
+    const stored = (shared as unknown as { records: { name: string; text: string }[] }).records.find((r) => r.name.startsWith("Section 42150"))!.text;
+    // The item record as the read tool prints it: the title, with its stage, is the first line and is never quotable.
+    const item = 'Agenda item 17188: j) Bylaw No. 1596 (FIRST READING) (Regular Council, 2015-10-19)\nMOTION motion:7188: That Council adopt Bylaw No. 1596. | RESULT: CARRIED';
+    const tools = records({ "section:42150": stored, "item:17188": item }, { topic: { title: "Bylaw No. 1596", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] });
+    const claimed = (id: string, ref: string, quote: string) => ({ ...step, id, ref, date: "2015-10-19", outcome: "adopted", action: "Council adopted Bylaw No. 1596.", conditions: "", quote });
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("section:42150", "item:17188"),
+        { ...blank, steps: [claimed("s1", "section:42150", "That Council adopt Bylaw No. 1596.\n\n**Carried.**"), claimed("s2", "item:17188", "That Council adopt Bylaw No. 1596. | RESULT: CARRIED")] },
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }] },
+        { findings: [{ key: "page", kind: "missing_outcome", detail: "Council adopted the bylaw in October 2015.", citations: ["s1", "s2"] }] },
+      ],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    const conflict = { verdict: "does_not_state", reason: expect.stringContaining("the heading over this motion says FIRST READING") };
+    expect(result.verification).toEqual([{ id: "s1", ...conflict }, { id: "s2", ...conflict }]);
+    expect(result.findings).toEqual([]);
+    expect(result.status).toBe("incomplete");
+    expect(investigationToFlags(result, page)).toEqual([]);
+  });
 });

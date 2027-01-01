@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { createClient } from "@supabase/supabase-js";
 import { runWithAiRequestContext } from "../../app/services/ai/usage-sink.server";
-import { prefetchQueries, research } from "../../app/services/record-research.server";
+import { prefetchQueries, readRecord, research } from "../../app/services/record-research.server";
+import { primaryRecord } from "../../app/services/citation-gate.server";
+import { legislativeProof } from "../../app/services/record-decisions.server";
+
+it("prints a motion's agenda item title on its heading line, where it informs the rule and cannot be quoted (motion 7188)", async () => {
+  const requests: URL[] = [];
+  const db = createClient("https://test.supabase.co", "key", { global: { fetch: async (input) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (url.pathname.endsWith("/motions")) return Response.json({
+      text_content: "That Council adopt Bylaw No. 1596.", result: "CARRIED", mover: null, seconder: null, meta: {}, agenda_item_id: 17188, votes: [],
+      meetings: { meeting_date: "2015-10-19", title: "Regular Council" }, agenda_items: { title: "j) Bylaw No. 1596\n(FIRST READING)" },
+    });
+    throw new Error("Unexpected request");
+  } } });
+  const record = await readRecord(db, "motion:7188");
+  expect(record).toBe("Motion at Regular Council (2015-10-19), agenda item 17188: j) Bylaw No. 1596 (FIRST READING)\nThat Council adopt Bylaw No. 1596.\nRESULT: CARRIED");
+  expect(requests[0].searchParams.get("select")).toContain("agenda_items(title)");
+  // The heading line is stripped before any quote is matched, so the title can never be cited as the record's words.
+  expect(primaryRecord(record)).not.toContain("FIRST READING");
+  // Read back by the rule, the row is a conflict and proves no adoption.
+  expect(legislativeProof("That Council adopt Bylaw No. 1596.\nRESULT: CARRIED", { outcome: "adopted", action: "Council adopted Bylaw No. 1596." }, record)?.verdict).toBe("does_not_state");
+});
 
 it("points a disputed number at the filed meeting and reads its discussion before answering", async () => {
   const requests: URL[] = [];

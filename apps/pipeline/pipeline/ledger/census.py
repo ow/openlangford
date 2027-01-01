@@ -24,9 +24,9 @@ from datetime import date
 
 from pipeline.ingestion.matter_matching import matter_identifiers
 from pipeline.ingestion.properties import TYPES
-from pipeline.ledger.rules import RULE_VERSION, atomic_claims, block_claims, decision_blocks, signed_dates, tidy
+from pipeline.ledger.rules import RULE_VERSION, block_claims, decision_blocks, motion_claims, signed_dates, tidy
 
-CENSUS_VERSION = "record-census-v2"
+CENSUS_VERSION = "record-census-v3"
 CONTINUATION_MONTHS = 24
 STALLED_MONTHS = 12
 
@@ -52,9 +52,11 @@ def visible(matter: dict) -> bool:
 def derive_claims(corpus: dict) -> list[dict]:
     """Every atomic claim in the corpus's motions and minutes, each with the record it quotes."""
     dates = {m["id"]: _day(m["meeting_date"]) for m in corpus.get("meetings", [])}
+    titles = {i["id"]: i.get("title") for i in corpus.get("agenda_items", [])}
     claims: list[dict] = []
     for motion in corpus.get("motions", []):
-        for claim in atomic_claims(motion.get("text_content"), motion.get("result")):
+        # Read under its agenda item's title, which prints the stage ("(FIRST READING)") the motion's words leave out.
+        for claim in motion_claims(motion.get("text_content"), motion.get("result"), titles.get(motion.get("agenda_item_id"))):
             claims.append({**claim, "ref": f"motion:{motion['id']}", "motion_id": motion["id"], "section_id": None,
                            "meeting_id": motion["meeting_id"], "date": dates.get(motion["meeting_id"]),
                            "agenda_item_id": motion.get("agenda_item_id")})
@@ -67,6 +69,27 @@ def derive_claims(corpus: dict) -> list[dict]:
                 claims.append({**claim, "ref": f"section:{section['id']}", "motion_id": None, "section_id": section["id"],
                                "meeting_id": section["meeting_id"], "date": dates.get(section["meeting_id"]),
                                "agenda_item_id": section.get("agenda_item_id"), "block_start": block["start"]})
+    return spread_conflicts(claims)
+
+
+def spread_conflicts(claims: list[dict]) -> list[dict]:
+    """One step recorded twice at a meeting (a motion row and the minutes) is one decision.
+
+    When a heading contradicts either record of it, neither is proof: the other record of the same step on the same
+    bylaw at the same meeting carries the conflict too. A clean decision at another meeting is never touched."""
+    contested: dict[tuple, dict] = {}
+    for claim in claims:
+        if claim.get("conflict"):
+            for name in claim["instruments"]:
+                contested.setdefault((claim["meeting_id"], claim["kind"], name), claim)
+    for claim in claims:
+        if claim.get("conflict"):
+            continue
+        source = next((contested[key] for name in claim["instruments"]
+                       if (key := (claim["meeting_id"], claim["kind"], name)) in contested), None)
+        if source:
+            claim["conflict"] = f'{source["conflict"]} ({source["ref"]}, the same step at the same meeting)'
+            claim["decided"] = False
     return claims
 
 
@@ -150,10 +173,17 @@ def record_conflicts(claims: list[dict], owners: dict[str, list[int]]) -> dict:
     """Places where the record disagrees with itself. Neither side is counted as a decision anywhere in the census."""
     headings = []
     adopted: dict[str, dict[int, dict]] = defaultdict(dict)
+    clean: dict[tuple, set] = defaultdict(set)
+    for claim in claims:
+        if claim["decided"] and claim["date"]:
+            for name in claim["instruments"]:
+                clean[(claim["kind"], name)].add(claim["date"])
     for claim in claims:
         if claim.get("conflict"):
             headings.append({"ref": claim["ref"], "date": claim["date"], "instruments": claim["instruments"], "kind": claim["kind"],
                              "result": claim["result"], "conflict": claim["conflict"], "quote": _short(claim["quote"]),
+                             # The same step recorded cleanly at another meeting. It stands; this date does not.
+                             "decided_cleanly_on": sorted({d for name in claim["instruments"] for d in clean[(claim["kind"], name)]}),
                              "matter_ids": sorted({m for name in claim["instruments"] for m in owners.get(name, [])})})
         if claim["kind"] == "adopted" and claim["decided"]:
             for name in claim["instruments"]:
@@ -441,6 +471,8 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
             "unlinked_adoptions": len(adoptions["unlinked"]),
             "unlinked_adoptions_by_where": dict(Counter(r["where"] for r in adoptions["unlinked"])),
             "unlinked_adoptions_where_status_is_not_adopted": sum(1 for r in adoptions["unlinked"] if not r["status_says_adopted"]),
+            # The records show a clean adoption of the same bylaw at another meeting too: the date is not settled.
+            "unlinked_adoptions_with_another_adoption_date": sum(1 for r in adoptions["unlinked"] if r["adopted_at_other_meetings"]),
             "adoptions_with_ambiguous_owner": len(adoptions["ambiguous_owner"]),
             "adoptions_of_instruments_no_matter_names": len(adoptions["no_matter"]),
             "guarded": {k: len(v) for k, v in held.items()},
@@ -477,6 +509,7 @@ def summary_markdown(report: dict) -> str:
         f"| Adoptions filed under their own matter | {s['adoptions_attached_to_their_matter']} |",
         f"| Unlinked adoptions | {s['unlinked_adoptions']} ({json.dumps(s['unlinked_adoptions_by_where'])}) |",
         f"| ...where the matter's status is not Adopted | {s['unlinked_adoptions_where_status_is_not_adopted']} |",
+        f"| ...where the records show another adoption date too | {s['unlinked_adoptions_with_another_adoption_date']} |",
         f"| Adoptions of a bylaw two live matters name | {s['adoptions_with_ambiguous_owner']} |",
         f"| Guarded: carried proposals to adopt / conditional / defeated / consent to another body's bylaw | {s['guarded']['carried_proposal_to_adopt']} / {s['guarded']['conditional_adoption']} / {s['guarded']['defeated_adoption']} / {s['guarded']['consent_to_another_body']} |",
         f"| Record conflicts: heading disagrees with motion / bylaw adopted at more than one meeting | {s['record_conflicts']['heading_disagrees_with_motion']} / {s['record_conflicts']['adopted_at_more_than_one_meeting']} |",

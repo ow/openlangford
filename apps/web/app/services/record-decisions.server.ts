@@ -10,7 +10,7 @@
  * shared/fixtures/legislative-decisions.json; change them together.
  */
 
-export const RULE_VERSION = "legislative-decisions-v2";
+export const RULE_VERSION = "legislative-decisions-v3";
 
 export type ClaimKind =
   | "proposed"
@@ -55,10 +55,19 @@ const FAILED = new Set(["DEFEATED", "NOT CARRIED"]);
 // Zoning Bylaw No. 300 and the like say which rules apply, not which application is decided.
 const CITY_WIDE = new Set(["300", "1000", "500", "1200", "2200", "1160", "1250", "33", "34", "209"]);
 
-// Upper case only, or mixed case after the word "Motion" (minutes since 2023): prose such as "carried forward" is not an outcome.
-const OUTCOME =
-  /(?:Motion\s+)?(CARRIED(?:\s+UNANIMOUSLY)?|NOT\s+CARRIED|DEFEATED|WITHDRAWN|TABLED)\b|\bMotion\s+(Carried(?:\s+Unanimously)?|Not\s+Carried|Defeated)\b/g;
-const SECONDED = /SE[CG]ONDED(?:\s+BY)?\s*[:;]\s*(?:(?:ACTING\s+)?(?:COUNCILLOR|MAYOR)\s+)?[A-Z][A-Za-z'’.-]+/g;
+// An outcome is recognised by how it is printed, never by the word alone: prose such as "carried forward" is not an
+// outcome. Four printed forms count: upper case (CARRIED.), mixed case after "Motion" (minutes since 2023), mixed
+// case in bold (**Carried.**, the Markdown minutes of 2013 to 2016), and mixed case alone on its line.
+const ANY_CASE = "(?:C(?:ARRIED|arried)(?:\\s+U(?:NANIMOUSLY|nanimously))?|N(?:OT|ot)\\s+C(?:ARRIED|arried)|D(?:EFEATED|efeated))";
+const OUTCOME = new RegExp(
+  `\\*\\*\\s*(?:Motion\\s+)?(${ANY_CASE})\\.?\\s*\\*\\*|` +
+    "(?:Motion\\s+)?(CARRIED(?:\\s+UNANIMOUSLY)?|NOT\\s+CARRIED|DEFEATED|WITHDRAWN|TABLED)\\b|" +
+    "\\bMotion\\s+(Carried(?:\\s+Unanimously)?|Not\\s+Carried|Defeated)\\b|" +
+    "^[ \\t]*(Carried(?:\\s+Unanimously)?|Not\\s+Carried|Defeated)\\.?[ \\t]*$",
+  "gm",
+);
+const SECONDED =
+  /(?:SE[CG]ONDED|Seconded)(?:\s+(?:BY|by))?\s*[:;]\s*(?:\*\*)?\s*(?:(?:(?:ACTING|Acting)\s+)?(?:COUNCILLOR|Councillor|MAYOR|Mayor)\s+)?[A-Z][A-Za-z'’.-]+/g;
 const OPERATIVE = /\bTHAT\s*(?=Council\b)|\bThat\s+(?=Council\b)|\bTHAT\b/;
 const CLAUSE = /;|\bAND\s+(?:FURTHER\s+)?THAT\b|(?<=[.:,])\s+(?=\d{1,2}\.\s+[A-Z])/gi;
 const PROPOSES =
@@ -103,7 +112,7 @@ const HEADING_STAGE = new RegExp(
     "\\((?:(?:[Ff]irst|[Ss]econd|[Tt]hird)(?:\\s*(?:,|and|&)\\s*(?:and\\s+)?(?:[Ff]irst|[Ss]econd|[Tt]hird))*\\s+[Rr]eadings?|(?:[Ff]inal\\s+)?[Aa]doption)\\)",
   "g",
 );
-const MOVED = /\bMOVED(?:\s+BY)?\s*[:;]/g;
+const MOVED = /\b(?:MOVED|Moved)(?:\s+(?:BY|by))?\s*[:;]/g;
 const PLANNING_FILE = /\b(TUP|DVP|DP|Z|RZ|OCP|ALR|LLP|REZ|SUB)[ -]?(\d{2})-(\d{2,5}[A-Z]?)\b/gi;
 const STAGE: Record<string, string> = {
   first: "first",
@@ -124,8 +133,8 @@ export function tidy(text: string | null | undefined): string {
 }
 
 export function resultOf(outcome: string | null | undefined): string | null {
-  const found = new RegExp(OUTCOME.source).exec((outcome ?? "").split(/\s+/).join(" "));
-  return found ? (found[1] ?? found[2]).toUpperCase().split(/\s+/).join(" ") : null;
+  const found = new RegExp(OUTCOME.source, "m").exec((outcome ?? "").split(/\s+/).join(" "));
+  return found ? found.slice(1).find(Boolean)!.toUpperCase().split(/\s+/).join(" ") : null;
 }
 
 /** Every bylaw number a passage prints, and those it names only as the bylaw being amended. */
@@ -332,8 +341,19 @@ export function headingStage(heading: string): HeadingStage | null {
  * is not `decided`, and goes to a person.
  */
 export function blockClaims(block: DecisionBlock): AtomicClaim[] {
-  const claims = atomicClaims(block.body, block.result);
-  const heading = block.heading;
+  return againstHeading(atomicClaims(block.body, block.result), block.heading);
+}
+
+/**
+ * A motion row's atomic claims, checked against the stage its agenda item's title prints. The row holds only the
+ * motion's words, so a title ending "(FIRST READING)" over "That Council adopt Bylaw No. 1596" is the same
+ * contradiction as in the minutes, and is marked the same way.
+ */
+export function motionClaims(text: string | null | undefined, result: string | null | undefined, title: string | null | undefined): AtomicClaim[] {
+  return againstHeading(atomicClaims(text, result), headingStage(title ?? ""));
+}
+
+function againstHeading(claims: AtomicClaim[], heading: HeadingStage | null): AtomicClaim[] {
   if (!heading) return claims;
   for (const claim of claims) {
     const disagrees =
@@ -347,6 +367,9 @@ export function blockClaims(block: DecisionBlock): AtomicClaim[] {
   }
   return claims;
 }
+
+/** The first line of an item or motion record as the tools print it; what follows the colon is the item's title. */
+const RECORD_TITLE = /^(?:Agenda item \d+:|Motion at .*?, agenda item \d+:|ITEM \d+ \([^)]*\):)(.*)$/;
 
 export type RecordDecision = AtomicClaim & { blockStart: number; passage: string };
 
@@ -431,7 +454,8 @@ function extraAssertions(claim: { outcome: string; action: string }, proofs: Ato
  * rules read the quote and it does not record that step (Council consented to another body's bylaw, named adoption
  * as a deadline, attached a condition, or the minutes' heading contradicts the motion), so no model is asked.
  * Null means the rules cannot read the quote (no printed result, or the bylaw is not named in it) and a model may
- * judge it. `record` is the whole record the quote is from: a heading outside the quote still counts.
+ * judge it. `record` is the whole record the quote is from: a heading outside the quote still counts, and so does
+ * the stage in the agenda item's title at the head of an item or motion record.
  * Never used for a bylaw copy or a transcript.
  */
 export function legislativeProof(quote: string, claim: { outcome: string; action: string }, record?: string): RuleProof {
@@ -449,6 +473,10 @@ export function legislativeProof(quote: string, claim: { outcome: string; action
       const same = conflicts.find((r) => r.kind === c.kind && r.quote === c.quote && r.instruments.join() === c.instruments.join());
       if (same) Object.assign(c, { conflict: same.conflict, decided: false });
     }
+    // A motion row or an agenda item is read under its item's title, which prints the stage too ("... (FIRST
+    // READING)"). The quote never holds that line, so it is taken from the head of the record.
+    const title = RECORD_TITLE.exec(record.split("\n", 1)[0]);
+    if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title[1]));
   }
   const wantDefeat = claim.outcome === "defeated";
   const stages = stagesOf(claim.action);

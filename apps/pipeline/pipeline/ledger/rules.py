@@ -16,16 +16,24 @@ import re
 
 from pipeline.ingestion.matter_matching import PLANNING_FILE, bylaw_identifiers, is_city_wide
 
-RULE_VERSION = "legislative-decisions-v2"
+RULE_VERSION = "legislative-decisions-v3"
 
 PASSED = {"CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"}
 FAILED = {"DEFEATED", "NOT CARRIED"}
 
-# Upper case only: prose such as "the motion was carried over" is not a recorded outcome.
-# Since 2023 the minutes print "Motion Carried Unanimously"; mixed case counts only after the word "Motion".
-OUTCOME = re.compile(r"(?:Motion\s+)?(CARRIED(?:\s+UNANIMOUSLY)?|NOT\s+CARRIED|DEFEATED|WITHDRAWN|TABLED)\b|"
-                     r"\bMotion\s+(Carried(?:\s+Unanimously)?|Not\s+Carried|Defeated)\b")
-_SECONDED = re.compile(r"SE[CG]ONDED(?:\s+BY)?\s*[:;]\s*(?:(?:ACTING\s+)?(?:COUNCILLOR|MAYOR)\s+)?[A-Z][A-Za-z'’.-]+")
+# An outcome is recognised by how it is printed, never by the word alone: prose such as "the motion was carried
+# over" is not a recorded outcome. Four printed forms count:
+#   upper case                      CARRIED. / Motion CARRIED UNANIMOUSLY
+#   mixed case after "Motion"       Motion Carried Unanimously (minutes since 2023)
+#   mixed case in bold              **Carried.** (minutes of 2013 to 2016, stored as Markdown)
+#   mixed case alone on its line    Carried.
+_ANY_CASE = r"(?:C(?:ARRIED|arried)(?:\s+U(?:NANIMOUSLY|nanimously))?|N(?:OT|ot)\s+C(?:ARRIED|arried)|D(?:EFEATED|efeated))"
+OUTCOME = re.compile(rf"\*\*\s*(?:Motion\s+)?({_ANY_CASE})\.?\s*\*\*|"
+                     r"(?:Motion\s+)?(CARRIED(?:\s+UNANIMOUSLY)?|NOT\s+CARRIED|DEFEATED|WITHDRAWN|TABLED)\b|"
+                     r"\bMotion\s+(Carried(?:\s+Unanimously)?|Not\s+Carried|Defeated)\b|"
+                     r"^[ \t]*(Carried(?:\s+Unanimously)?|Not\s+Carried|Defeated)\.?[ \t]*$", re.M)
+_SECONDED = re.compile(r"(?:SE[CG]ONDED|Seconded)(?:\s+(?:BY|by))?\s*[:;]\s*(?:\*\*)?\s*"
+                       r"(?:(?:(?:ACTING|Acting)\s+)?(?:COUNCILLOR|Councillor|MAYOR|Mayor)\s+)?[A-Z][A-Za-z'’.-]+")
 _OPERATIVE = re.compile(r"\bTHAT\s*(?=Council\b)|\bThat\s+(?=Council\b)|\bTHAT\b")
 _CLAUSE = re.compile(r";|\bAND\s+(?:FURTHER\s+)?THAT\b|(?<=[.:,])\s+(?=\d{1,2}\.\s+[A-Z])", re.I)
 
@@ -80,7 +88,7 @@ _ORDINAL = r"(?:FIRST|SECOND|THIRD|1ST|2ND|3RD)"
 _HEADING_STAGE = re.compile(
     rf"\b{_ORDINAL}(?:\s*(?:,|AND|&)\s*(?:AND\s+)?{_ORDINAL})*\s+READINGS?\b|\b(?:FINAL\s+)?ADOPTION\b|"
     r"\((?:(?:[Ff]irst|[Ss]econd|[Tt]hird)(?:\s*(?:,|and|&)\s*(?:and\s+)?(?:[Ff]irst|[Ss]econd|[Tt]hird))*\s+[Rr]eadings?|(?:[Ff]inal\s+)?[Aa]doption)\)")
-_MOVED = re.compile(r"\bMOVED(?:\s+BY)?\s*[:;]")
+_MOVED = re.compile(r"\b(?:MOVED|Moved)(?:\s+(?:BY|by))?\s*[:;]")
 _STAGE = {"first": "first", "1st": "first", "second": "second", "2nd": "second", "third": "third", "3rd": "third"}
 
 
@@ -96,7 +104,7 @@ def text_hash(text: str | None) -> str:
 
 def result_of(outcome: str | None) -> str | None:
     found = OUTCOME.search(" ".join((outcome or "").split()))
-    return " ".join((found.group(1) or found.group(2)).upper().split()) if found else None
+    return " ".join(next(g for g in found.groups() if g).upper().split()) if found else None
 
 
 def instruments(text: str | None) -> list[str]:
@@ -285,8 +293,18 @@ def block_claims(block: dict) -> list[dict]:
 
     A heading that says FIRST READING over a carried motion to adopt is a conflict in the record. Neither line is
     taken as proof: the claim keeps both, is not ``decided``, and goes to a person."""
-    claims = atomic_claims(block["body"], block["result"])
-    heading = block.get("heading")
+    return _against_heading(atomic_claims(block["body"], block["result"]), block.get("heading"))
+
+
+def motion_claims(text: str | None, result: str | None, title: str | None) -> list[dict]:
+    """A motion row's atomic claims, checked against the stage its agenda item's title prints.
+
+    The row holds only the motion's words, so a title ending "(FIRST READING)" over "That Council adopt Bylaw
+    No. 1596" is the same contradiction as in the minutes, and is marked the same way."""
+    return _against_heading(atomic_claims(text, result), heading_stage(title or ""))
+
+
+def _against_heading(claims: list[dict], heading: dict | None) -> list[dict]:
     if not heading:
         return claims
     for claim in claims:
