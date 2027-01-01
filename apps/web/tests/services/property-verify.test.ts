@@ -217,6 +217,22 @@ describe("checking an address page against its records", () => {
     expect(result.coverage).toBeNull();
   });
 
+  it("still flags the stale status when the follow-up search finds nothing: the verifier's own citation of the carried vote is kept", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    answer(honest({ "matter-886-stands": { verdict: "contradicted", source: ADOPTION, reason: "The minutes record the adoption.", fix: "Rewrite the status to say Council adopted Bylaw 1891 on June 29, 2020." } }));
+    // The search comes back empty (the default here), and no record is read on its account.
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(research).toHaveBeenCalled();
+    expect(readRecord).not.toHaveBeenCalled();
+    // The rule-read line carries the result beside the words, so the exact motion is a decision by rule.
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags[0]).toMatchObject({ key: "matter-886", research: { verdict: "contradicted", ref: "section:11654", quote: ADOPTION, verified: true } });
+    // The permit's statements are untouched, and the same citation offered against them is not the permit's record.
+    answer(honest({ "matter-1802-stands": { verdict: "contradicted", source: ADOPTION, reason: "Adopted.", fix: "Say the bylaw was adopted." } }));
+    expect((await runCheck(db, "https://openlangford.test", PATH)).flags).toEqual([]);
+  });
+
   it("keeps the two proposals apart and leaves out the lot next door and the closed meeting", async () => {
     const db = fakeSupabase(tables());
     const input = (await claimsAndRecords(db, PATH))!;

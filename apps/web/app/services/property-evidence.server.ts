@@ -129,6 +129,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const covered = new Set<number>();
   const meetingIds = new Set<number>();
   const headings = new Map<string, string>();
+  const aboutOf = new Map<string, string[]>();  // context -> the bylaws and files it is about
   await mapLimit(topics, 3, async (t) => {
     const own = steps.filter((s) => s.matter_id === t.id).map((s) => s.id);
     const names = instruments([t.identifier, t.title].filter(Boolean).join("\n"));
@@ -136,6 +137,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     records.covered.forEach((id) => covered.add(id));
     records.meetingIds.forEach((id) => meetingIds.add(id));
     incomplete.push(...decided.incomplete.map((why) => `${squash(t.title)}: ${why}`));
+    aboutOf.set(`matter-${t.id}`, names);
     headings.set(`matter-${t.id}`, `CONTEXT matter-${t.id}: the topic "${squash(t.title)}"${names.length ? ` (its own bylaws and files: ${names.join(", ")})` : ""}`);
     contexts.set(`matter-${t.id}`, [records.text, decided.text, bylaws, sourceRecordLines(topicSources.get(t.id) || [])].filter(Boolean).join("\n\n"));
   });
@@ -145,6 +147,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     records.meetingIds.forEach((x) => meetingIds.add(x));
     headings.set(`item-${id}`, `CONTEXT item-${id}: one meeting item linked to this address, not part of a topic above`);
     contexts.set(`item-${id}`, records.text);
+    aboutOf.set(`item-${id}`, instruments(records.text.split("\n", 1)[0]));
   });
   const ordered = [...topics.map((t) => `matter-${t.id}`), ...mentions.map((id) => `item-${id}`)].filter((key) => contexts.get(key));
   const addressSources = sourceRecordLines(ownSources);
@@ -196,6 +199,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     }
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
+  for (const claim of claims) if (claim.context && aboutOf.get(claim.context)?.length) claim.about = aboutOf.get(claim.context);
   return { claims, records, contexts, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
 }
 

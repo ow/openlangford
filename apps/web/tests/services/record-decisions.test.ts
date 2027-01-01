@@ -228,6 +228,32 @@ describe("proof of a legislative step from a quoted passage", () => {
       legislativeProof(stored, { outcome: "reading", action: "Council gave Bylaw No. 1596 first reading." })?.verdict,
     ).toBe("does_not_state");
   });
+  it("proves no step on a bylaw that only the heading names, and keeps the step on the bylaw the motion names (section 42125)", () => {
+    const stored = shared.records.find((r) => r.name.startsWith("Section 42125"))!.text;
+    const nineL = stored.slice(stored.indexOf("### l)"));
+    const no = {
+      verdict: "does_not_state",
+      reason: "The heading over the quoted motion names Bylaw 1576 and the motion is on Bylaw 1561. The passage records no step on Bylaw 1576.",
+    };
+    const firstReading = { outcome: "reading", action: "Council gave Bylaw No. 1576 first reading." };
+    // Quoted with its heading, or as the whole section: final by rule, so no model is asked about Bylaw 1576.
+    expect(legislativeProof(nineL, firstReading, stored)).toEqual(no);
+    expect(legislativeProof(nineL, adopted(1576), stored)).toEqual(no);
+    expect(legislativeProof(stored, adopted(1576))).toEqual(no);
+    // Quoted as the motion alone: the record shows the heading it sits under.
+    const motion = "That Council adopt Bylaw No. 1561.\n\n**Carried.**";
+    expect(legislativeProof(motion, firstReading, stored)).toEqual(no);
+    // Without the record, a motion that names only another bylaw is left to a reader, as before.
+    expect(legislativeProof(motion, firstReading)).toBeNull();
+    // Bylaw 1561 was adopted that night. Both passages still prove it, and only it.
+    for (const quote of [nineL, motion, stored])
+      expect(legislativeProof(quote, adopted(1561), stored)).toMatchObject({ verdict: "states", statement: "Council adopted Bylaw 1561.", unproved: [] });
+    expect(legislativeProof(nineL, { outcome: "adopted", action: "Council adopted Bylaw No. 1561 and Bylaw No. 1576." }, stored)).toMatchObject({
+      verdict: "states", statement: "Council adopted Bylaw 1561.", unproved: ["Bylaw 1576, which the quote does not record this step on"] });
+    // A heading and a motion that agree are untouched.
+    const agrees = nineL.replace("That Council adopt Bylaw No. 1561.", "That Council give Bylaw No. 1576 first reading.");
+    expect(legislativeProof(agrees, firstReading, agrees)?.verdict).toBe("states");
+  });
   it("reads a motion row under its agenda item's title (motions 7188 and 7189)", () => {
     const title = 'j) Bylaw No. 1596 "Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015". (FIRST READING)';
     expect(motionClaims("That Council adopt Bylaw No. 1596.", "CARRIED", title)).toMatchObject([

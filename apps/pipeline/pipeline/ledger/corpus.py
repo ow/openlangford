@@ -57,13 +57,25 @@ def load_fixture(path: str | Path) -> dict:
     return json.loads(Path(path).read_text())
 
 
-def load_inventory(path: str | Path) -> dict:
+def load_inventory(path: str | Path, whole_minutes: bool = False) -> dict:
     """The production parser's inventory of formal decisions as a corpus: each source block is one
-    unattached minutes passage. It has no matters, so only the reading of decisions can be measured."""
+    unattached minutes passage. It has no matters, so only the reading of decisions can be measured.
+
+    A source block runs from one motion to the start of the next, so the heading over a motion is at the end of the
+    block before it. With ``whole_minutes`` the blocks of one source document are joined in order into one section,
+    which puts every heading back over its motion: the form in which headings can be compared with motions."""
     data = json.loads(Path(path).read_text())
     meetings = sorted({int(m["meeting_id"]) for m in data["canonical_motions"]})
-    sections = [{"id": index + 1, "document_id": int(m["meeting_id"]), "meeting_id": int(m["meeting_id"]),
-                 "agenda_item_id": None, "section_text": m["source_block"]}
-                for index, m in enumerate(data["canonical_motions"])]
+    if whole_minutes:
+        documents: dict[tuple, list[dict]] = {}
+        for m in data["canonical_motions"]:
+            documents.setdefault((int(m["meeting_id"]), m["source_sha256"]), []).append(m)
+        sections = [{"id": index + 1, "document_id": index + 1, "meeting_id": meeting, "agenda_item_id": None, "source_file": rows[0].get("source_file"),
+                     "section_text": "\n".join(m["source_block"] for m in sorted(rows, key=lambda m: m["source_order"]))}
+                    for index, ((meeting, _), rows) in enumerate(sorted(documents.items()))]
+    else:
+        sections = [{"id": index + 1, "document_id": int(m["meeting_id"]), "meeting_id": int(m["meeting_id"]),
+                     "agenda_item_id": None, "section_text": m["source_block"]}
+                    for index, m in enumerate(data["canonical_motions"])]
     return {"municipality_id": 1, "meetings": [{"id": i, "meeting_date": None, "title": None} for i in meetings],
             "sections": sections, "inventory_parser_sha256": data.get("parser_sha256")}

@@ -398,8 +398,9 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
       ? "Coverage incomplete: " + coverage.warning
       : "Coverage checked: " + n + (n === 1 ? " entry" : " entries") + " compared with the available records.";
   }
-  // An address page with a known gap is incomplete, not clean: the bar reads the prefix (coverageState).
-  if (kind === "properties" && coverage.warning && !coverage.warning.startsWith("Couldn’t verify this ")) {
+  // An address or meeting page with a known gap (statements left unverified, a record that couldn't be read) is
+  // incomplete, not clean: the bar reads the prefix (coverageState) and says "Incomplete", never "Checked".
+  if ((kind === "properties" || kind === "meetings") && coverage.warning && !coverage.warning.startsWith("Couldn’t verify this ")) {
     coverage.warning = "Coverage incomplete: " + coverage.warning;
   }
   return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
