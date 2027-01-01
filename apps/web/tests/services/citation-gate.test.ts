@@ -1,11 +1,21 @@
+import { fixtureDates, fixtureProofContracts } from "./fixture-date-bindings";
 import type { Passage } from "../../app/services/property-passages.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkCitations, differentFile, quoteBacked } from "../../app/services/citation-gate.server";
 import { recheckClaims, verifyAgainstRecords } from "../../app/services/page-verify.server";
 import { applyRecheck } from "../../app/lib/page-recheck";
 
-const { json, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), research: vi.fn(), readRecord: vi.fn() }));
-vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({ json }) }));
+const { json, scope, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), scope: vi.fn(), research: vi.fn(), readRecord: vi.fn() }));
+vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
+  json: (call: any) => call.schemaName==="property_action_scope" ? scope(call) : fixtureProofContracts(call,json(call)),
+}) }));
+function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {
+  scope.mockImplementation((call:any) => ({data:{claims:JSON.parse(call.prompt.split("CASES\n")[1]).map(({id,claim}:any)=>{
+    const type=kind(id,claim);
+    return {id,dates:fixtureDates(claim),actions:type ? [{fact:claim,kind:type}] : []};
+  })}}));
+}
+beforeEach(()=>scopeAs(()=>null));
 vi.mock("../../app/services/record-research.server", () => ({ research, readRecord, CHECK_STATEMENT: {} }));
 
 // Uses the real meeting-page claim builder and verifier with a minimal read-only fixture. Never contacts a model.
@@ -30,12 +40,12 @@ function db() {
 }
 const primaryCalls = () => json.mock.calls.filter(([call])=>call.schemaName==="citation_entailment");
 /** Existing unrelated fixtures don't claim completed real-world actions. */
-function mockNoCompletedEvents() {
+function mockNoCompletedEvents(state:(id:string)=>string=()=>"established") {
   const primary = json.getMockImplementation();
   json.mockImplementation(async call => {
     if (call.schemaName !== "property_completion") return primary?.(call);
     const {cases}=JSON.parse(call.prompt.split("CASES\n")[1]);
-    return {data:{findings:cases.map((c:{id:string})=>({id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]}))}};
+    return {data:{findings:cases.map((c:{id:string})=>({id:c.id,siteState:"same_site",siteProof:null,decisionState:state(c.id),classification:"not_claimed",unsupportedActions:[],events:[]}))}};
   });
 }
 const initial = { data: { verdicts: [{ id: "item-25", verdict: "contradicted", source: "Council received the budget.", reason: "The number is not in the motion.", fix: "Remove the 2.95% figure." }] } };
@@ -275,6 +285,7 @@ it("independently distinguishes completed transfers, sales and payments from agr
     ["agreement_only","Council agreed to sell the lot.","That Council enter into an agreement to sell the lot. CARRIED.","not_claimed"],
     ["receipt_motion","The City received the $25,000 payment.","That Council acknowledge that the City received the $25,000 payment yesterday. CARRIED.","completed"],
   ] as const;
+  scopeAs(id=>id==="agreement_only" ? "formal_action" : "implementation");
   const tests=fixtures.map(([id,claim,quote])=>({id,claim,subject:claim,relation:"supports" as const,quote:null,record:"",property:true,
     parts:[{ref:"section:11654",heading,quote,record:heading+"\n"+quote}]}));
   // The initial semantic judge incorrectly accepts every event as an
@@ -285,7 +296,7 @@ it("independently distinguishes completed transfers, sales and payments from agr
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>{
       const status=fixtures.find(([id])=>id===c.id)![3];
       const source=input.sources.find((p:any)=>p.id===c.sources[0]);
-      return {id:c.id,classification:status==="not_claimed"?"not_claimed":"completed_events",unsupportedActions:[],events:status==="not_claimed"?[]:[{
+      return {id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:status==="not_claimed"?"not_claimed":"completed_events",unsupportedActions:[],events:status==="not_claimed"?[]:[{
         fact:c.claim,state:status,source:status==="not_recorded"?null:source.id,quote:status==="not_recorded"?null:source.passage,
       }]};
     })}};
@@ -301,7 +312,7 @@ it("independently distinguishes completed transfers, sales and payments from agr
   expect(incomplete).not.toHaveBeenCalled();
   expect(primaryCalls()).toHaveLength(1);
   expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(1);
-  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1])).toHaveLength(fixtures.length-2);
+  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1])).toHaveLength(fixtures.length-3);
 });
 
 it("never borrows an item's title for a quote in loose minutes", async () => {
@@ -368,7 +379,7 @@ it("judges directions independently of headline words, clause order and formatti
     question("defeated",headlines[0],direction.replace("CARRIED","DEFEATED")),
     question("wrong-quote",headlines[0],direction), question("identity",headlines[0],direction)];
   // Intentionally over-accept legislative claims and provide a real proposed
-  // clause as their proof; the structural layer must still reject those.
+  // clause as their proof; the blind second reviewer distinguishes them.
   json.mockImplementation(async call => ({data:{verdicts:JSON.parse(call.prompt.split("CASES\n")[1]).map((q:any) => ({
     id:q.id,verdict:"states",proof:[{
       fact:q.timeline.narrative,selector:q.id==="identity"?"section:999/1":q.passages[0].ref,
@@ -380,7 +391,7 @@ it("judges directions independently of headline words, clause order and formatti
         effect:"vote_outcome",instrument:null,readings:[]}],
   }))}}));
   tests.at(-1)!.parts[0].identity = [{selector:"section:999/1",heading:"Same numbered bylaw (identity only)",kind:"same_file",passage:second}];
-  mockNoCompletedEvents();
+  mockNoCompletedEvents(id=>id.startsWith("invalid")?"only_proposed":"established");
   const incomplete = vi.fn();
   const results = await checkCitations(tests,undefined,incomplete);
   for (const q of positives) expect(results.get(q.id),q.id).toBe("states");
@@ -402,7 +413,7 @@ it("accepts an independently proved unfamiliar decision formulation, but not a k
     id:q.id,verdict:"states",proof:[{fact:q.claim,selector:"motion:1",quote:q.passages[0].passage.split(" | ")[0],
       effect:"adopted",instrument:"Bylaw 1891",readings:[]}],
   }))}}));
-  mockNoCompletedEvents();
+  mockNoCompletedEvents(id=>id==="first"?"different_stage":id==="proposed"?"only_proposed":"established");
   const results=await checkCitations([q("unrecognized","That Council complete the legislative process on Bylaw No. 1891."),
     q("first","That Council give Bylaw No. 1891 first reading."),q("proposed","That Council consider adopting Bylaw No. 1891.")]);
   expect(Object.fromEntries(results)).toEqual({unrecognized:"states",first:"does_not_state",proposed:"only_proposes"});
@@ -421,11 +432,14 @@ it("keeps a genuine same-vote record conflict even on a heading recovered as ide
   markPassages(alias,"section:9191",heading,minutes,[disputed],127);
   const parts = citedPassages(index,"one",["motion:1277"]);
   expect(parts[0].identity?.[0].selector).toBe("section:9191/1");
-  json.mockReset().mockResolvedValue({ data: {verdicts:[{id:"adoption",verdict:"states"}]} });
+  json.mockReset().mockResolvedValue({ data: {verdicts:[{id:"adoption",verdict:"states",
+    proof:[{fact:"Council adopted Bylaw No. 1661.",selector:"motion:1277",quote:vote,effect:"adopted",instrument:"Bylaw 1661",readings:[]}]}]} });
+  mockNoCompletedEvents(()=>"conflicting_record");
   const result = await checkCitations([{ id:"adoption", claim:"Council adopted Bylaw No. 1661.", property:true,
     relation:"supports", quote:null, record:"", parts }]);
   expect(result.get("adoption")).toBe("does_not_state");
-  expect(json).not.toHaveBeenCalled();
+  expect(json).toHaveBeenCalledTimes(2);
+  for(const [call] of json.mock.calls) expect(call.prompt).toContain("Bylaw No. 1661 (FIRST READING)");
 });
 
 it("recognizes short printed outcomes, including a defeated or withdrawn direction, without a schema repair", async () => {
@@ -500,7 +514,7 @@ it("batches completion review once and sends shared primary excerpts once, not t
       expect(payload.cases).toHaveLength(20);
       expect(payload.sources).toHaveLength(1);
       expect(call.prompt).not.toContain("OMITTED COMPLETE CORPUS");
-      return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",unsupportedActions:[],events:[
+      return {data:{findings:payload.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[
         {fact:c.claim,state:"completed",source:c.sources[0],quote:"Staff reported that the deed had been registered on June 29."},
       ]}))}};
     }
@@ -539,7 +553,7 @@ it("rejects missing or cross-question completion evidence and retries only unfin
       throw new Error("timeout");
     }
     const first=payload.sources[0];
-    return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",
+    return {data:{findings:payload.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",
       unsupportedActions:[],events:[{fact:c.claim,state:"completed",source:first.id,quote:first.passage}]}))}};
   });
   const incomplete=vi.fn();
@@ -565,7 +579,7 @@ it("requires each independently declared completed event and doesn't let a vote 
     if(call.schemaName!=="property_completion")return first;
     // The second judge misses the payment claim entirely. A valid deed
     // finding cannot silently certify the additional transaction.
-    return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],events:[
+    return {data:{findings:[{id:q.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[
       {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
     ]}]}};
   });
@@ -575,7 +589,7 @@ it("requires each independently declared completed event and doesn't let a vote 
   expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(2);
   json.mockReset().mockImplementation(async call=>{
     if(call.schemaName!=="property_completion")return first;
-    return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],events:[
+    return {data:{findings:[{id:q.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[
       {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
       {fact:"the $25,000 was paid",state:"completed",source:"e2",quote:"CARRIED"},
     ]}]}};
@@ -599,7 +613,7 @@ it("normalizes typesetting in exact proof excerpts without changing identifiers 
   const badge={fact:"Passed.",selector:"motion:1",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]};
   json.mockImplementation(async call=>{
     const questions=JSON.parse(call.prompt.split("CASES\n")[1]);
-    if(call.schemaName==="property_completion")return {data:{findings:questions.cases.map((c:any)=>({id:c.id,classification:"not_claimed",events:[],unsupportedActions:[]}))}};
+    if(call.schemaName==="property_completion")return {data:{findings:questions.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"not_claimed",events:[],unsupportedActions:[]}))}};
     return {data:{verdicts:questions.map((c:any)=>({
       id:c.id,verdict:"states",proof:c.repair?[valid,badge]:
       [
@@ -639,7 +653,7 @@ it("allows only a selected motion's heading as extra navigation context, never p
     effect:"recorded_fact",instrument:null,readings:[]};
   json.mockImplementation(async call=>{
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
-    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({id:c.id,classification:"not_claimed",events:[],unsupportedActions:[]}))}};
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"not_claimed",events:[],unsupportedActions:[]}))}};
     return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:c.id==="alone"?[badge,navigation]:
       c.id==="heading-as-action"?[badge,{...navigation,fact:action.fact}]:
       [badge,action,navigation,{...navigation,fact:'a step of the topic "Rezoning for 647 & 667 Redington Ave and 2478 & 2482 Selwyn Rd"'}]}))}};
@@ -648,7 +662,7 @@ it("allows only a selected motion's heading as extra navigation context, never p
   expect(Object.fromEntries(await checkCitations([q("ok"),q("alone"),q("heading-as-action")],undefined,incomplete)))
     .toEqual({ok:"states",alone:"does_not_state","heading-as-action":"does_not_state"});
   expect(primaryCalls()).toHaveLength(2);
-  expect(JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]).map((c:any)=>c.id)).toEqual(["alone"]);
+  expect(JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]).map((c:any)=>c.id)).toEqual(["alone","heading-as-action"]);
 });
 
 it("independent narrow action audit refuses generic effect labels and an unproved second action without duplicating positive proofs",async()=>{
@@ -663,7 +677,7 @@ it("independent narrow action audit refuses generic effect labels and an unprove
   json.mockImplementation(async call=>{
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
-      id:c.id,classification:"not_claimed",events:[],unsupportedActions:c.id==="ok"?[]:[{
+      id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"not_claimed",events:[],unsupportedActions:c.id==="ok"?[]:[{
         fact:c.id==="half"?"adopted Bylaw No. 2120":"Council gave three readings",
         verdict:c.id==="half"?"does_not_state":"only_proposes",source:c.sources[0],
         quote:"Consider first, second and third readings to Bylaw No. 2120",
@@ -683,22 +697,32 @@ it("independent narrow action audit refuses generic effect labels and an unprove
   expect(json.mock.calls).toHaveLength(2);
 });
 
-it("does not lose an already verified ordinary contradiction and correction on a property proof schema error",async()=>{
+it("does not lose independently proved contradictions or corrections when a separate property's proof schema fails",async()=>{
   json.mockReset();
   const quote="That Council give Bylaw No. 2120 first reading. CARRIED.";
+  const actual="Council gave Bylaw No. 2120 first reading.";
   const q={claim:"The bylaw was adopted",subject:"Bylaw No. 2120 was adopted",quote,record:quote,property:true};
   json.mockImplementation(async call=>{
     const cases=JSON.parse(call.prompt.split("CASES\n")[1]);
-    if(cases.some((c:any)=>c.requireProof))throw Object.assign(new Error("invalid proof schema"),{kind:"schema"});
-    return {data:{verdicts:cases.map((c:any)=>({id:c.id,verdict:"states"}))}};
+    if(call.schemaName==="property_relation_audit")return {data:{findings:cases.map((c:any)=>({
+      id:c.id,verdict:"states",assertion:actual,quote,removalOnly:false,
+    }))}};
+    if(call.schemaName==="property_completion")return {data:{findings:cases.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",siteProof:null,decisionState:"established",classification:"not_claimed",events:[],unsupportedActions:[],
+    }))}};
+    if(cases.some((c:any)=>c.id==="support"))throw Object.assign(new Error("invalid proof schema"),{kind:"schema"});
+    return {data:{verdicts:cases.map((c:any)=>({id:c.id,verdict:"states",...(c.requireProof?{proof:[{
+      fact:actual,selector:"quoted_record",quote,effect:"reading",instrument:"Bylaw 2120",readings:["first"],
+    }]}:{})}))}};
   });
   const incomplete=vi.fn();
-  const results=await checkCitations([{...q,id:"correct",relation:"correction"},{...q,id:"contra",relation:"contradicts"},
+  const results=await checkCitations([{...q,id:"correct",claim:"Original statement: The bylaw was adopted. Correction: "+actual,relation:"correction"},{...q,id:"contra",relation:"contradicts"},
     {...q,id:"support",relation:"supports"}],undefined,incomplete);
   expect(Object.fromEntries(results)).toEqual({correct:"states",contra:"states",support:"does_not_state"});
   expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["support"]);
-  expect(primaryCalls()).toHaveLength(3);
+  expect(primaryCalls()).toHaveLength(4);
 });
+
 
 it("requires transaction evidence apart from the vote even when both model judgments overclaim",async()=>{
   const heading="ITEM 62 (2020-06-29): Road closure";
@@ -707,6 +731,7 @@ it("requires transaction evidence apart from the vote even when both model judgm
   const report="The strip of road has an area of 33 m².";
   const part=(ref:string,quote:string)=>({ref,heading,quote,record:heading+"\n"+quote});
   const q=(id:string,claim:string,parts:ReturnType<typeof part>[])=>({id,claim,subject:claim,quote:null,record:"",relation:"supports" as const,property:true,parts});
+  scopeAs(id=>["agreement","awarded"].includes(id)?"formal_action":"implementation");
   const fixtures=[
     q("sole-sale","Council sold 33 m² for $25,000.",[part("motion:1",vote)]),
     q("sole-transfer","The transfer was registered on June 29.",[part("motion:2",conditional)]),
@@ -725,7 +750,7 @@ it("requires transaction evidence apart from the vote even when both model judgm
       // The two models miss the sale in the report and mistake the
       // operative vote as reporting completion on the novel phrasing.
       const completed=["conveyance","performance","registered"].includes(c.id);
-      return {id:c.id,classification:completed?"completed_events":"not_claimed",unsupportedActions:[],
+      return {id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:completed?"completed_events":"not_claimed",unsupportedActions:[],
         events:completed?[{fact:c.claim,state:"completed",source:source.id,quote:source.passage}]:[]};
     })}};
     return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
@@ -749,14 +774,15 @@ it("retains a structurally proved formal permit issuance and recommendation desp
   const make=(id:string,headline:string,words:string,ref:string)=>({id,claim:headline,property:true,quote:null,record:"",relation:"supports" as const,
     parts:[{ref,heading:"ITEM 1 (2018-05-07): West Shore Parkway",quote:words+" | RESULT: CARRIED",
       record:"ITEM 1 (2018-05-07): West Shore Parkway\n"+words+" | RESULT: CARRIED"}]});
-  // The lexical parser confirms that the permit itself was issued; a
+  scopeAs(()=>"formal_action");
+  // The independent judge confirms that the permit itself was issued; a
   // carried recommendation is an actual recommendation, not issuance.
   const cases=[make("permit","Setback variance permit issued May 7, 2018.",permit,"motion:968"),
     make("recommendation","Committee recommends consideration of West Shore Parkway setback variance",recommendation,"motion:8891")];
   json.mockReset().mockImplementation(async call=>{
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
-      id:c.id,classification:"completed_events",unsupportedActions:[],events:[{fact:c.claim,
+      id:c.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{fact:c.claim,
         state:c.id==="permit"?"authorized":"agreed",source:c.sources[0],quote:input.sources.find((s:any)=>s.id===c.sources[0]).passage}],
     }))}};
     return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
@@ -780,7 +806,7 @@ it("retries a transient completion error once but never verifies an aborted or f
         {fact:quote,selector:"quoted_record",quote,effect:"completed_event",instrument:null,readings:[]},
       ]}]}};
       if(++calls===1)throw Object.assign(new Error("transient"),{kind});
-      return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],
+      return {data:{findings:[{id:q.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],
         events:[{fact:quote,state:"completed",source:"e1",quote}]}]}};
     });
     expect((await checkCitations([q],controller.signal)).get(q.id)).toBe("states");
@@ -808,7 +834,7 @@ it("checks a carried amendment as the amendment itself, not enactment of the pro
     relation:"supports" as const,property:true,record:"",quote:null,parts:[{ref:"motion:1635",heading,quote,record:heading+"\n"+quote}]};
   json.mockImplementation(async call=>{
     const c=JSON.parse(call.prompt.split("CASES\n")[1]);
-    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,classification:"not_claimed",unsupportedActions:[],events:[]}]}};
+    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}]}};
     return {data:{verdicts:[{id:q.id,verdict:"states",proof:[
       {fact:"Amendment passed",selector:"motion:1635",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]},
       {fact:narrative,selector:"motion:1635",quote:words,effect:"direction",instrument:null,readings:[]},
@@ -823,7 +849,7 @@ it("does not turn a generic carried authorization into evidence a contract was e
   const q={id:"contract",claim:"The contract was signed that day.",property:true,quote:null,record:"",relation:"supports" as const,
     parts:[{ref:"motion:1636",heading,quote,record:heading+"\n"+quote}]};
   json.mockReset().mockImplementation(async call=>{
-    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],
+    if(call.schemaName==="property_completion")return {data:{findings:[{id:q.id,siteState:"same_site",siteProof:null,decisionState:"established",classification:"completed_events",unsupportedActions:[],
       events:[{fact:q.claim,state:"authorized",source:"e1",quote}]}]}};
     return {data:{verdicts:[{id:q.id,verdict:"states",proof:[{fact:q.claim,selector:"motion:1636",quote,
       effect:"other_decision",instrument:null,readings:[]}]}]}};

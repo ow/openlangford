@@ -1,4 +1,4 @@
-import { citedPassages, markPassages, PropertyCitations, researchSelectors, withoutPassageLabels, type Passage, type PropertyPassages, type SelectionIssue } from "./property-passages.server";
+import { citedPassages, markPassages, PropertyCitations, researchSelectors, withoutPassageLabels, type Passage, type PropertyPassages, type SelectionIssue, type PropertyScope, sectionReader,siteIdentityFor } from "./property-passages.server";
 import { createMatterTools } from "./matter-tools.server";
 import { matterContinuation } from "./matter-continuation.server";
 import { compareEvents, crossFiledEvidence, extractEvents, laterText, legislativeIdentifiers, reportRecords,
@@ -11,11 +11,12 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { carriedDecision, checkCitations, differentFile, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, differentFile, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion, type CitationSession } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
 import { PROPERTY_VERIFY_GUIDANCE, propertyEvidence, refInContext } from "./property-evidence.server";
+import { namesProperty } from "./property-search.server";
 import { instruments } from "./record-decisions.server";
 
 /**
@@ -137,7 +138,7 @@ export async function topicItemIds(supabase: SupabaseClient, matterId: number): 
  * Nothing is cut: motions, report text and minutes go in whole. (2026-11-06: item 973 had its staff report attached
  * but no motion, so the minutes saying "That Council approve Council Policy POL-0155-ADMIN … CARRIED" never reached
  * the fix agent, which wrote that the record doesn't say what Council decided.) */
-export async function itemRecords(supabase: SupabaseClient, itemIds: number[], index?: Map<string, Passage>): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string>; meetingIds: number[] }> {
+export async function itemRecords(supabase: SupabaseClient, itemIds: number[], index?: Map<string, Passage>, scope?: PropertyScope): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string>; meetingIds: number[] }> {
   const covered = new Set<number>();
   if (!itemIds.length) return { text: "", covered, descriptions: new Map(), meetingIds: [] };
   const chunks = Array.from({ length: Math.ceil(itemIds.length / 200) }, (_, i) => itemIds.slice(i * 200, i * 200 + 200));
@@ -168,6 +169,10 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
   }
   const out: string[] = [];
   const shown = new Map<number, number>();  // an unattached section already given in full -> the item it was given under
+  // The address verifier calls this once per proposal. Use real application
+  // numbers across its items for recall, never another proposal's files.
+  const files = new Set(scope ? [...scope.files, ...items.flatMap(i=>instruments(i.title)),
+    ...motions.flatMap(m=>instruments(m.text_content))] : []);
   for (const item of items) {
     const meeting = Array.isArray(item.meetings) ? item.meetings[0] : item.meetings;
     // Council minutes often file a decision under the name of the referring committee.
@@ -201,24 +206,49 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
     // elsewhere in the same minutes is not a decision on this item. Exact
     // legislative identifiers still catch shortened, un-ingested bylaw headings
     // such as the Strandlund adoption under 12.14, distinct from item 9.5.
-    const namesSubject = (text: string) => Boolean(pattern?.test(text) ||
-      legislativeIdentifiers(text).some(id => identifiers.includes(id)));
+    let matched = false;
+    const namesLot = scope && namesProperty(title,scope);
     {
-      // Each unattached minutes or report section of the same meeting that names the item's subject, whole (once: a
-      // second item at the same meeting points back to it).
-      for (const t of (loose.get(item.meeting_id) || []).filter(t => namesSubject(t.text))) {
+      for (const t of loose.get(item.meeting_id) || []) {
         const flat = t.text.replace(/\s+/g, " ");
         const before = shown.get(t.id);
-        // Unattached minutes have the meeting's date/body and their own
-        // headings, NOT the item that happened to match a search. This also
-        // gives the same physical passage a stable identity across contexts.
         const heading = `SECTION ${t.id} (${meeting?.meeting_date ?? "date unknown"}): Unattached ${t.minutes ? "minutes" : "report text"} of ${meeting?.title ?? "this meeting"} (may concern other items)`;
+        const namesSubject = pattern?.test(flat) || legislativeIdentifiers(flat).some(id => identifiers.includes(id));
+        if (!namesSubject) {
+          if (!scope) continue;
+          const named = instruments(flat);
+          const sameFile = named.some(name=>files.has(name));
+          const sameLot = namesLot && namesProperty(flat,scope);
+          // A real same-file report may cite parent zoning bylaws or
+          // neighboring entries in the same packet. Those mentions do not
+          // disqualify its primary excerpts. Conversely a different file
+          // with an incidental reference to our address is not enough.
+          const foreignFile = named.some(name=>!files.has(name) &&
+            [...files].some(own=>own.split(" ")[0]===name.split(" ")[0]));
+          if (foreignFile && !sameFile) continue;
+          // A same-meeting passage can recover a motionless agenda row
+          // from its exact file even when it omits the civic address.
+          // A staff report can identify the proposed site without a file
+          // number as well. These are *candidates*, not proof of a vote.
+          const missingPrimary = !motions.some(m=>m.agenda_item_id===item.id) &&
+            !sections.some(s=>s.agenda_item_id===item.id);
+          if (!sameLot && !(sameFile && t.minutes && missingPrimary)) {
+            if (sameFile) {
+              const ref = "section:" + t.id;
+              const previous = scope.deferred.get(ref);
+              scope.deferred.set(ref,{ ref, heading, text:t.text, meetingId:item.meeting_id,
+                conflicts:[...new Set([...(previous?.conflicts ?? []), ...conflictRecords])] });
+            }
+            continue;
+          }
+        }
+        matched = true;
         const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords, item.meeting_id, t.text);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
         else { shown.set(t.id, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${labelled}`); }
       }
     }
-    if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| (loose.get(item.meeting_id)??[]).some(t=>namesSubject(t.text))) covered.add(item.id);
+    if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| matched) covered.add(item.id);
     else lines.push("  (no minutes, motions or reports found for this item)");
     out.push(lines.join("\n"));
   }
@@ -269,7 +299,7 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 /** The statements a page makes and the records behind them, for a topic, a meeting or an address page. Null when the
  * path is another kind of page, or names a topic, meeting or address that doesn't exist. */
 export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[];
-  contexts?: Map<string, string>; passages?: PropertyPassages; incomplete?: string[]; propertyConflicts?: PageFlag[] } | null> {
+  propertyAddress?: string; contexts?: Map<string, string>; passages?: PropertyPassages; scopes?: Map<string,PropertyScope>; incomplete?: string[]; propertyConflicts?: PageFlag[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   const address = path.match(/^\/properties\/([^/]+)$/)?.[1];
@@ -504,9 +534,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     return block.replace(/^  MINUTES OR REPORT TEXT FROM THIS MEETING \(section:(\d+)\): the same text as given under ITEM \d+\.$/gm, (pointer, id) =>
       input.records.split("\n").find(line => line.startsWith(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${id};`)) ?? pointer);
   };
-  const select = (claim: Claim, ids: string[], phase: "initial" | "research" | "final") => {
+  const select = (claim: Claim, ids: string[], phase: "initial" | "research" | "final", index = input.passages!) => {
     let issue: SelectionIssue | undefined;
-    const parts = citedPassages(input.passages!, claim.context, ids, problem => { issue = problem; });
+    const parts = citedPassages(index, claim.context, ids, problem => { issue = problem; },input.propertyAddress);
     // Previously [] in the trace hid the difference between a missing,
     // malformed, ambiguous or out-of-scope selector. Never log arbitrary text.
     if (issue) reviewTrace("citation_selection", { id: claim.id, phase, ...issue });
@@ -517,11 +547,12 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? select(claim, ids, "initial").parts : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, propertyAddress:input.propertyAddress, siteIdentity:!parts&&v.source?siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress):undefined, ...(parts ? { parts } : {}) };
   });
+  const citationSession: CitationSession = {actionScopes:new Map(),assessed:new Set()};
   const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
-  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined);
+  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined,citationSession);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
@@ -554,6 +585,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     try {
       // Supply the actual in-scope records, not just a path and a search engine. A
       // compound claim can need both a motion and its report, or two different votes.
+      const reader = input.passages && input.scopes ? sectionReader(input.passages,input.scopes,claim.context) : undefined;
       const rejected = address && firstCited.find(q => q.id === claim.id);
       const refused = rejected && differentFile(rejected);
       const context = own && input.passages ? `
@@ -577,6 +609,7 @@ ${own}` : "";
         "Find the dated record for this exact claim. A missing passage is not a contradiction." + context,
         address && local ? 6 : 2, signal, CHECK_STATEMENT, deadline, {
           matterId, meetingIds: input.meetingIds, itemId, entry, labelledPassages: !!context, onIncomplete: researchFailed,
+          openSection: reader?.open,
           selectionError: context ? candidate => {
             const ids = researchSelectors(candidate);
             if (!ids) {
@@ -584,13 +617,10 @@ ${own}` : "";
               reviewTrace("citation_selection", { id: claim.id, phase: "research", reason: "missing" });
               return "Missing selectors or a single record with an exact quotation.";
             }
-            const { parts, issue } = select(claim, ids, "research");
+            const { parts, issue } = select(claim, ids, "research", reader?.index);
             if (issue) return `Selector ${issue.selector} was rejected (${issue.reason}). Use a labelled passage in this proposal, including the /number for sections.`;
             const q: CitationQuestion = { id: claim.id, claim: claim.text, subject: subjectOf(claim),
-              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
-            // A disputed step remains for an editor. A wrong-file selection,
-            // by contrast, may simply point one span past the intended vote.
-            if (contestedStep(q) || otherBylawHeading(q)) return;
+              quote: null, record: "", parts, relation: "supports", property: true, propertyAddress:input.propertyAddress, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
             const mismatch = differentFile(q);
             if (!mismatch) return;
             const refs = parts.map(p => p.selector);
@@ -601,7 +631,7 @@ ${own}` : "";
       if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const ids = finding.verdict === "supported" ? researchSelectors(finding) : undefined;
       if (input.passages && ids) {
-        const { parts } = select(claim, ids, "final");
+        const { parts } = select(claim, ids, "final", reader?.index);
         return { finding, record: "", parts };
       }
       if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
@@ -628,7 +658,8 @@ ${own}` : "";
     const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
+      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address, propertyAddress:input.propertyAddress,
+      siteIdentity:!parts&&finding.quote?siteIdentityFor(input.passages?.get(byId.get(v.id)!.context??""),finding.quote,record.split("\n")[0],input.propertyAddress):undefined,
       // The read tool may return the unattached section on its own. The
       // agenda title/motion conflict still applies to that exact source.
       conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
@@ -649,15 +680,18 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, propertyAddress:input.propertyAddress, siteIdentity:siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress),quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
   }
   const finalCitationFailures = new Set<string>();
-  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined);
-  if (finalCitationFailures.size || [...initialCitationFailures].some(id => proofs.get(id) !== "states")) {
+  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined,citationSession);
+  // A completed second adjudication supersedes a failed first one,
+  // irrespective of whether the evidence supports the claim. A second
+  // failed call or no new finding is still an execution gap.
+  if (finalCitationFailures.size || [...initialCitationFailures].some(id => !proofs.has(id) || !citationSession.assessed?.has(id))) {
     warn("Independent citation verification did not finish.");
   }
   // A conflict can first surface in a follow-up, not just in the initial citations.
@@ -746,7 +780,7 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
  * the review stage and without the research loop. Returns the verdict and a plain reason per statement id.
  */
 export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal,
-    address?: { contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
+    address?: { propertyAddress?: string; contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
   if (!claims.length || !records) return new Map();
   const { data } = await getAiClient().json({ stage: "review",
     prompt: verifyPrompt(claims, records, address ? PROPERTY_VERIFY_GUIDANCE : ""),
@@ -758,11 +792,11 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
     const scope = address && claim.context ? address.contexts.get(claim.context) ?? "" : records;
     const ids = (v as {citations?:string[]}).citations;
     const parts = address && v.verdict === "supported" && ids?.length
-      ? citedPassages(address.passages,claim.context,ids) : undefined;
+      ? citedPassages(address.passages,claim.context,ids,undefined,address.propertyAddress) : undefined;
     return [{
       id:v.id, claim:claim.text, quote:v.source, record:address ? withoutPassageLabels(scope) : scope,
       subject:subjectOf(claim), decision:claim.decision, timeline:claim.timeline, omnibus:claim.omnibus,
-      property:!!address, ...(parts ? {parts} : {}),
+      property:!!address, propertyAddress:address?.propertyAddress, siteIdentity:!parts&&v.source?siteIdentityFor(address?.passages.get(claim.context??""),v.source,undefined,address?.propertyAddress):undefined, ...(parts ? {parts} : {}),
       relation:v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }];
   }), signal);

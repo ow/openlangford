@@ -209,6 +209,8 @@ async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3, l
 }
 
 export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean; onIncomplete?: () => void;
+  /** Label a full, already scoped primary record, never a search result. */
+  openSection?: (ref:string) => string | undefined;
   /** One chance, within the existing budget, to repair unresolvable primary passage IDs. */
   selectionError?: (finding: Pick<ResearchFinding, "citations" | "ref" | "quote">) => string | undefined;
 };
@@ -245,7 +247,7 @@ export function prefetchQueries(question: string, context: string): string[] {
  * sections and motions, and the most promising records read in full (sections, motions and signed bylaws first;
  * agenda items, which carry transcripts, are left for the model to ask for). Never cuts a record: it stops adding
  * reads at PREFETCH_CHARS. */
-export async function prefetch(supabase: SupabaseClient, question: string, context: string, tools?: Awaited<ReturnType<typeof createMatterTools>> | null, onIncomplete?: () => void): Promise<{ log: string; used: number; read: string[] }> {
+export async function prefetch(supabase: SupabaseClient, question: string, context: string, tools?: Awaited<ReturnType<typeof createMatterTools>> | null, onIncomplete?: () => void, openSection?: ResearchAnchor["openSection"]): Promise<{ log: string; used: number; read: string[] }> {
   const queries = prefetchQueries(question, context);
   const [searches, embedding] = await Promise.all([
     Promise.all(queries.map(async (q) => {
@@ -284,8 +286,9 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
   const read: string[] = [];
   for (const { ref, text } of texts) {
     if (!text || used + text.length > PREFETCH_CHARS) continue;
-    observations.push(`READ ${ref}:\n${text}`);
-    used += text.length;
+    const record = openSection?.(ref) ?? text;
+    observations.push(`READ ${ref}:\n${record}`);
+    used += record.length;
     read.push(ref);
   }
   return { log: `Turn 0 (run for you from the question's own words):\n${observations.join("\n\n")}`, used, read };
@@ -346,7 +349,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
       used += index.length;
     }
   }
-  const pre = await prefetch(supabase, question, context, tools, onIncomplete).catch(() => {
+  const pre = await prefetch(supabase, question, context, tools, onIncomplete, anchor?.openSection).catch(() => {
     onIncomplete?.();
     reviewTrace("prefetch-failed", { itemId: anchor?.itemId });
     return null;
@@ -416,7 +419,7 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
           // not fetched and sent again: that doubles the prompt for nothing.
           if (read.has(act.ref) || context.includes(`(${act.ref})`)) return `READ ${act.ref}: already above (see ${context.includes(`(${act.ref})`) ? "THE ENTRY'S OWN RECORDS" : "your research so far"}).`;
           read.add(act.ref);
-          return `READ ${act.ref}:\n${await readRecord(supabase, act.ref, onIncomplete)}`;
+          return `READ ${act.ref}:\n${anchor?.openSection?.(act.ref) ?? await readRecord(supabase, act.ref, onIncomplete)}`;
         }
         return "That action needs a query (search) or a ref (read).";
       } catch (error) {

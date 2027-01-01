@@ -194,3 +194,34 @@ export async function requestPropertyLead(supabase: SupabaseClient, propertyId: 
   });
   return !error;
 }
+
+/** Candidate retrieval from loose council packets, not a proof of site
+ * applicability. Include individually listed numbers on one street (not
+ * intervening numbers in a range) and the same street suffix variants as
+ * the property search. Word boundaries keep 1320 distinct from 13201. */
+export function namesProperty(text: string, property: {civic_number?:string|null; street?:string|null}) {
+  const { civic_number:civic, street } = property;
+  if (!civic || !street) return false;
+  const words = street.trim().toLowerCase().split(/[\s-]+/);
+  const forms = TYPE_FORMS[words.at(-1)!] ?? Object.values(TYPE_FORMS).find(fs=>fs.includes(words.at(-1)!));
+  if (forms) words.pop();
+  if (!words.length) return false;
+  const escape = (v:string) => v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  // Missing street-type and spacing variants are discovery hints. Do not
+  // confuse an explicitly different suffix with an omitted one. Recognize
+  // literal list/range endpoints, never assume that all intermediate civic
+  // numbers exist or belong to the application.
+  const otherTypes = Object.values(TYPE_FORMS).flat().filter(t=>!forms?.includes(t)).join("|");
+  const type = forms ? "(?:\\s+(?:" + forms.join("|") + ")\\b|(?!\\s+(?:" + otherTypes + ")\\b))" : "";
+  const candidates=new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*|[-–—/]\\s*)\\d+[a-z]?)*\\s+" +
+    words.map(escape).join("[\\s-]*") + "\\b" + type,"gi");
+  for(const hit of text.matchAll(candidates)){
+    // "101-2745 Goldstream" is commonly unit 101 at civic 2745;
+    // do not retrieve it as civic 101. A real list/range endpoint
+    // (including an en-dash range) remains a candidate.
+    const unit=/^(\d{1,3})-(\d{3,5})(?=\s)/.exec(hit[0]);
+    if(unit&&unit[2].length>unit[1].length)continue;
+    return true;
+  }
+  return false;
+}

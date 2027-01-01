@@ -1,3 +1,4 @@
+import { fixtureDates, fixtureProofContracts } from "./fixture-date-bindings";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,8 +11,27 @@ import { MemoryRouter } from "react-router";
  * items 930, 7277 and 1472). The adoption motion is the minutes' own words. Every other text, the meeting ids and
  * the neighbouring lot are made up for the test.
  */
-const { json, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), research: vi.fn(async (..._args: unknown[]) => null as any), readRecord: vi.fn(async (..._args: unknown[]) => "") }));
-vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({ json }) }));
+const { json, scope, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), scope: vi.fn(), research: vi.fn(async (..._args: unknown[]) => null as any), readRecord: vi.fn(async (..._args: unknown[]) => "") }));
+vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
+  json: (call: any) => {
+    if(call.schemaName==="property_action_scope")return scope(call);
+    // These suites stub site semantics and focus on transport, coverage,
+    // vote identity and edit behavior. Real site audit inputs and negative
+    // outcomes are tested independently in property-semantic-proof.
+    if(call.schemaName==="property_site_audit"){
+      const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {data:{findings:input.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c)}))}};
+    }
+    return fixtureProofContracts(call,json(call));
+  },
+}) }));
+function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {
+  scope.mockImplementation((call:any) => ({data:{claims:JSON.parse(call.prompt.split("CASES\n")[1]).map(({id,claim}:any)=>{
+    const type=kind(id,claim);
+    return {id,dates:fixtureDates(claim),actions:type ? [{fact:claim,kind:type}] : []};
+  })}}));
+}
+beforeEach(()=>scopeAs(()=>null));
 vi.mock("../../app/services/record-research.server", () => ({ research, readRecord, CHECK_STATEMENT: {} }));
 vi.mock("../../app/services/review-learning.server", () => ({
   examplesFor: async () => [], approvedGuidance: async () => ({ rules: [], version: null }), recordExample: async () => {},
@@ -163,6 +183,13 @@ async function renderAddress(db: any, slug = "2895-west-shore-parkway") {
 const verifyCalls = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "page_verify");
 /** The model calls a check makes, answered by what each is asked: the reader finds nothing, the blind citation check
  * accepts whatever the quote gate let through, and the verifier answers as the test says. */
+// Scripted semantic fixtures choose a case-local exact primary passage
+// for the new independent site proof. Strict site behavior is exercised
+// independently in property-semantic-proof.test.ts.
+function mockSiteProof(input:Row,c:Row) {
+  const source=input.sources.find((s:Row)=>s.id===c.sources[0]);
+  return {source:source.id,quote:source.passage,basis:"same_file",explanation:"The fixture is about this specific linked property."};
+}
 function answer(verdicts: (prompt: string) => Row[]) {
   json.mockReset().mockImplementation(async (call: Row) => {
     if (call.schemaName === "page_check") return { model: "test", data: { summary: "One address, two proposals.", page_issue: null, flags: [] } };
@@ -182,9 +209,14 @@ function answer(verdicts: (prompt: string) => Row[]) {
         })())] : [],
       })) } };
     }
+    if (call.schemaName === "property_relation_audit") {
+      const cases=JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {data:{findings:cases.map((c:Row)=>({id:c.id,verdict:"states",
+        assertion:ADOPTION,quote:ADOPTION,removalOnly:false}))}};
+    }
     if (call.schemaName === "property_completion") {
-      const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
-      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]}))}};
+      const input = JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {model:"test",data:{findings:input.cases.map((c:Row)=>({id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -385,7 +417,7 @@ describe("checking an address page against its records", () => {
     const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
       .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
     // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
-    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION + " CARRIED");
+    expect(cases.find((c) => c.id === "step-2486")?.passage.replace(/\s+/g," ").trim()).toBe(ADOPTION + " CARRIED.");
     expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
     expect(result.flags).toEqual([]);
     expect(result.coverage).toBeNull();
@@ -475,7 +507,7 @@ describe("selecting exact primary passages for a property", () => {
     expect(lead.passages[0]).toMatchObject({ref:"motion:5101", heading:expect.stringContaining("2020-06-08"),
       passage:expect.stringContaining(READINGS + " | RESULT: CARRIED")});
     expect(lead.passages[1]).toMatchObject({ref:"section:11654", heading:expect.stringContaining("2020-06-29"),
-      passage:expect.stringContaining(ADOPTION + " CARRIED")});
+      passage:expect.stringContaining(ADOPTION + "\n\nCARRIED")});
     expect(research).toHaveBeenCalledTimes(1);
     expect(research.mock.calls[0][2]).toContain("[cite section:11654/1]");
     const n = statementIds(prompt).length;
@@ -579,7 +611,7 @@ describe("completed property checks vs gaps in execution", () => {
     expect(result.coverage).toContain(message);
   });
 
-  it.each(["all proved", "other note", "unresolved", "final failure"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
+  it.each(["all proved", "other note", "final note", "unresolved", "final failure", "unresolved selector"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
     answer(honest(scenario === "other note" ? { "lead-0": missing } : {}));
     const original = json.getMockImplementation()!;
     let gate = 0;
@@ -587,19 +619,22 @@ describe("completed property checks vs gaps in execution", () => {
       const reply = await original(call);
       if (call.schemaName === "citation_entailment" && (++gate === 1 || scenario === "final failure")) {
         reply.data.verdicts = reply.data.verdicts.filter((v: Row) => v.id !== "step-6206");
+      } else if (call.schemaName === "citation_entailment" && scenario==="final note") {
+        const v=reply.data.verdicts.find((v:Row)=>v.id==="step-6206");
+        if(v)Object.assign(v,{verdict:"does_not_state",proof:[]});
       }
       return reply;
     });
     research.mockImplementation(async (...args) => {
       if (scenario !== "unresolved" && (args[1] as string).includes("Council gave the road closure bylaw three readings")) {
-        return { verdict: "supported", citations: ["motion:5101"], explanation: "Reading granted." };
+        return { verdict: "supported", citations: [scenario==="unresolved selector"?"motion:99999":"motion:5101"], explanation: "Reading granted." };
       }
       return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
     });
     const result = await check();
     expect(result.flags).toEqual([]);
     if (scenario === "all proved") expect(result.coverage).toBeNull();
-    else expect(result.coverage).toMatch(scenario === "other note" ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
+    else expect(result.coverage).toMatch(["other note","final note"].includes(scenario) ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
   });
 
   it("counts unresolved claims separately from an open contradiction", async () => {
@@ -633,6 +668,14 @@ describe("completed property checks vs gaps in execution", () => {
     const db = fakeSupabase(tables());
     answer(honest({ "matter-886-stands": missing }));
     research.mockResolvedValue({ verdict: "supported", quote: ADOPTION, ref: "section:11654" });
+    const original=json.getMockImplementation()!;
+    json.mockImplementation(async (call:Row)=>{
+      const response=await original(call);
+      if(call.schemaName==="property_completion" && call.prompt.includes("Bylaw No. 1891 (FIRST READING)")) {
+        for(const f of response.data.findings)f.decisionState="conflicting_record";
+      }
+      return response;
+    });
     readRecord.mockResolvedValue("Motion at Council (2020-06-29), agenda item 2486: Bylaw No. 1891 (FIRST READING)\n" + ADOPTION + "\nRESULT: CARRIED");
     const result = await check(db);
     expect(result.coverage).toMatch(/^Coverage conflict: The record disagrees with itself/);
@@ -1012,6 +1055,8 @@ it.each(["instruction","conditions","false approval","defeated","repair"])("chec
   let attempts=0;
   json.mockImplementation(async(call:Row)=>{
     const reply=await original(call);
+    if(call.schemaName==="property_completion" && kind==="false approval")
+      reply.data.findings.find((v:Row)=>v.id==="step-2711").decisionState="only_proposed";
     if(call.schemaName!=="citation_entailment")return reply;
     for (const q of JSON.parse(call.prompt.split("CASES\n")[1])) {
       if(q.id!=="step-2711")continue;
@@ -1094,6 +1139,7 @@ it.each([
   {id:"payment",claim:"The owner paid $25,000.",record:"The owner paid $25,000 when the deed was signed; the registration will occur next month.",state:"completed"},
   {id:"timeout",claim:"The transfer was registered on June 29.",record:"The transfer was registered on June 29.",state:"timeout"},
 ])("reads the exact completed event rather than assuming a 2895 West Shore sale: $id",async fixture=>{
+  scopeAs(id=>id!=="lead-0"?null:fixture.id==="agreement-only"?"formal_action":"implementation");
   const t=tables({document_sections:fixture.id==="closure"?document_sections:[...document_sections,section(99991,minutes,2486,fixture.record,4)]});
   t.properties[0].meta.summary=fixture.claim;
   const page=await renderLot(fakeSupabase(t));
@@ -1105,12 +1151,12 @@ it.each([
     if(call.schemaName!=="property_completion")return original(call);
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     const findings=input.cases.map((c:Row)=>{
-      if(c.id!=="lead-0")return {id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]};
+      if(c.id!=="lead-0")return {id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]};
       seen++;
       const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
       expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
       if(fixture.state==="timeout")throw new Error("completion inference timed out");
-      return {id:c.id,classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
+      return {id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
         unsupportedActions:[],events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
           source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
     });
@@ -1125,6 +1171,7 @@ it.each([
 });
 
 it("checks a rewritten property lead using freshly scoped primary passages and the same completion audit",async()=>{
+  scopeAs(()=>"implementation");
   const {recheckPropertyFix}=await import("../../app/services/property-fix.server");
   const happened="The transfer was registered when the registrar processed the deed on June 29.";
   const t=tables({document_sections:[...document_sections,section(99991,minutes,2486,happened,4)]});
@@ -1153,7 +1200,7 @@ it("checks a rewritten property lead using freshly scoped primary passages and t
       if(call.schemaName==="property_completion"){
         const [c]=payload.cases;
         const source=payload.sources.find((p:Row)=>p.id===c.sources[0]);
-        return {data:{findings:[{id:"lead",classification:"completed_events",unsupportedActions:[],events:[{
+        return {data:{findings:[{id:"lead",siteState:"same_site",siteProof:mockSiteProof(payload,c),decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{
           fact:fixture.claim,state:fixture.state,source:fixture.state==="completed"?source.id:null,quote:fixture.state==="completed"?source.passage:null,
         }]}]}};
       }
@@ -1244,7 +1291,7 @@ it("accepts a separately recorded completion paragraph in minutes, not the opera
       }
       if(call.schemaName==="property_completion"){
         for(const c of payload.cases)if(c.id==="lead-0")Object.assign(response.data.findings.find((v:Row)=>v.id===c.id),
-          {classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
+          {siteState:"same_site",decisionState:"established",classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
       }
       return response;
     });
@@ -1297,4 +1344,76 @@ it("recognizes a loose same-meeting notice packet by its exact leading agenda he
   // not change the record's scope, even when nearby passages match the lot.
   t.document_sections[0].section_text=packet("OTHER BUSINESS")+"\n\nNotice of Intent";
   expect((await check(headline,entries.map((_,i)=>"section:2099/"+(i+1)),"proposal")).coverage).toContain("Couldn’t verify:");
+});
+
+it("indexes the Westhills staff report and opens unlabelled same-file pages only on a direct read",async()=>{
+  const {itemRecords}=await import("../../app/services/page-verify.server");
+  const {sectionReader,citedPassages}=await import("../../app/services/property-passages.server");
+  const {namesProperty}=await import("../../app/services/property-search.server");
+  const meeting={id:50,meeting_date:"2026-06-29",title:"Special Council"};
+  const packet={id:162,meeting_id:50,category:"Agenda"};
+  const header="Staff Report to Special Council\n\nDATE: Monday, June 29, 2026\nDEPARTMENT: Land Development\nAPPLICATION NO.: DVP26-0005\n";
+  const report=header+"SUBJECT:  1320 Westhills Drive - Application for a Development Variance Permit\n\nEXECUTIVE SUMMARY:\nWesthills Land Corp. (Westhills) has applied for a Development Variance Permit (DVP) to facilitate the dedication of 1.0 hectare of foreshore as Park along Langford Lake.";
+  const scope={civic_number:"1320",street:"Westhills Drive",files:[],deferred:new Map()};
+  const local=new Map();
+  const db=fakeSupabase({
+    agenda_items:[item(1377,212,meeting,"Development Variance Permit Application - 1320 Westhills Drive"),
+      item(6708,212,{id:394,meeting_date:"2026-07-20"},"DVP26-0005 - 1320 Westhills Drive (Notice of Intent)")],
+    documents:[packet,{...packet,id:215,meeting_id:95}],
+    document_sections:[
+      section(3237,packet,null,report,18),
+      section(3238,packet,null,report.replace("Westhills Drive","WESTHILLS DR."),19),
+      section(3239,packet,null,report.replace("0005","0006").replace("1320","13201"),20),
+      section(3240,packet,null,header+"Attachment A: Foreshore dedication plan",21),
+      section(3241,{...packet,id:215},null,report,22),
+      section(3242,packet,null,report.replace("0005","0006").replace("1320","1322")+" Nearby: 1320 Westhills Drive.",23),
+    ],
+  });
+  const records=await itemRecords(db,[1377,6708],local,scope);
+  expect(records.text).toContain("[cite section:3237/1]");
+  expect(records.text).toContain("[cite section:3238/1]");
+  expect(local.get("section:3237/1").quote).toContain("dedication of 1.0 hectare");
+  expect(records.text).not.toContain("DVP26-0006");
+  const index=new Map([["subject",local],["other",new Map()]]);
+  const scopes=new Map([["subject",scope]]);
+  const reader=sectionReader(index,scopes,"subject");
+  expect(citedPassages(reader.index,"subject",["section:3240/1"])).toEqual([]);
+  expect(reader.open("section:3240")).toContain("[cite section:3240/1]");
+  expect(citedPassages(reader.index,"subject",["section:3240/1"])[0].quote).toContain("Attachment A");
+  expect(citedPassages(index,"subject",["section:3240/1"])).toEqual([]);
+  expect(sectionReader(index,scopes,"other").open("section:3240")).toBeUndefined();
+  for(const ref of ["section:3239","section:3241","section:3242","section:9999"])expect(reader.open(ref)).toBeUndefined();
+  expect(namesProperty("13201 Westhills Drive",scope)).toBe(false);
+  const valley={civic_number:"3306",street:"Happy Valley Road"};
+  expect(namesProperty("3300, 3306, 3310, 3326, 3338, 3340, & 3344 Happy Valley Rd.",valley)).toBe(true);
+  expect(namesProperty("3300–3344 Happy Valley Road",valley)).toBe(false);
+  expect(namesProperty("3306 Happy Valley",valley)).toBe(true);
+  expect(namesProperty("3306 Happy Valley Avenue",valley)).toBe(false);
+  expect(namesProperty("3306–3344 Happy Valley Road",valley)).toBe(true);
+  expect(namesProperty("3306/3312 Happy Valley Rd",valley)).toBe(true);
+  expect(namesProperty("2895 Westshore Parkway",{civic_number:"2895",street:"West Shore Parkway"})).toBe(true);
+  expect(namesProperty("101-2745 Goldstream Avenue",{civic_number:"101",street:"Goldstream Avenue"})).toBe(false);
+  expect(namesProperty("101-2745 Goldstream Avenue",{civic_number:"2745",street:"Goldstream Avenue"})).toBe(true);
+});
+
+it("recovers the loose Happy Valley committee resolution even though the minutes cite servicing and zoning bylaws too",async()=>{
+  const {itemRecords}=await import("../../app/services/page-verify.server");
+  const meeting={id:670,meeting_date:"2013-01-21",title:"Regular Council"};
+  const doc={id:391,meeting_id:670,category:"Unsigned Minutes"};
+  const committee="Planning, Zoning & Affordable Housing Committee — Rezoning at 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road";
+  const minutes="## 10. Committee Resolutions\n\n### a) Planning, Zoning & Affordable Housing Committee – January 14th, 2013\n\n"+
+    "#### 1. Application to Rezone 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road from GR2 (Greenbelt Residential 2) and RS3 (Residential Small Lot 3) to RS3 (Residential Small Lot 3) and Allow Suites on Lots over 300 m2 as Part of a 50-lot Residential Subdivision (File: Z11-0030 -3300/06/10/25/28/38/40/44)\n\n"+
+    "**Moved by:** Councillor Wade\n**Seconded:** Councillor Sifert\n\nThat Council give First Reading to Bylaw No. 1384, as shown in Appendix A attached to this report, to amend the zoning designation of the properties located at 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road "+
+    "from GR2 (Greenbelt Residential 2) and RS3 (Residential Small Lot 3) to RS3 (Residential Small Lot 3) and to allow secondary suites on lots 300m2 or greater in area on the subject properties, subject to the following terms and conditions:\n"+
+    "That the applicant design the storm drainage system to Bylaw No. 1000 standards.\n\nCARRIED.";
+  const local=new Map();
+  const db=fakeSupabase({
+    agenda_items:[item(8427,1991,meeting,committee),item(8467,1991,meeting,"BYLAW NO. 1384 — Langford Zoning Bylaw, Amendment No. 336 (3326 Happy Valley Road), 2012 — First Reading")],
+    documents:[doc], document_sections:[section(39188,doc,null,minutes,1)],
+  });
+  const scope={civic_number:"3310",street:"Happy Valley Road",files:["Bylaw 1384","Z 11-0030"],deferred:new Map()};
+  const records=await itemRecords(db,[8427,8467],local,scope);
+  expect(records.covered).toEqual(new Set([8427,8467]));
+  expect(records.text).toContain("[cite section:39188/1]");
+  expect(local.get("section:39188/1").quote).toContain("That Council give First Reading to Bylaw No. 1384");
 });

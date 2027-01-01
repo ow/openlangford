@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { namesProperty } from "./property-search.server";
 import { blockClaims, decisionBlocks, instruments, motionClaims, recordTitle, tidy } from "./record-decisions.server";
 
 export const PropertyCitations = z.array(z.string()).describe(
@@ -13,6 +14,9 @@ export type Passage = {
   nonOperativeProse?: string[];
   /** Additional primary text identifying a short, numbered vote. Never supplies a result. */
   identity?: { selector: string; heading: string; passage: string; kind: "same_vote" | "same_file" }[];
+  /** Actual primary excerpts naming the same file and the requested lot.
+   * Candidates for the site judge only, never substitute vote evidence. */
+  siteIdentity?: {selector:string;heading:string;passage:string}[];
   /** Actual item titles/motion rows linked to this section at its meeting.
    * Only the conflict rule uses them; they are never proof or the passage's heading. */
   conflictRecords?: string[];
@@ -25,7 +29,7 @@ export const withoutPassageLabels = (text: string) => text.replace(/\[(?:cite|en
  * from the title, mover/seconder labels and the operative resolution.
  * Use the exact primary paragraphs only, not semantic keyword guesses. */
 function nonOperativeParagraphs(raw: string): string[] {
-  const blocks = decisionBlocks(raw);
+  const blocks = decisionBlocks(raw,"property");
   if (!blocks.length || blocks.some(b=>!b.body)) return [];
   const ordinary: string[] = [];
   let from = 0;
@@ -47,7 +51,11 @@ function nonOperativeParagraphs(raw: string): string[] {
 export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = [], meetingId?: number, rawText = text): string {
   if (!index || !text) return text;
   const motion = ref.startsWith("motion:");
-  const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
+  // Retain the original line layout in the citation index. The printed
+  // result may be a title-case word on its own line; flattening before
+  // locating votes destroys that objective evidence.
+  const source = motion ? text : rawText;
+  const record = heading + "\n" + (motion ? "  MOTION: " : "") + source;
   const prose = motion ? [] : nonOperativeParagraphs(rawText);
   const add = (id: string, quote: string) => {
     const previous = index.get(id);
@@ -63,13 +71,13 @@ export function markPassages(index: Map<string, Passage> | undefined, ref: strin
   if (motion) return add(ref, text);
   const parts: string[] = [];
   let start = 0;
-  for (const block of decisionBlocks(text)) {
-    parts.push(text.slice(start, block.end));
+  for (const block of decisionBlocks(source,"property")) {
+    parts.push(source.slice(start, block.end));
     start = block.end;
   }
   // Only segment prose AFTER the final outcome. Even a long resolution
   // must remain intact, including the conditions preceding its result.
-  const tail = text.slice(start);
+  const tail = source.slice(start);
   if (tail.length >= 1600) {
     // Long reports without votes: preserve every sentence, including figures and conditions.
     const chunks: string[] = [];
@@ -105,7 +113,7 @@ function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["iden
   for (const p of own.values()) {
     if (!p.selector || !p.meetingId || !/^SECTION \d+ \([^)]+\): Unattached minutes /.test(p.heading) ||
         !p.quote.includes(name.slice("Bylaw ".length))) continue;
-    const blocks = decisionBlocks(p.quote);
+    const blocks = decisionBlocks(p.quote,"property");
     if (blocks.length !== 1 || !blocks[0].body) continue;
     const block = blocks[0];
     // Multiple occurrences of the same motion, different files, or a
@@ -132,11 +140,44 @@ function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["iden
   return [...(headings.length === 1 ? headings : []), ...(subjects.length === 1 ? subjects : [])];
 }
 
+/** Find primary identity candidates within the same proposal for a bare
+ * numbered resolution. Exact file match for retrieval, semantic site
+ * connection for the independent judge. Do not inherit mere app links.
+ * Keep whole selected primary passages, not assembled excerpts. */
+export function siteIdentityFor(own:Map<string,Passage>|undefined, quote:string, heading:string|undefined,
+    address:string|undefined, selected?:string):Passage["siteIdentity"]{
+  if(!own||!address)return;
+  const parsed=/^(\d+[a-z]?)\s+(.+)$/i.exec(address);
+  if(!parsed)return;
+  const lot={civic_number:parsed[1],street:parsed[2]};
+  if(namesProperty(quote,lot)||namesProperty(heading??"",lot))return;
+  const inText=instruments(quote);
+  const files=inText.length?inText:instruments(heading);
+  if(!files.length)return;
+  const candidates:NonNullable<Passage["siteIdentity"]>=[];
+  let size=0;
+  for(const p of own.values()){
+    if(!p.selector||p.selector===selected)continue;
+    const ids=instruments(p.quote);
+    const named=ids.length?ids:instruments(p.heading);
+    if(!files.some(id=>named.includes(id)))continue;
+    // For identity-only context do not present an omnibus vote on a
+    // sibling file as if it identified this file. A selected full packet
+    // can still be evaluated by the normal proof path where needed.
+    if(named.some(id=>files.some(file=>file.split(" ")[0]===id.split(" ")[0])&&!files.includes(id)))continue;
+    if(!namesProperty(p.quote,lot)&&!namesProperty(p.heading,lot))continue;
+    const text=p.quote;
+    if(size+text.length>16_000)continue;
+    candidates.push({selector:p.selector,heading:p.heading,passage:text});size+=text.length;
+    if(candidates.length===6)break;
+  }
+  return candidates.length?candidates:undefined;
+}
 export type SelectionIssue = { selector: string; reason: "unknown" | "out_of_scope" | "ambiguous" | "invalid_format" };
 
 /** A named passage must come from one of the claim's own records. Do not salvage half
  * of a compound citation when any part is unknown, ambiguous or out of scope. */
-export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[], reject?: (issue: SelectionIssue) => void): Passage[] {
+export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[], reject?: (issue: SelectionIssue) => void, propertyAddress?:string): Passage[] {
   const result: Passage[] = [];
   // Some responses pack multiple labelled selectors into one array element.
   // Split only explicit lists. Stray prose or an unknown ID rejects the entire set.
@@ -176,7 +217,8 @@ export function citedPassages(index: PropertyPassages, context: string | undefin
           for (const record of copy.conflictRecords ?? []) conflictRecords.add(record);
       }
     }
-    result.push({ ...passage, ...(details?.length ? { identity: details } : {}),
+    const site=siteIdentityFor(own,passage.quote,passage.heading,propertyAddress,passage.selector);
+    result.push({ ...passage, ...(details?.length ? { identity: details } : {}),...(site?.length?{siteIdentity:site}:{}),
       ...(conflictRecords.size ? { conflictRecords: [...conflictRecords] } : {}) });
   }
   return result;
@@ -204,4 +246,42 @@ export function researchSelectors(finding: { citations?: string[]; ref: string |
   if (!finding.quote && ref && /^motion:\d+$/.test(ref)) return [ref];
   if (!ref || !(/\bcite\s|section:\d+\//.test(ref) || /^motion:\d+[,;\s]+motion:/.test(ref))) return;
   return splitSelectors(ref.replace(/^cite\s+/, ""));
+}
+
+/** Unattached records are candidates, never a verdict. An application number can
+ * first appear on a later item; the earlier report need not repeat a generated
+ * agenda title word for word. Keep this index local to a single proposal. */
+export type ResearchSection = {
+  ref: string; heading: string; text: string; meetingId: number; conflicts: string[];
+};
+export type PropertyScope = {
+  civic_number?: string | null; street?: string | null;
+  files: string[];
+  deferred: Map<string, ResearchSection>;
+};
+
+/** A search result alone cannot mint a selector. Only a full read of a
+ * section already located by physical meeting + file in this proposal can
+ * add passages, and only to this question's private copy of the index. */
+export function sectionReader(index: PropertyPassages, scopes: Map<string,PropertyScope>, context?: string) {
+  const local = new Map(index);
+  const copied = new Set<string>();
+  function open(ref:string) {
+    const labels = new Set<string>();
+    for (const [key, scope] of scopes) {
+      if (context && context !== key) continue;
+      const section = scope.deferred.get(ref);
+      const own = local.get(key);
+      if (!section || !own || [...own.values()].some(p => p.ref === ref)) continue;
+      if (!copied.has(key)) {
+        local.set(key, new Map(own));
+        copied.add(key);
+      }
+      const { heading, text, meetingId, conflicts } = section;
+      const marked = markPassages(local.get(key), ref, heading, text.replace(/\s+/g," "), conflicts, meetingId, text);
+      labels.add(heading + "\n" + marked);
+    }
+    return labels.size ? [...labels].join("\n") : undefined;
+  }
+  return { index:local, open };
 }

@@ -277,7 +277,7 @@ A label like "7 Votes" is the total number cast, not seven in favour. A 4–3 sp
 that label. Only flag a vote contradiction if the totals do not add up or the stated result or names differ.
 
 Problems:
-${problems}${KIND_GUIDANCE[kind] ? `\n\n${KIND_GUIDANCE[kind]}` : ""}${calibration}
+${problems}${kind==="properties"?"\nFor unclear_why, a generic headline that omits the address or its connection is a writing problem, not evidence the entry is unrelated. Ask to clarify how it concerns this property, using records if available. Do not recommend removing a record merely because its short summary does not explain the link. Reserve different_story or removal for positive evidence of unrelated land or an unrelated decision.":""}${KIND_GUIDANCE[kind] ? `\n\n${KIND_GUIDANCE[kind]}` : ""}${calibration}
 
 Page: ${page.title}
 Heading: ${page.heading}
