@@ -109,6 +109,18 @@ describe("meeting-hours extension", () => {
     }
   });
 
+  it("shows the December 8 Foundry nominations as mixed votes, not a defeat", () => {
+    const nomination = (who: string) => "THAT Council delegate Mayor Young and Councillor " + who + " to the Foundry Leadership Advisory Circle term ending December 2030.";
+    const votes = [
+      { ...bylaw, id: 9622, result: "WITHDRAWN", text_content: nomination("Hobbs") },
+      { ...bylaw, id: 9623, result: "DEFEATED", text_content: nomination("Harder") },
+      { ...bylaw, id: 9624, result: "CARRIED", text_content: nomination("Hobbs") },
+    ];
+    expect(overview(votes).split("</button>", 1)[0]).toContain(">Mixed votes<");
+    expect(overview(votes.reverse()).split("</button>", 1)[0]).toContain(">Mixed votes<");
+    expect(overview([bylaw, { ...votes[1], text_content: "That Council refer this bylaw to a public hearing.", result: "CARRIED" }]).split("</button>", 1)[0]).toContain(">Carried<");
+  });
+
   it("does not promote the motion's result to the explorer agenda header", () => {
     const view = html(h(AgendaCard, { item, isExpanded: true, onToggle: vi.fn(), resolveSpeakerName: () => "" }));
     expect(view.split("</button>", 1)[0]).not.toContain(">Defeated<");

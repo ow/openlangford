@@ -729,11 +729,66 @@ describe("separate votes and separate sites in one property timeline", () => {
       research: expect.objectContaining({ verified: true, ref: "motion:2909", quote: expect.stringContaining("VOTE 6–1") }) }));
   });
 
+  it("keeps an editor's headline on both the public page and its check", async () => {
+    const t = vantilburg();
+    t.matters[0].meta.staff_headlines = { 4869: "Townhouse development passed second and third readings with rental conditions" };
+    const page = await renderLot(fakeSupabase(t));
+    answer(honest({ "step-4869": { verdict: "supported", citations: ["motion:2909"], source: null } }));
+    const checked = await page.check();
+    expect(checked.page.entries.find(e => e.key === "step-4869")?.text).toContain("Townhouse development passed second and third readings with rental conditions");
+    expect(verifyCalls()[0].prompt.split("\nRECORDS\n")[0]).toContain("Townhouse development passed second and third readings with rental conditions");
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toBeNull();
+  });
+
   it("rejects citing only the delay, even if the judge would otherwise accept it", async () => {
     const page = await renderLot(fakeSupabase(vantilburg()));
     answer(honest({ "step-4869": { verdict: "supported", citations: ["motion:2908"], source: null } }));
     await page.check();
     expect(research).toHaveBeenCalledTimes(1);
+  });
+
+  // Exercise the real reread formatter and reader route; only the model's
+  // responses are mocked. Even a completely permissive citation judge must
+  // not turn the deferral's defeat into a contradiction or proposed edit.
+  it.each(["supported", "contradicted"] as const)("rejects a %s finding from the wrong reread motion", async verdict => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "contradicted", source: delay, reason: "The motion failed.", fix: "Say the townhome rezoning was defeated." } }));
+    research.mockResolvedValue({ verdict, ref: "motion:2908", quote: delay + "\nRESULT: DEFEATED", explanation: "The motion failed." });
+    const checked = await page.check();
+    expect(readRecord).toHaveBeenCalledTimes(1);
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(json.mock.calls.filter(([call]) => call.schemaName === "citation_entailment")).toHaveLength(0);
+  });
+
+  it("accepts the actual operative reread motion, not the formatting of the selected passage", async () => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "cannot_check", source: null, reason: "Find the actual vote.", fix: null } }));
+    research.mockResolvedValue({ verdict: "supported", ref: "motion:2909", quote: readings + "\nRESULT: CARRIED (vote 6–1)", explanation: "The readings carried." });
+    const checked = await page.check();
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toBeNull();
+    const gate = json.mock.calls.find(([call]) => call.schemaName === "citation_entailment")![0];
+    const [proof] = JSON.parse(gate.prompt.split("CASES\n")[1]);
+    expect(proof).toMatchObject({ ref: "motion:2909", heading: expect.stringContaining("Motion at"), passage: expect.stringContaining("RESULT: CARRIED (vote 6–1)") });
+  });
+
+  it.each(["supported", "contradicted"] as const)("rejects a %s finding from the wrong motion embedded in a reread item", async verdict => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "contradicted", source: delay, reason: "The motion failed.", fix: "Say the townhome rezoning was defeated." } }));
+    research.mockResolvedValue({ verdict, ref: "item:4869", quote: delay + " | RESULT: DEFEATED", explanation: "The motion failed." });
+    const checked = await page.check();
+    expect(readRecord).toHaveBeenCalledTimes(1);
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(json.mock.calls.filter(([call]) => call.schemaName === "citation_entailment")).toHaveLength(0);
   });
 
   const meeting1 = meeting(2, "2021-09-20"), meeting2 = meeting(3, "2021-10-18"), meeting3 = meeting(4, "2024-10-21");

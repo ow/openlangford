@@ -270,3 +270,28 @@ it("never borrows an item's title for a quote in loose minutes", async () => {
   expect(question.heading).toContain("Unattached meeting text");
   expect(question.heading).not.toContain("WEST SHORE PARKWAY");
 });
+
+it("matches the decisive motion's identity before identical wording for every relation", async () => {
+  const words = "That Council approve the amended development proposal.";
+  const quote = words + " | RESULT: CARRIED";
+  const heading = "Motion at Council (2023-04-03), agenda item 4869: Development proposal";
+  const decision = { ref: "motion:2909", words, result: "CARRIED" };
+  const q = { claim: "The motion passed.", record: heading + "\n" + quote, heading, quote, decision };
+  const relations = ["supports", "contradicts", "correction"] as const;
+  // Even an accepting judge cannot rescue an incorrect identity. The
+  // correct ref makes a case eligible, not independently proved.
+  json.mockReset().mockImplementation(async call => ({ data: { verdicts: JSON.parse(call.prompt.split("CASES\n")[1]).map(({ id }: { id: string }) =>
+    ({ id, verdict: id === "judge-rejects" ? "does_not_state" : "states" })) } }));
+  const results = await checkCitations([
+    ...relations.map(relation => ({ ...q, id: "wrong-" + relation, relation, recordRef: "motion:2908" })),
+    ...relations.map(relation => ({ ...q, id: "right-" + relation, relation, recordRef: "motion:2909" })),
+    { ...q, id: "legacy", heading: "RECORD motion:2908", record: "RECORD motion:2908\n" + quote },
+    { ...q, id: "unbacked", recordRef: "motion:2909", quote: words + " | RESULT: DEFEATED" },
+    { ...q, id: "judge-rejects", recordRef: "motion:2909" },
+  ]);
+  for (const relation of relations) {
+    expect(results.get("wrong-" + relation)).toBe("does_not_state");
+    expect(results.get("right-" + relation)).toBe("states");
+  }
+  for (const id of ["legacy", "unbacked", "judge-rejects"]) expect(results.get(id)).toBe("does_not_state");
+});

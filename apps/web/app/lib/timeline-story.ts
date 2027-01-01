@@ -107,9 +107,13 @@ function motionRole(m: TimelineMotion) {
   const action = text.replace(/^(?:motion to |(?:that )?(?:the )?(?:council|committee(?: of the whole)?)[: ]+)(?:at \d+:\d+ [ap]m,? )?/i, "");
   if ((!m.result && /^public hearing opened\b/i.test(text)) || isMeetingTimeExtension(m) || /^(?:adjourn (?:the |this )?meeting|(?:take )?(?:a )?(?:[\w-]+ )?recess)(?: for \w+ minutes?)?[.!;]?$/i.test(action)) return "meeting";
   if (/^(?:amendment\s*:|motion \(amendment\b|(?:that )?(?:the )?(?:main |preceding )?motion be amended\b|amend (?:the )?(?:main |preceding )?motion\b)/i.test(action)) return "amendment";
-  if (/^(?:deferred|tabled|postponed|referred)$/i.test(m.disposition ?? "") ||
-      /^(?:defer|table|postpone|refer)\b/i.test(action) ||
-      /^(?:direct staff to )?bring (?:back |forward )?[^;]+? (?:back )?to (?:the |a )?(?:following|next|future|subsequent) (?:council |committee )?meeting\b/i.test(action)) return "delay";
+  if (/^(?:deferred|tabled|postponed)$/i.test(m.disposition ?? "") ||
+      /^(?:defer|table|postpone)\b/i.test(action)) return "delay";
+  // A referral or request to bring a report back is itself a decision.
+  // Only its failure beside an operative main vote is a secondary question;
+  // a carried referral can advance a project rather than postpone it.
+  if (/^referred$/i.test(m.disposition ?? "") || /^refer\b/i.test(action) ||
+      /^(?:direct staff to )?bring (?:back |forward )?[^;]+? (?:back )?to (?:the |a )?(?:following|next|future|subsequent) (?:council |committee )?meeting\b/i.test(action)) return "referral";
   return "main";
 }
 
@@ -118,7 +122,7 @@ function motionVote(m: TimelineMotion) {
   if (!result) return null;
   if (/^(?:APPROVED|ADOPTED)$/.test(result)) return "passed";
   if (result === "LOST") return "failed";
-  if (/^(?:DEFERRED|POSTPONED|REFERRED)$/.test(result)) return "tabled";
+  if (/^(?:DEFERRED|POSTPONED)\.?$/.test(result)) return "tabled";
   return normalizeMotionResult(result);
 }
 
@@ -131,12 +135,15 @@ export function timelineDecision<T extends TimelineMotion>(motions: T[] | null |
     .filter(v => v.vote !== "withdrawn");
   const main = votes.filter(v => v.role === "main");
   const delay = votes.filter(v => v.role === "delay");
+  const referrals = votes.filter(v => v.role === "referral");
   const amendments = votes.filter(v => v.role === "amendment");
   // A carried deferral can leave the unvoted main question on the table.
   // A failed one never establishes what happened to the main question.
   const deferred = delay.filter(v => v.vote === "passed" || v.vote === "tabled");
-  const primary = deferred.length && !main.some(v => v.vote) ? deferred
-    : main.length ? [...main, ...delay.filter(v => v.vote !== "failed")] : delay.length ? delay : amendments;
+  const operative = [...main, ...referrals.filter(v => !main.length || v.vote !== "failed")];
+  const primary = deferred.length && !operative.some(v => v.vote) ? deferred
+    : operative.length ? [...operative, ...delay.filter(v => v.vote !== "failed")]
+    : delay.length ? delay : amendments;
   if (!primary.length) return { outcome: null };
   const results = new Set(primary.map(({ vote, role }) => {
     if (vote === "tabled" || (vote === "passed" && role === "delay")) return "Postponed";

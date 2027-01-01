@@ -578,19 +578,19 @@ ${own}` : "";
       }));
       if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
-      return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
+      return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "", recordRef: match?.ref };
     } catch {
       if (expired()) interrupted.add(v.id);
       else researchFailed?.();
       return { finding: null, record: "" };
     }
   });
-  const questions: CitationQuestion[] = findings.flatMap(({ finding, record, parts }, i) => {
+  const questions: CitationQuestion[] = findings.flatMap(({ finding, record, recordRef, parts }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, heading: record.split("\n")[0], parts, property: address,
+      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
       // The read tool may return the unattached section on its own. The
       // agenda title/motion conflict still applies to that exact source.
       conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };

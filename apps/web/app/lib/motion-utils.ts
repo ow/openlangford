@@ -38,7 +38,10 @@ export function normalizeMotionResult(
   if (result == null) return null;
   const normalized = result.trim().toUpperCase();
   if (normalized === "") return null;
-  return RESULT_MAP[normalized] ?? null;
+  // Minutes can print punctuation or a numeric tally after the verdict.
+  // Remove only those anchored suffixes, never accept an arbitrary prefix.
+  const verdict = normalized.replace(/\.$/, "").replace(/\s+\(\d+\s*[-–—:]\s*\d+\)$/, "");
+  return RESULT_MAP[verdict] ?? null;
 }
 
 /**
