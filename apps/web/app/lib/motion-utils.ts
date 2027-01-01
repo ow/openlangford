@@ -38,7 +38,10 @@ export function normalizeMotionResult(
   if (result == null) return null;
   const normalized = result.trim().toUpperCase();
   if (normalized === "") return null;
-  return RESULT_MAP[normalized] ?? null;
+  // Minutes can print punctuation or a numeric tally after the verdict.
+  // Remove only those anchored suffixes, never accept an arbitrary prefix.
+  const verdict = normalized.replace(/\.$/, "").replace(/\s+\(\d+\s*[-–—:]\s*\d+\)$/, "");
+  return RESULT_MAP[verdict] ?? null;
 }
 
 /**
@@ -67,13 +70,13 @@ export const OUTCOME_LABELS: Record<MotionOutcome, string> = {
 // a deadline, and not an extension combined with another action.
 const MEETING_HOURS_PREFIX = /^(?:that )?(?:the )?(?:council|(?:[a-z]+ ){0,6}committee(?: of the whole)?) extend (?:the |this |its )(?:(?:regular|special|current) )?meeting /i;
 const CLOCK_TIME = String.raw`(?:\d{1,2}(?::[0-5]\d)?\s*[ap]\.?m\.?|\d{1,2}:[0-5]\d|noon|midnight)`;
-const END_OF_BUSINESS = "end of (?:the )?(?:business|agenda)";
+const END_OF_BUSINESS = "(?:end of (?:the )?(?:business|agenda)|business is concluded(?:, whichever is earlier)?)";
 const UNTIL_TIME = new RegExp(String.raw`^(?:to|until) (?:${CLOCK_TIME}(?:[,:;]? or ${END_OF_BUSINESS})?|${END_OF_BUSINESS})[.!;]?$`, "i");
 const BY_DURATION = /^by (?:\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|forty-five|sixty|an) (?:minutes?|hours?)[.!;]?$/i;
 
 export function isMeetingTimeExtension(motion: { text_content?: string | null }): boolean {
   const text = (motion.text_content || "").replace(/\s+/g, " ").trim();
-  const prefix = text.match(MEETING_HOURS_PREFIX);
+  const prefix = text.match(MEETING_HOURS_PREFIX) ?? text.match(/^(?:motion to |that council at \d+:\d+ [ap]m,? )extend (?:the )?meeting /i);
   if (!prefix) return false;
   const duration = text.slice(prefix[0].length);
   return UNTIL_TIME.test(duration) || BY_DURATION.test(duration);
@@ -106,7 +109,7 @@ export const TRANSCRIBED_TITLE = "Read by machine from a scanned page of the min
  * original wording of a motion the minutes then amended (meta.amended_by, the "main motion as amended" replaces it)
  * or the same motion stored twice (meta.duplicate_of). Both stay in the record; the fold holds only while the motion
  * it points at is under the same item. */
-export function withoutFoldedMotions<T extends { id: number; meta?: any }>(motions: T[]): T[] {
+export function withoutFoldedMotions<T extends { id?: number; meta?: any }>(motions: T[]): T[] {
   const ids = new Set(motions.map((m) => m.id));
   return motions.filter((m) => {
     const into = m.meta?.amended_by ?? m.meta?.duplicate_of;

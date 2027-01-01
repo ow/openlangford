@@ -31,6 +31,7 @@ import { cn } from "../../lib/utils";
 import type { AgendaItem, Motion, Vote, DocumentSection, ExtractedDocument } from "../../lib/types";
 import { Badge } from "../ui/badge";
 import { MotionOutcomeBadge } from "../motion-outcome-badge";
+import { outcomeOf } from "../../lib/timeline-story";
 import { isMeetingTimeExtension, normalizeMotionResult } from "../../lib/motion-utils";
 import { formatTimestamp } from "../../lib/timeline-utils";
 import { DocumentSections } from "./DocumentSections";
@@ -745,6 +746,13 @@ function AgendaItemRow({
 function MotionResultBadge({ motions }: { motions: Motion[] }) {
   const outcomes = motions.filter((m) => !isMeetingTimeExtension(m)).map((m) => normalizeMotionResult(m.result));
   if (outcomes.length === 0) return null;
+  // With mixed votes, use the motion that decided the item, not the
+  // failed attempt to postpone or amend it. A standalone vote on procedure
+  // still gets its literal result here, unlike on a project's timeline.
+  if (outcomes.includes("failed") && outcomes.includes("passed")) {
+    const badge = outcomeOf(motions);
+    return badge ? <Badge variant={badge.variant}>{badge.label === "Passed" ? "Carried" : badge.label}</Badge> : null;
+  }
   if (outcomes.some((o) => o === "failed")) {
     return <Badge variant="danger">Defeated</Badge>;
   }

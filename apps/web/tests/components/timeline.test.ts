@@ -139,13 +139,68 @@ describe("sourceTimelineEntry", () => {
 });
 
 describe("outcomeOf", () => {
-  it("is defeated if any decision was, else postponed, else passed, else nothing", () => {
-    expect(outcomeOf([{ result: "CARRIED" }, { result: "DEFEATED" }])).toEqual({ label: "Defeated", variant: "danger" });
-    expect(outcomeOf([{ result: "CARRIED" }, { result: "TABLED" }])).toEqual({ label: "Postponed", variant: "warning" });
+  it("does not pick a winner when different main questions had different results", () => {
+    expect(outcomeOf([{ result: "CARRIED" }, { result: "DEFEATED" }])).toEqual({ label: "Mixed votes", variant: "muted" });
+    expect(outcomeOf([{ result: "CARRIED" }, { result: "TABLED" }])).toEqual({ label: "Mixed votes", variant: "muted" });
     expect(outcomeOf([{ result: "CARRIED" }])).toEqual({ label: "Passed", variant: "success" });
     expect(outcomeOf([{ result: "" }])).toBeNull();
     expect(outcomeOf([])).toBeNull();
     expect(outcomeOf(null)).toBeNull();
+    expect(outcomeOf([{ result: "NOT CARRIED" }])?.label).toBe("Defeated");
+    expect(outcomeOf([{ result: "DEBATED" }])).toBeNull();
+    expect(outcomeOf([{ result: null }, { result: "CARRIED" }])).toBeNull();
+  });
+
+  const readings = { id: 2909, result: "CARRIED", disposition: "Substantive", text_content: "THAT Council give Bylaw No. 2012 second and third readings;" };
+  const delay = { id: 2908, result: "DEFEATED", disposition: "Substantive", text_content: "That Council direct staff to bring Bylaw No. 2012 to the following Council meeting in order to consider 2nd and 3rd readings." };
+  it.each([delay.text_content, "THAT the Main Motion be amended to remove item 26.", "Amendment: THAT Council remove item 26."])(
+    "does not let a failed secondary question defeat a carried main vote: %s", text_content => {
+      const secondary = { ...delay, text_content };
+      expect(outcomeOf([readings, secondary])?.label).toBe("Passed");
+      expect(outcomeOf([secondary, readings])?.label).toBe("Passed");
+    });
+  it("distinguishes a delay, a failed attempt to delay and an unrecorded main vote", () => {
+    expect(outcomeOf([delay])?.label).toBe("Defeated");
+    expect(outcomeOf([delay, { ...readings, result: null }])).toBeNull();
+    expect(outcomeOf([{ ...delay, result: "CARRIED" }, { ...readings, result: null }])).toBeNull();
+    expect(outcomeOf([{ ...delay, result: "CARRIED" }, readings])?.label).toBe("Passed");
+    const deferral = { ...delay, text_content: "That Council defer consideration of this item." };
+    expect(outcomeOf([deferral])?.label).toBe("Deferral defeated");
+    expect(outcomeOf([{ ...deferral, result: "CARRIED" }, { ...readings, result: null }])?.label).toBe("Postponed");
+    expect(outcomeOf([{ ...deferral, result: "CARRIED" }, readings])?.label).toBe("Mixed votes");
+    expect(outcomeOf([{ ...readings, result: "DEFEATED" }, { text_content: "Amendment: That Council change A to B.", result: "CARRIED" }])?.label).toBe("Defeated");
+  });
+  it.each(["That Council refer Bylaw No. 2012 to a public hearing.",
+    "That Council direct staff to bring a report back to the next Council meeting."])(
+    "treats a successful referral or report request as an affirmative decision: %s", text_content => {
+      const referral = { ...delay, result: "CARRIED", text_content };
+      expect(outcomeOf([referral])?.label).toBe("Passed");
+      expect(outcomeOf([readings, referral])?.label).toBe("Passed");
+      expect(outcomeOf([{ ...referral, result: "DEFEATED" }, readings])?.label).toBe("Passed");
+      expect(outcomeOf([referral, { ...referral, text_content: "That Council refer the competing application instead.", result: "DEFEATED" }])?.label).toBe("Mixed votes");
+    });
+  it.each(["CARRIED (as amended)", "CARRIED (6-1)", "CARRIED (6–1).", "CARRIED."])(
+    "accepts the explicit carried result: %s", result => {
+      expect(outcomeOf([{ ...readings, result }, delay])?.label).toBe("Passed");
+    });
+  it.each(["CARRIED? (6-1)", "CARRIED to next meeting", "CARRIED (not adopted)", "CARRIED or DEFEATED"])(
+    "does not guess about an unrecognized result: %s", result => {
+      expect(outcomeOf([{ ...readings, result }])).toBeNull();
+    });
+  it("keeps distinct substantive questions mixed, including votes after a withdrawal", () => {
+    const nomination = (who: string) => "THAT Council delegate Mayor Young and Councillor " + who + " to the Foundry Leadership Advisory Circle term ending December 2030.";
+    const motions = [
+      { id: 9622, result: "WITHDRAWN", text_content: nomination("Hobbs") },
+      { id: 9623, result: "DEFEATED", text_content: nomination("Harder") },
+      { id: 9624, result: "CARRIED", text_content: nomination("Hobbs") },
+    ];
+    expect(outcomeOf(motions)?.label).toBe("Mixed votes");
+    expect(outcomeOf(motions.reverse())?.label).toBe("Mixed votes");
+  });
+  it("does not let duplicate, withdrawn or housekeeping rows mask a recorded decision", () => {
+    expect(outcomeOf([readings, { result: "WITHDRAWN" }, { result: null, text_content: "Public Hearing opened at 7 pm." },
+      { id: 1, result: "DEFEATED", meta: { amended_by: readings.id } }])?.label).toBe("Passed");
+    expect(outcomeOf([{ result: "CARRIED", text_content: "That Council adjourn the meeting for five minutes." }])).toBeNull();
   });
 });
 

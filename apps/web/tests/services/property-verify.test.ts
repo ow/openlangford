@@ -665,3 +665,193 @@ describe("completed property checks vs gaps in execution", () => {
     expect((await check()).coverage).toMatch(/^Coverage incomplete: A follow-up search or record read did not finish/);
   });
 });
+
+const route = vi.hoisted(() => ({ db: null as any }));
+vi.mock("../../app/lib/supabase.server", () => ({ getSupabaseAdminClient: () => route.db }));
+vi.mock("../../app/services/page-visibility.server", () => ({ notFoundIfHidden: async () => {} }));
+
+// Run the real public loader + markup and feed that HTML to the same check as the toolbar.
+async function renderLot(db: any) {
+  route.db = db;
+  const { createMemoryRouter, RouterProvider } = await import("react-router");
+  const { default: PropertyDetail, loader } = await import("../../app/routes/property-detail");
+  const { data: property } = await db.from("properties").select("*").single();
+  const path = "/properties/" + property.slug;
+  const request = new Request("https://openlangford.test" + path);
+  const loaderData = await loader({ request, params: { slug: property.slug } } as any);
+  const router = createMemoryRouter([{ id: "root", path, element: h(PropertyDetail, { loaderData } as any) }], { initialEntries: [path] });
+  const html = "<html><head><title>" + property.address + "</title></head><body><main>" +
+    renderToStaticMarkup(h(RouterProvider, { router })) + "</main></body></html>";
+  return { path, html, check(content = html) {
+    setPageRenderer(async () => new Response(content));
+    return runCheck(db, "https://openlangford.test", path);
+  } };
+}
+
+// Actual item and motion IDs, condensed wording. The staff report, meetings and links are local stand-ins.
+function lot(address: string, id: number, title: string, rows: Row[], sections: Row[] = []) {
+  const slug = (s: string) => s.toLowerCase().replaceAll(" ", "-");
+  const [civic_number, ...street] = address.split(" ");
+  return tables({
+    properties: [{ id: 1, slug: slug(address), address, civic_number, street: street.join(" "), hidden: false, meta: {} }],
+    property_links: [{ id: 1, property_id: 1, matter_id: id, agenda_item_id: rows[0].id, hidden: false }],
+    matters: [{ id, title, slug: slug(title), first_seen: rows[0].meetings.meeting_date, last_seen: rows.at(-1)!.meetings.meeting_date,
+      meta: { timeline_headlines: Object.fromEntries(rows.map(r => [r.id, r.headline])) } }],
+    agenda_items: rows, motions: rows.flatMap(r => r.motions), documents: sections.map(s => s.documents), document_sections: sections,
+  });
+}
+
+describe("separate votes and separate sites in one property timeline", () => {
+  const meeting = (id: number, date: string) => ({ ...meetings.april, id, slug: date + "-regular-council", meeting_date: date });
+  const april = meeting(1, "2023-04-03");
+  const delay = "That Council direct staff to bring Bylaw No. 2012 to the following Council meeting in order to consider 2nd and 3rd readings.";
+  const readings = "THAT Council give Bylaw No. 2012 second and third readings; AND That prior to bylaw adoption the applicant provide a section 219 covenant which ensures that two of the units will remain as rental units at below market rent for a period of not less than ten years.";
+  const vantilburg = () => lot("2772 Vantilburg Crescent", 1954, "Townhome rezoning", [
+    { ...item(4869, 1954, april, "BYLAW NO. 2012 (SECOND AND THIRD READINGS)", [
+      { ...motion(2908, 4869, 1954, april, delay), disposition: "Substantive", result: "DEFEATED" },
+      { ...motion(2909, 4869, 1954, april, readings), disposition: "Substantive", meta: { individual_vote_coverage: "reconstructed_complete" },
+        votes: Array.from({ length: 7 }, (_, i) => ({ person_id: i + 1, vote: i === 6 ? "No" : "Yes" })) },
+    ]), headline: "Townhome rezoning advanced 6–1 with rental and other conditions" },
+  ], [section(23491, { id: 100, meetings: april, meeting_id: 1, category: "Minutes" }, 4869,
+    "BYLAW NO. 2012\nMOVED BY: A\nSECONDED: B\n" + delay + "\nDEFEATED.\nMOVED BY: A\nSECONDED: C\n" + readings + "\nCARRIED.", 1)]);
+
+  it("passes the reading, not the failed deferral, and catches old markup even if both motions are cited as support", async () => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    answer(honest({ "step-4869": { verdict: "supported", citations: ["motion:2908", "motion:2909"], source: null } }));
+    const fresh = await page.check();
+    expect(fresh.page.entries.find(e => e.key === "step-4869")?.text).toContain("Passed · Townhome rezoning advanced 6–1");
+    expect(verifyCalls()[0].prompt).toContain("main vote: motion:2909");
+    expect(verifyCalls()[0].prompt).toContain("RESULT: CARRIED | VOTE 6–1");
+    expect(fresh.flags).toEqual([]);
+    expect(research).not.toHaveBeenCalled();
+    const stale = await page.check(page.html.replace(">Passed<", ">Defeated<"));
+    expect(stale.flags).toContainEqual(expect.objectContaining({ key: "step-4869", problem: "wrong_detail",
+      research: expect.objectContaining({ verified: true, ref: "motion:2909", quote: expect.stringContaining("VOTE 6–1") }) }));
+  });
+
+  it("keeps an editor's headline on both the public page and its check", async () => {
+    const t = vantilburg();
+    t.matters[0].meta.staff_headlines = { 4869: "Townhouse development passed second and third readings with rental conditions" };
+    const page = await renderLot(fakeSupabase(t));
+    answer(honest({ "step-4869": { verdict: "supported", citations: ["motion:2909"], source: null } }));
+    const checked = await page.check();
+    expect(checked.page.entries.find(e => e.key === "step-4869")?.text).toContain("Townhouse development passed second and third readings with rental conditions");
+    expect(verifyCalls()[0].prompt.split("\nRECORDS\n")[0]).toContain("Townhouse development passed second and third readings with rental conditions");
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toBeNull();
+  });
+
+  it("rejects citing only the delay, even if the judge would otherwise accept it", async () => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    answer(honest({ "step-4869": { verdict: "supported", citations: ["motion:2908"], source: null } }));
+    await page.check();
+    expect(research).toHaveBeenCalledTimes(1);
+  });
+
+  // Exercise the real reread formatter and reader route; only the model's
+  // responses are mocked. Even a completely permissive citation judge must
+  // not turn the deferral's defeat into a contradiction or proposed edit.
+  it.each(["supported", "contradicted"] as const)("rejects a %s finding from the wrong reread motion", async verdict => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "contradicted", source: delay, reason: "The motion failed.", fix: "Say the townhome rezoning was defeated." } }));
+    research.mockResolvedValue({ verdict, ref: "motion:2908", quote: delay + "\nRESULT: DEFEATED", explanation: "The motion failed." });
+    const checked = await page.check();
+    expect(readRecord).toHaveBeenCalledTimes(1);
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(json.mock.calls.filter(([call]) => call.schemaName === "citation_entailment")).toHaveLength(0);
+  });
+
+  it("accepts the actual operative reread motion, not the formatting of the selected passage", async () => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "cannot_check", source: null, reason: "Find the actual vote.", fix: null } }));
+    research.mockResolvedValue({ verdict: "supported", ref: "motion:2909", quote: readings + "\nRESULT: CARRIED (vote 6–1)", explanation: "The readings carried." });
+    const checked = await page.check();
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toBeNull();
+    const gate = json.mock.calls.find(([call]) => call.schemaName === "citation_entailment")![0];
+    const [proof] = JSON.parse(gate.prompt.split("CASES\n")[1]);
+    expect(proof).toMatchObject({ ref: "motion:2909", heading: expect.stringContaining("Motion at"), passage: expect.stringContaining("RESULT: CARRIED (vote 6–1)") });
+  });
+
+  it.each(["supported", "contradicted"] as const)("rejects a %s finding from the wrong motion embedded in a reread item", async verdict => {
+    const page = await renderLot(fakeSupabase(vantilburg()));
+    const real = await vi.importActual<typeof import("../../app/services/record-research.server")>("../../app/services/record-research.server");
+    readRecord.mockImplementation((db, ref) => real.readRecord(db as any, ref as string));
+    answer(honest({ "step-4869": { verdict: "contradicted", source: delay, reason: "The motion failed.", fix: "Say the townhome rezoning was defeated." } }));
+    research.mockResolvedValue({ verdict, ref: "item:4869", quote: delay + " | RESULT: DEFEATED", explanation: "The motion failed." });
+    const checked = await page.check();
+    expect(readRecord).toHaveBeenCalledTimes(1);
+    expect(checked.flags).toEqual([]);
+    expect(checked.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(json.mock.calls.filter(([call]) => call.schemaName === "citation_entailment")).toHaveLength(0);
+  });
+
+  const meeting1 = meeting(2, "2021-09-20"), meeting2 = meeting(3, "2021-10-18"), meeting3 = meeting(4, "2024-10-21");
+  const title = "BYLAW NO. 2207 - City of Langford Permissive Tax Exemption Bylaw No. 2147, Amendment No. 1";
+  const enactment = `## BYLAW NO. 2207
+The Council of the City of Langford, in open meeting assembled, hereby enacts as follows:
+1. City of Langford Permissive Tax Exemption Bylaw No. 2147, 2023 is amended as follows:
+a) By adding as Section 1 (lx):
+lx. All land and improvements, located at 2832 Bryn Maur Rd, owned by Goldstream Masonic Hall Association.
+2. This Bylaw may be cited for all purposes as “City of Langford Permissive Tax Exemption Bylaw No. 2147, Amendment No. 1, Bylaw No. 2207, 2024".`;
+  const jacklin = (text = enactment, address = "3024 Jacklin Road") => lot(address, 985, "Permissive tax exemptions", [
+    { ...item(4916, 985, meeting1, "Request for permissive tax exemptions", [
+      motion(2955, 4916, 985, meeting1, "That Council approve the proposed church and community tax exemptions.")]), headline: "Council approved the proposed exemption list" },
+    { ...item(4930, 985, meeting1, "BYLAW NO. 1979 (FIRST, SECOND AND THIRD READINGS)", [
+      motion(2967, 4930, 985, meeting1, "That Council give Bylaw No. 1979 first, second and third readings.")]), headline: "Tax exemptions became one step from final approval" },
+    { ...item(3027, 985, meeting2, "BYLAW NO. 1979 (ADOPTION)", [
+      motion(1962, 3027, 985, meeting2, "That Council adopt Bylaw No. 1979.")]), headline: "Council made the community tax exemptions final" },
+    { ...item(3713, 985, meeting3, title, [
+      motion(2313, 3713, 985, meeting3, "THAT Council adopt City of Langford Permissive Tax Exemption Bylaw No. 2147, Amendment No. 1, Bylaw No. 2207, 2024.")]),
+      related_address: [], headline: "Council made Masonic Hall’s new property tax exemption final" },
+  ], [{ ...section(49672, { id: 101, meetings: meeting3, meeting_id: 4, category: "Agenda" }, 3713, text, 2), section_title: "BYLAW NO. 2207" }]);
+
+  it("keeps shared exemptions and later readings/adoption, not another lot's single-site amendment", async () => {
+    const db = fakeSupabase(jacklin());
+    const page = await renderLot(db);
+    expect(page.html).not.toContain("Masonic Hall");
+    answer(honest(Object.fromEntries([[4916, 2955], [4930, 2967], [3027, 1962]].map(([id, ref]) =>
+      ["step-" + id, { verdict: "supported", citations: ["motion:" + ref], source: null }]))));
+    const checked = await page.check();
+    expect(checked.page.entries.filter(e => e.key.startsWith("step-")).map(e => e.key).sort()).toEqual(["step-3027", "step-4916", "step-4930"]);
+    expect(statementIds(verifyCalls()[0].prompt).sort()).toEqual(["step-3027", "step-4916", "step-4930"]);
+    expect(checked.flags).toEqual([]);
+    const old = await renderLot(fakeSupabase(jacklin("")));
+    const stale = await page.check(old.html);
+    expect(stale.flags).toContainEqual(expect.objectContaining({ key: "step-3713", problem: "different_story",
+      research: expect.objectContaining({ verified: true, ref: "section:49672", quote: expect.stringContaining("2832 Bryn Maur") }) }));
+  });
+
+  it.each([
+    ["the same civic number", enactment, "2832 Bryn Maur Road"],
+    ["a civic range", enactment, "2832-2834 Bryn Maur Road"],
+    ["an unrelated bylaw", enactment.replace("2207", "9999")],
+    ["a list", enactment.replace("2832", "3024 Jacklin Road and 2832")],
+    ["a multi-site schedule", enactment.replace("lx.", "Schedule A and lx.")],
+    ["an incomplete section", enactment.split("2. This")[0]],
+    ["a report mentioning the address", enactment.replace("hereby enacts", "reports")],
+    ["an exception to a wider clause", enactment.replace("lx.", "Except for")],
+  ])("keeps the step where the evidence is %s", async (_, text, address = "3024 Jacklin Road") => {
+    const page = await renderLot(fakeSupabase(jacklin(text, address)));
+    expect(page.html).toContain("Masonic Hall");
+  });
+
+  it("honours a direct link and editor hides, and never takes down the page on lookup failure", async () => {
+    const t = jacklin();
+    const db = fakeSupabase(t, (table, fields) => table === "document_sections" && fields === "id, agenda_item_id, section_title, section_text");
+    const unresolved = await renderLot(db);
+    expect(unresolved.html).toContain("Masonic Hall");
+    expect((await claimsAndRecords(db, unresolved.path, []))?.incomplete?.join(" ")).toContain("some bylaws");
+    t.property_links.push({ ...t.property_links[0], id: 2, agenda_item_id: 3713 });
+    expect((await renderLot(fakeSupabase(t))).html).toContain("Masonic Hall");
+    t.properties[0].meta = { staff_hidden_timeline_steps: [3713] };
+    const hidden = await renderLot(fakeSupabase(t));
+    expect(hidden.html).not.toContain("Masonic Hall");
+    expect((await claimsAndRecords(fakeSupabase(t), hidden.path, [{ key: "step-3713", text: "Masonic Hall" }]))?.propertyConflicts).toEqual([]);
+  });
+});

@@ -7,7 +7,7 @@
  * editor confirmed the link. Otherwise the related topic stays in the Background list, one click away.
  */
 
-import { isMeetingTimeExtension } from "./motion-utils";
+import { isMeetingTimeExtension, normalizeMotionResult, withoutFoldedMotions } from "./motion-utils";
 import type { Outcome } from "./timeline-entry";
 import { writtenLetters } from "./written";
 
@@ -93,15 +93,75 @@ const REPORT = /^\s*(?:\d+[.)]?\s*)?(?:staff\s+)?(?:report|application|memo|memo
 const motionText = (item: any) => (item.motions || []).map((m: any) => `${m.text_content || ""} ${m.plain_english_summary || ""}`).join(" ");
 const hasSpeakers = (item: any) => Boolean(item.meta?.participation?.speakers?.length || writtenLetters(item.meta?.written_participation).length);
 
-/** How a night's decisions on an entry went, as one badge: defeated if any was, else postponed, else passed; null when
- * nothing was decided. Shared by every timeline, so a decision looks the same wherever it is shown. */
-export function outcomeOf(motions: { result?: string | null; text_content?: string | null }[] | null | undefined): Outcome | null {
-  const results = (motions || []).filter((m) => !isMeetingTimeExtension(m)).map((m) => m.result || "");
-  if (!results.length) return null;
-  if (results.some((r) => /defeated|failed|lost/i.test(r))) return { label: "Defeated", variant: "danger" };
-  if (results.some((r) => /defer|tabled|postpone|refer/i.test(r))) return { label: "Postponed", variant: "warning" };
-  if (results.some((r) => /carried|passed|approved|adopted/i.test(r))) return { label: "Passed", variant: "success" };
-  return null;
+type TimelineMotion = {
+  id?: number; text_content?: string | null; result?: string | null; disposition?: string | null;
+  meta?: { amended_by?: number; duplicate_of?: number } | null;
+};
+
+/** Classify the question that was put, not the fate of the project. In the minutes a failed
+ * request to bring a bylaw back next meeting can sit beside a carried reading on the very
+ * same item. Even both disposition fields can read 'Substantive'. Conversely many actual
+ * readings are filed as 'Procedural' or 'Amended', so neither is a reliable exclusion. */
+function motionRole(m: TimelineMotion) {
+  const text = (m.text_content ?? "").replace(/\s+/g, " ").trim();
+  const action = text.replace(/^(?:motion to |(?:that )?(?:the )?(?:council|committee(?: of the whole)?)[: ]+)(?:at \d+:\d+ [ap]m,? )?/i, "");
+  if ((!m.result && /^public hearing opened\b/i.test(text)) || isMeetingTimeExtension(m) || /^(?:adjourn (?:the |this )?meeting|(?:take )?(?:a )?(?:[\w-]+ )?recess)(?: for \w+ minutes?)?[.!;]?$/i.test(action)) return "meeting";
+  if (/^(?:amendment\s*:|motion \(amendment\b|(?:that )?(?:the )?(?:main |preceding )?motion be amended\b|amend (?:the )?(?:main |preceding )?motion\b)/i.test(action)) return "amendment";
+  if (/^(?:deferred|tabled|postponed)$/i.test(m.disposition ?? "") ||
+      /^(?:defer|table|postpone)\b/i.test(action)) return "delay";
+  // A referral or request to bring a report back is itself a decision.
+  // Only its failure beside an operative main vote is a secondary question;
+  // a carried referral can advance a project rather than postpone it.
+  if (/^referred$/i.test(m.disposition ?? "") || /^refer\b/i.test(action) ||
+      /^(?:direct staff to )?bring (?:back |forward )?[^;]+? (?:back )?to (?:the |a )?(?:following|next|future|subsequent) (?:council |committee )?meeting\b/i.test(action)) return "referral";
+  return "main";
+}
+
+function motionVote(m: TimelineMotion) {
+  const result = m.result?.trim().toUpperCase();
+  if (!result) return null;
+  if (/^(?:APPROVED|ADOPTED)$/.test(result)) return "passed";
+  if (result === "LOST") return "failed";
+  if (/^(?:DEFERRED|POSTPONED)\.?$/.test(result)) return "tabled";
+  return normalizeMotionResult(result);
+}
+
+/** Only a vote on the main question can give an item a bare Passed/Defeated badge.
+ * Preserve the decisive row too, so the verifier can test exactly that vote. Never
+ * use row order as a tiebreaker, or infer a result from an unrecorded vote. */
+export function timelineDecision<T extends TimelineMotion>(motions: T[] | null | undefined): { outcome: Outcome | null; decisive?: T } {
+  const votes = withoutFoldedMotions(motions ?? [])
+    .map(m => ({ m, role: motionRole(m), vote: motionVote(m) }))
+    .filter(v => v.vote !== "withdrawn");
+  const main = votes.filter(v => v.role === "main");
+  const delay = votes.filter(v => v.role === "delay");
+  const referrals = votes.filter(v => v.role === "referral");
+  const amendments = votes.filter(v => v.role === "amendment");
+  // A carried deferral can leave the unvoted main question on the table.
+  // A failed one never establishes what happened to the main question.
+  const deferred = delay.filter(v => v.vote === "passed" || v.vote === "tabled");
+  const operative = [...main, ...referrals.filter(v => !main.length || v.vote !== "failed")];
+  const primary = deferred.length && !operative.some(v => v.vote) ? deferred
+    : operative.length ? [...operative, ...delay.filter(v => v.vote !== "failed")]
+    : delay.length ? delay : amendments;
+  if (!primary.length) return { outcome: null };
+  const results = new Set(primary.map(({ vote, role }) => {
+    if (vote === "tabled" || (vote === "passed" && role === "delay")) return "Postponed";
+    if (vote !== "passed" && vote !== "failed") return null;
+    if (role === "delay") return "Deferral defeated";
+    if (role === "amendment") return vote === "passed" ? "Amendment passed" : "Amendment defeated";
+    return vote === "passed" ? "Passed" : "Defeated";
+  }));
+  const known = [...results].filter(Boolean);
+  if (known.length > 1) return { outcome: { label: "Mixed votes", variant: "muted" } };
+  const label = known[0];
+  if (!label || results.has(null)) return { outcome: null };
+  const variant = label === "Passed" ? "success" : label === "Defeated" ? "danger" : label === "Postponed" ? "warning" : "muted";
+  return { outcome: { label, variant }, decisive: primary.length === 1 ? primary[0].m : undefined };
+}
+
+export function outcomeOf(motions: TimelineMotion[] | null | undefined): Outcome | null {
+  return timelineDecision(motions).outcome;
 }
 
 /**

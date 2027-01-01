@@ -31,6 +31,7 @@ import { instruments } from "./record-decisions.server";
  * `subject` is the statement's own words without the topic title that frames it: the permit and bylaw numbers in it
  * say which application it is about, and a record about another one is never its proof (citation-gate.server.ts). */
 export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string;
+  decision?: CitationQuestion["decision"];
   /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
    * statement is about when its own words name none ("One step from final approval."). */
   about?: string[] };
@@ -266,7 +267,7 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 /** The statements a page makes and the records behind them, for a topic, a meeting or an address page. Null when the
  * path is another kind of page, or names a topic, meeting or address that doesn't exist. */
 export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[];
-  contexts?: Map<string, string>; passages?: PropertyPassages; incomplete?: string[] } | null> {
+  contexts?: Map<string, string>; passages?: PropertyPassages; incomplete?: string[]; propertyConflicts?: PageFlag[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   const address = path.match(/^\/properties\/([^/]+)$/)?.[1];
@@ -460,7 +461,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   if (stopped || !input) {
     if (input?.contexts && input.incomplete?.length) warn(`Not every record could be read: ${input.incomplete.join("; ")}.`);
     else if (stopped) warn(stopped);
-    return [];
+    return input?.propertyConflicts ?? [];
   }
   // Known gaps in what was retrieved: the comparison still runs, and the result is never reported as complete.
   if (input.incomplete?.length) warn(`Not every record could be read: ${input.incomplete.join("; ")}.`);
@@ -506,7 +507,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? citedPassages(input.passages, claim.context, ids) : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), property: !!input.contexts, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
   const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
@@ -577,19 +578,19 @@ ${own}` : "";
       }));
       if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
-      return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
+      return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "", recordRef: match?.ref };
     } catch {
       if (expired()) interrupted.add(v.id);
       else researchFailed?.();
       return { finding: null, record: "" };
     }
   });
-  const questions: CitationQuestion[] = findings.flatMap(({ finding, record, parts }, i) => {
+  const questions: CitationQuestion[] = findings.flatMap(({ finding, record, recordRef, parts }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = pending[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!),
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, heading: record.split("\n")[0], parts, property: address,
+      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
       // The read tool may return the unattached section on its own. The
       // agenda title/motion conflict still applies to that exact source.
       conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
@@ -610,7 +611,7 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
@@ -689,7 +690,7 @@ ${own}` : "";
       (remaining ? `; ${remaining} ${remaining === 1 ? "remains" : "remain"} unverified.` : "."));
   }
   // Distinct verified discrepancies can share an entry key. Preserve them all.
-  return [...flags, ...gaps];
+  return [...(input.propertyConflicts || []), ...flags, ...gaps];
 }
 
 /** Run `fn` over `items` with at most `limit` running at once, results in order. */
@@ -712,7 +713,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
   const byId = new Map(claims.map(c => [c.id, c]));
   const proofs = await checkCitations(data.verdicts.flatMap(v =>
     byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!),
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision,
       relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }] : []), signal);
   return new Map(claims.map(c => {

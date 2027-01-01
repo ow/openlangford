@@ -5,8 +5,10 @@ import type { PageEntry, ReadPage } from "./page-check.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { createMatterTools } from "./matter-tools.server";
 import { fetchAll, itemRecords, mapLimit, sentences, type Claim } from "./page-verify.server";
-import { isHiddenPropertyStep } from "./property-timeline-edits.server";
-import { instruments } from "./record-decisions.server";
+import { scopePropertySteps, STEP_FIELDS, type StepRow } from "./property-steps.server";
+import { timelineDecision } from "../lib/timeline-story";
+import type { PageFlag } from "../lib/page-review-types";
+import { instruments, motionClaims } from "./record-decisions.server";
 import { sourceRecordLines, sourcesFor, sourcesForMatters } from "./sources.server";
 
 /**
@@ -22,6 +24,7 @@ import { sourceRecordLines, sourcesFor, sourcesForMatters } from "./sources.serv
  */
 export type PropertyEvidence = {
   claims: Claim[];
+  propertyConflicts: PageFlag[];
   records: string;
   /** Each context's own records, by context key ("matter-886", "item-7277"). */
   contexts: Map<string, string>;
@@ -117,12 +120,14 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const visible = matterRows.filter((m) => !m.merged_into && !m.meta?.hidden);
   const topics = visible.slice(0, MAX_TOPICS);
   if (visible.length > topics.length) incomplete.push(`only ${MAX_TOPICS} of the ${visible.length} topics at this address were read`);
-  const stepRows = topics.length ? await fetchAll<{ id: number; matter_id: number }>((from, to) => supabase.from("agenda_items")
-    .select("id, matter_id").in("matter_id", topics.map((t) => t.id)).order("id").range(from, to)) : [];
-  const steps = stepRows.filter((r) => !isHiddenPropertyStep(property.meta, r.id)
-    && !(topics.find((t) => t.id === r.matter_id)?.meta?.hidden_duplicates || {})[String(r.id)]);
-  const stepIds = new Set(steps.map((s) => s.id));
-  const allMentions = [...new Set(links.map((l) => l.agenda_item_id).filter((x): x is number => x != null))].filter((id) => !stepIds.has(id));
+  const stepRows = topics.length ? await fetchAll<StepRow>((from, to) => supabase.from("agenda_items")
+    .select(STEP_FIELDS).in("matter_id", topics.map((t) => t.id)).order("id").range(from, to)) : [];
+  const direct = [...new Set(links.map(l => l.agenda_item_id).filter((x): x is number => x != null))];
+  const { steps, elsewhere, incomplete: partialScope } = await scopePropertySteps(supabase, property, topics, stepRows, direct);
+  if (partialScope) incomplete.push("some bylaws could not be checked for which properties they affect");
+  // A staff-hidden step must not reappear as a standalone mention.
+  const stepIds = new Set(stepRows.map(s => s.id));
+  const allMentions = direct.filter(id => !stepIds.has(id) && links.some(l => !l.matter_id && l.agenda_item_id === id));
   const mentions = allMentions.slice(0, MAX_MENTIONS);
   if (allMentions.length > mentions.length) incomplete.push(`only ${MAX_MENTIONS} of the ${allMentions.length} meeting items linked to this address were read`);
 
@@ -172,6 +177,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const entries = page ? (Array.isArray(page) ? page : page.entries) : null;
   const shownIn = (text: string | null | undefined, where: string | null | undefined) => !!squash(text) && tidy(where).includes(tidy(text));
   const claims: Claim[] = [];
+  const propertyConflicts: PageFlag[] = [];
   const lead = splitLead(property.meta?.summary).body;
   const body = page && !Array.isArray(page) ? page.body : null;
   if (lead && body !== null && !shownIn(lead, body)) incomplete.push("the lead changed between reading the page and loading its records");
@@ -198,12 +204,45 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     const step = e.key.match(/^step-(\d+)$/);
     const item = e.key.match(/^item-(\d+)$/);
     if (step) {
-      const row = steps.find((s) => s.id === Number(step[1]));
+      const id = Number(step[1]);
+      // Rechecking older HTML must not silently skip the very row that is wrong.
+      const other = elsewhere.get(id);
+      if (other) {
+        const reason = `${other.bylaw} names only ${other.address}, not ${property.address}. This step belongs to the wider topic, not this lot.`;
+        propertyConflicts.push({ key: e.key, problem: "different_story", excerpt: e.text, verdict: null, reason,
+          research: { verdict: "contradicted", verified: true, ref: other.ref, quote: other.quote, explanation: reason } });
+        continue;
+      }
+      const row = steps.find(s => s.id === id);
       if (!row) continue;
       if (!covered.has(row.id)) { uncovered++; continue; }
       const title = squash(topics.find((t) => t.id === row.matter_id)?.title);
-      claims.push({ id: e.key, key: e.key, context: `matter-${row.matter_id}`, subject: rowSubject(e.text, contexts.get(`matter-${row.matter_id}`) || "", row.id),
-        text: `Timeline row for item ${row.id}, a step of the topic "${title}": ${squash(e.text)}` });
+      const context = "matter-" + row.matter_id;
+      const { outcome, decisive } = timelineDecision(row.motions);
+      const badge = /^(Passed|Defeated|Postponed) · /.exec(squash(e.text));
+      const vote = decisive && passages.get(context)?.get("motion:" + decisive.id);
+      let decision: Claim["decision"];
+      let shown = squash(e.text);
+      if (badge && outcome && decisive?.text_content && decisive.result && vote && (row.motions?.length || 0) > 1) {
+        const words = squash(decisive.text_content);
+        const result = decisive.result;
+        if (!squash(vote.quote).startsWith(`${words} | RESULT: ${result} |`)) {
+          incomplete.push(`the vote on item ${row.id} changed during the check`);
+        } else {
+          decision = { ref: vote.ref, words, result };
+          if (badge[1] !== outcome.label && !motionClaims(words, result, row.title).some(c => c.conflict)) {
+            // The badge is generated, not part of the written headline. Check the
+            // headline too, without inviting a model to overrule the vote record.
+            const reason = `The main vote was “${outcome.label}”, not “${badge[1]}”. A separate motion on this item does not decide the main question.`;
+            propertyConflicts.push({ key: e.key, problem: "wrong_detail", excerpt: e.text, verdict: null, reason,
+              research: { verdict: "contradicted", verified: true, ref: vote.ref, quote: vote.quote, explanation: reason } });
+            shown = shown.slice(badge[0].length);
+          }
+        }
+      }
+      claims.push({ id: e.key, key: e.key, context, decision, subject: rowSubject(shown, contexts.get(context) || "", row.id),
+        text: `Timeline row for item ${row.id} at ${property.address}, a step of the topic "${title}"` +
+          `${decision ? " (main vote: " + decision.ref + ")" : ""}: ${shown}` });
     } else if (item && mentions.includes(Number(item[1]))) {
       if (!covered.has(Number(item[1]))) { uncovered++; continue; }
       claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1])),
@@ -212,7 +251,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
   for (const claim of claims) if (claim.context && aboutOf.get(claim.context)?.length) claim.about = aboutOf.get(claim.context);
-  return { claims, records, contexts, passages, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
+  return { claims, propertyConflicts, records, contexts, passages, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
 }
 
 /** Added to the verifier's instructions when the records come in contexts. */
@@ -221,6 +260,9 @@ meeting item) the site links to the address. Separate applications share a lot a
 only against the context it names: a decision in one context says nothing about another, and a quote from another
 context is not a source for it. Nothing outside these contexts is evidence: not another address, and not a closed
 meeting held the same night, which the record never ties to an address.
+A shared topic can include decisions about other lots. For timeline rows check which address the decision
+affects, not only whether Council passed it. Separate amendments and deferrals are NOT the main vote. When
+a main vote is identified, cite that exact motion for its outcome and tally, not a vote on a different question.
 A RECORD line marked "read by rule" is the minutes' or a motion's own words, with the record it is in. One marked
 DECISION that adopts a bylaw means the bylaw was adopted on that date, even when no motion is filed under the topic's
 own items; one marked PROPOSAL ONLY is not the step it proposes. A statement that the topic still awaits a step such
