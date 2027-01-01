@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ReadPage } from "~/services/page-check.server";
@@ -495,3 +497,204 @@ describe("matter shadow entry point", () => {
     expect(result.unmet).toContain("Continue history for Z-10-14 at cursor 25");
   });
 });
+
+// The two adoptions an earlier local run found and then dropped at verification, with the real minutes wording
+// (shared/fixtures/legislative-decisions.json), and the controls that must not change.
+describe("decisions the verifier used to drop", () => {
+  const shared = JSON.parse(
+    readFileSync(resolve(__dirname, "../../../../shared/fixtures/legislative-decisions.json"), "utf8"),
+  ) as { blocks: { text: string }[] };
+  const bylawsSection = shared.blocks[0].text; // June 6, 2022 minutes: 12.13 to 12.15 in one unattached section
+  const millstreamMinutes = shared.blocks[2].text; // February 19, 2018 minutes
+  const blindChecks = (requests: ProviderRequest[]) => requests.filter((r) => r.jsonSchema?.name === "matter_citation");
+  const records = (texts: Record<string, string>, topic: unknown) => ({
+    call: vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "topic") return topic;
+      if (name === "read") return { ref: args.ref, text: texts[String(args.ref)] ?? "" };
+      return { rows: Object.keys(texts).map((ref) => ({ ref })) };
+    }),
+  });
+  const doesNot = { verdict: "does_not_state", reason: "Only dated adoption lines on bylaws prove adoption." };
+
+  it("keeps the Bylaw 1748 adoption the minutes record, without asking a model whether minutes count", async () => {
+    const tools = records(
+      {
+        "item:9001":
+          "MOTION motion:9001: That the Committee recommend that Council direct staff to prepare a bylaw to amend the zoning designation of 2844 Millstream Avenue from RR2 to RM7A. | RESULT: CARRIED",
+        "section:11626": millstreamMinutes,
+      },
+      { topic: { title: "2844 Millstream Avenue", identifier: null }, rows: [{ meeting: "meeting:500", ref: "item:9001" }] },
+    );
+    const proposal = {
+      ...step,
+      id: "s1",
+      ref: "item:9001",
+      date: "2017-11-14",
+      body: "Planning, Zoning and Affordable Housing Committee",
+      outcome: "recommended",
+      action: "The committee recommended that Council direct staff to prepare a rezoning bylaw for 2844 Millstream Avenue.",
+      conditions: "",
+      quote:
+        "That the Committee recommend that Council direct staff to prepare a bylaw to amend the zoning designation of 2844 Millstream Avenue from RR2 to RM7A. | RESULT: CARRIED",
+    };
+    const adoption = {
+      ...step,
+      id: "s2",
+      ref: "section:11626",
+      date: "2018-02-19",
+      outcome: "adopted",
+      action: "Council adopted Bylaw No. 1748.",
+      conditions: "",
+      quote: "That Council adopt Bylaw No. 1748. CARRIED.",
+    };
+    const input = { ...page, title: "2844 Millstream Avenue", heading: "2844 Millstream Avenue", body: "Proposed in November 2017. No decision recorded." };
+    const { result, requests } = await replay(
+      [
+        {
+          ...blank,
+          status: "continue",
+          identifiers: [{ identifier: "Bylaw 1748", where: "history" }],
+          calls: [
+            call("history", { identifier: "Bylaw 1748" }),
+            call("decisions", { identifier: "Bylaw 1748" }),
+            call("site", {}),
+            call("meeting_outline", { meeting: "meeting:500" }),
+          ],
+        },
+        { ...blank, status: "continue", calls: [call("read", { ref: "item:9001" }), call("read", { ref: "section:11626" })] },
+        { ...blank, steps: [proposal, adoption] },
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }] },
+        states, // the committee recommendation: not a formal step on a bylaw, so a model still judges it
+        { findings: [{ key: "page", kind: "missing_outcome", detail: "Council adopted the bylaw in February 2018.", citations: ["s1", "s2"] }] },
+      ],
+      { tools },
+      input,
+    );
+    expect(result.unmet).toEqual([]);
+    expect(result.status).toBe("complete");
+    expect(result.verification).toEqual([
+      { id: "s1", ...states },
+      { id: "s2", verdict: "states", reason: expect.stringMatching(/^Rule:/) },
+    ]);
+    // Only the recommendation went to the blind check. The adoption was never put to a model, so the
+    // reading that dropped it ("only dated adoption lines on bylaws prove adoption") cannot recur.
+    expect(blindChecks(requests)).toHaveLength(1);
+    expect(blindChecks(requests)[0].prompt).not.toContain("1748");
+    expect(blindChecks(requests)[0].system).toContain("Minutes or a motion record showing a carried motion to adopt");
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        kind: "missing_outcome",
+        suggestion: "Link section:11626 and add this timeline step: 2018-02-19: Council adopted Bylaw No. 1748.",
+      }),
+    ]);
+    expect(result.ledger.map((l) => l.name)).toEqual(expect.arrayContaining(["decisions", "site"]));
+    // Still a proposal for an editor: the flag is unverified, bound to this page, and carries both dates.
+    const [flag] = investigationToFlags(result, input);
+    expect(flag.research).toMatchObject({ ref: "section:11626", verified: false });
+    expect(flag.research?.explanation).toContain("2017-11-14 (item:9001)");
+    expect(flag.research?.explanation).toContain("2018-02-19 (section:11626)");
+  });
+
+  it("keeps the Bylaw 2074 adoption when a condition from elsewhere is not in the quote, and stays incomplete", async () => {
+    const tools = records(
+      {
+        "item:4204":
+          "MOTION motion:8267: THAT Council consider adopting Road Closure Bylaw No. 2074, 2022 (639 & 641 Strandlund Avenue). | RESULT: CARRIED",
+        "section:20857": bylawsSection,
+      },
+      { topic: { title: "Road Closure Bylaw No. 2074", identifier: "Bylaw 2074" }, rows: [{ meeting: "meeting:248", ref: "item:4204" }] },
+    );
+    const considered = {
+      ...step,
+      id: "s1",
+      ref: "item:4204",
+      date: "2022-06-06",
+      outcome: "proposed",
+      action: "Council carried a motion to consider adopting Road Closure Bylaw No. 2074.",
+      conditions: "",
+      quote: "THAT Council consider adopting Road Closure Bylaw No. 2074, 2022 (639 & 641 Strandlund Avenue). | RESULT: CARRIED",
+    };
+    const adopted = {
+      ...step,
+      id: "s2",
+      ref: "section:20857",
+      date: "2022-06-06",
+      outcome: "adopted",
+      action: "Council adopted Road Closure Bylaw No. 2074.",
+      conditions: "The closure takes effect on deposit of the road closure plan at the Land Title Office.",
+      quote: "THATCouncil adopt Bylaw No. 2074. Motion CARRIED",
+    };
+    const input = { ...page, title: "Strandlund", heading: "Strandlund", body: "Council considered adopting the bylaw." };
+    const { result, requests } = await replay(
+      [
+        {
+          ...blank,
+          status: "continue",
+          calls: [call("history", { identifier: "Bylaw 2074" }), call("meeting_outline", { meeting: "meeting:248" })],
+        },
+        { ...blank, status: "continue", calls: [call("read", { ref: "item:4204" }), call("read", { ref: "section:20857" })] },
+        { ...blank, steps: [considered, adopted] },
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }] },
+        states, // the proposal, as a proposal
+        doesNot, // the adoption together with the land-title condition: what the local run answered
+        { findings: [{ key: "page", kind: "stale_status", detail: "The bylaw was adopted that night.", citations: ["s1", "s2"] }] },
+      ],
+      { tools },
+      input,
+    );
+    // The adoption stands on its own quote; the condition is a separate, open claim.
+    expect(result.verification).toEqual([
+      { id: "s1", ...states },
+      { id: "s2:condition", ...doesNot },
+      { id: "s2", verdict: "states", reason: expect.stringContaining("The condition is not established by this quote.") },
+    ]);
+    const kept = result.notes.steps.find((s) => s.id === "s2");
+    expect(kept).toMatchObject({ outcome: "adopted", conditions: "", date: "2022-06-06" });
+    expect(result.notes.leads).toContainEqual(
+      expect.objectContaining({ what: expect.stringContaining("Condition on s2: The closure takes effect"), status: "open" }),
+    );
+    expect(result.findings).toEqual([expect.objectContaining({ kind: "stale_status", citations: ["s1", "s2"] })]);
+    expect(requests.at(-1)?.prompt).not.toContain("Land Title");
+    // An open condition is unfinished work: the run is never reported complete, and offers no toolbar edit.
+    expect(result.status).toBe("incomplete");
+    expect(result.unmet).toContain("Unverified condition: s2");
+    expect(investigationToFlags(result, input)).toEqual([]);
+    // The neighbouring bylaws in the same section never became steps.
+    expect(JSON.stringify(result.notes.steps)).not.toMatch(/2068|2077/);
+  });
+
+  it("still puts a decision with no bylaw or file to the model (WSPR 2020 budget)", async () => {
+    const text = "That Council approve the amendment to the West Shore Parks and Recreation 2020 Budget. CARRIED.";
+    const tools = records({ "section:8": text }, { topic: { title: "WSPR 2020 Budget", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] });
+    const budget = { ...step, action: "Council approved the amendment to the WSPR 2020 budget.", conditions: "", quote: text, date: "2020-07-20" };
+    const { result, requests } = await replay(
+      [{ ...blank, status: "continue", calls: [call("meeting_outline", { meeting: "meeting:2" })] }, read, { ...blank, steps: [budget] }, answer, states, { findings: [] }],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(1);
+    expect(result.verification).toEqual([{ id: "s1", ...states }]);
+    expect(result.status).toBe("complete");
+  });
+
+  it("does not let a permit at 3680 Trans-Canada Highway stand in for a purchase no record shows", async () => {
+    const text = "THAT Council issue TUP 19-0007 to the City of Langford for a period of 3 years. Motion CARRIED.";
+    const tools = records({ "section:8": text }, { topic: { title: "3680 Trans-Canada Highway", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] });
+    const purchase = { ...step, action: "Council approved the City's purchase of the Trans-Canada Highway lot.", conditions: "", quote: text, date: "2019-08-19" };
+    const { result, requests } = await replay(
+      [
+        { ...blank, status: "continue", calls: [call("meeting_outline", { meeting: "meeting:2" })] },
+        read,
+        { ...blank, steps: [purchase] },
+        answer,
+        { verdict: "does_not_state", reason: "The passage issues a permit." },
+        { findings: [{ ...issue, detail: "The City bought the lot." }] },
+      ],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(1); // the rules prove nothing here, so the blind check decides
+    expect(result.verification).toEqual([{ id: "s1", verdict: "does_not_state", reason: "The passage issues a permit." }]);
+    expect(result.findings).toEqual([]);
+    expect(result.status).toBe("incomplete");
+  });
+});
+

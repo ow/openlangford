@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readRecord, type RecordHit } from "./record-research.server";
+import { atomicClaims, decisionsIn, instruments, type AtomicClaim } from "./record-decisions.server";
 
 const SIZE = 25;
 const textLimit = 24000;
@@ -337,6 +338,169 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         : "Totals are server candidates; exact history filters and ranking apply to up to 200 candidates per kind. Narrow by meeting/date/identifier if incomplete. Matches are leads, not established identity.",
     };
   }
+  /**
+   * The steps the minutes and motions record for one bylaw or file, read by rule (record-decisions.server.ts):
+   * readings, adoption, a permit issued, and proposals kept apart from decisions. Each row is one claim with
+   * its own quote and the record it is in. Rows are leads to read and cite: a row filed under another topic is
+   * not moved here, and an empty result only means these rules found nothing in the records searched.
+   */
+  async function decisions(args: Record<string, unknown>) {
+    const named = instruments(String(args.identifier ?? ""));
+    if (named.length !== 1) throw new Error("Give one bylaw or file, such as Bylaw 2074 or TUP 19-0007");
+    const instrument = named[0];
+    const offset = cursor(args.cursor);
+    const term = instrument.startsWith("Bylaw ") ? instrument.slice(6) : instrument.replace(" ", "");
+    const cap = 200;
+    const [motions, sections] = await Promise.all([
+      result(
+        db
+          .from("motions")
+          .select("id,agenda_item_id,text_content,result,meeting_id,meetings!inner(meeting_date,municipality_id),agenda_items(matter_id)", { count: "exact" })
+          .eq("meetings.municipality_id", municipality)
+          .textSearch("text_search", term, { type: "plain", config: "english" })
+          .order("id")
+          .range(0, cap - 1),
+      ),
+      result(
+        db
+          .from("document_sections")
+          .select("id,agenda_item_id,section_text,documents!inner(id,category,meeting_id,meetings!inner(meeting_date,municipality_id))", { count: "exact" })
+          .eq("documents.meetings.municipality_id", municipality)
+          .ilike("documents.category", "%minut%")
+          .textSearch("text_search", term, { type: "plain", config: "english" })
+          .order("id")
+          .range(0, cap - 1),
+      ),
+    ]);
+    const row = (claim: AtomicClaim, at: { ref: string; date: string | null; meeting: number | null }) => ({
+      ref: at.ref,
+      date: at.date,
+      meeting: at.meeting ? "meeting:" + at.meeting : null,
+      kind: claim.kind,
+      proposes: claim.proposes,
+      stages: claim.stages,
+      result: claim.result,
+      // A carried, unconditional step. False for a proposal, a condition, a defeat or a conditional step.
+      decided: claim.decided,
+      conditional: claim.conditional,
+      quote: claim.quote,
+    });
+    const rows: (ReturnType<typeof row> & { item: string | null; topic: string | null; filed_under_this_topic: boolean })[] = [];
+    for (const m of motions.data as any[]) {
+      const topic = one(m.agenda_items)?.matter_id ?? null;
+      for (const claim of atomicClaims(m.text_content, m.result))
+        if (claim.instruments.includes(instrument))
+          rows.push({
+            ...row(claim, { ref: "motion:" + m.id, date: one(m.meetings)?.meeting_date ?? null, meeting: m.meeting_id }),
+            item: m.agenda_item_id ? "item:" + m.agenda_item_id : null,
+            topic: topic ? "topic:" + topic : null,
+            filed_under_this_topic: topic === matterId,
+          });
+    }
+    for (const s of sections.data as any[]) {
+      const doc = one(s.documents);
+      for (const claim of decisionsIn(s.section_text ?? "", instrument))
+        rows.push({
+          ...row(claim, { ref: "section:" + s.id, date: one(doc?.meetings)?.meeting_date ?? null, meeting: doc?.meeting_id ?? null }),
+          item: s.agenda_item_id ? "item:" + s.agenda_item_id : null,
+          topic: null,
+          filed_under_this_topic: false,
+        });
+    }
+    rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref));
+    const totals = { motions: motions.count ?? motions.data.length, minutes: sections.count ?? sections.data.length };
+    return {
+      instrument,
+      rows: rows.slice(offset, offset + SIZE),
+      ...meta(offset, SIZE, rows.length),
+      totals,
+      incomplete: totals.motions > cap || totals.minutes > cap,
+      note: "Read by rule from the records listed; each row is one claim with its own quote. Read the ref and cite the record, not this row. A proposal (consider, recommend, direct staff) is not the step it proposes. This is not a complete history: nothing here is not evidence that nothing happened.",
+    };
+  }
+
+  /**
+   * Other topics on the same lot as this one, and on lots whose address differs only in street type
+   * ("Millstream Avenue" / "Millstream Road"), which may be another spelling or a different street. Where, never
+   * what: separate applications share a lot all the time, so nothing here links or transfers a decision.
+   */
+  async function site(args: Record<string, unknown>) {
+    const id = parseId(args.topic ?? "topic:" + matterId, "topic");
+    const visibleTopics = async (ids: number[]) =>
+      ids.length
+        ? (
+            await result(
+              db
+                .from("matters")
+                .select("id,title,identifier,first_seen,last_seen")
+                .in("id", ids)
+                .eq("municipality_id", municipality)
+                .is("merged_into", null)
+                .is("meta->>hidden", null),
+            )
+          ).data
+        : [];
+    if (!(await visibleTopics([id])).length) throw new Error("No such public topic");
+    const own = await result(
+      db.from("property_links").select("property_id").eq("matter_id", id).eq("hidden", false).order("id").range(0, 49),
+    );
+    const lotIds = [...new Set((own.data as any[]).map((l) => l.property_id))];
+    if (!lotIds.length)
+      return { ref: "topic:" + id, rows: [], lots: [], note: "No address is linked to this topic. That is not evidence about its site." };
+    const lots = (
+      await result(db.from("properties").select("id,address,civic_number,street").in("id", lotIds).eq("municipality_id", municipality))
+    ).data as any[];
+    const typed = (street: string) => {
+      const words = String(street || "").trim().split(/\s+/);
+      return { name: words.slice(0, -1).join(" ") || words.join(" "), type: words.length > 1 ? words[words.length - 1] : "" };
+    };
+    const variants: any[] = [];
+    for (const lot of lots.filter((l) => l.civic_number)) {
+      const { name } = typed(lot.street);
+      const r = await result(
+        db
+          .from("properties")
+          .select("id,address,civic_number,street")
+          .eq("municipality_id", municipality)
+          .eq("civic_number", lot.civic_number)
+          .ilike("street", name.replace(/[\\%_]/g, "\\$&") + " %")
+          .neq("id", lot.id)
+          .order("id")
+          .range(0, 9),
+      );
+      // Same number and street name, exactly one more word: the street type.
+      for (const v of r.data as any[]) if (typed(v.street).name.toLowerCase() === name.toLowerCase()) variants.push(v);
+    }
+    const all = [...lots, ...variants.filter((v) => !lotIds.includes(v.id))];
+    const links = (
+      await result(
+        db.from("property_links").select("property_id,matter_id").in("property_id", all.map((l) => l.id)).eq("hidden", false).not("matter_id", "is", null).order("id").range(0, 499),
+      )
+    ).data as any[];
+    const topics = await visibleTopics([...new Set(links.map((l) => l.matter_id as number))].filter((t) => t !== id));
+    const rows = topics
+      .map((t: any) => {
+        const on = all.filter((l) => links.some((k) => k.property_id === l.id && k.matter_id === t.id));
+        return {
+          ref: "topic:" + t.id,
+          title: t.title,
+          identifier: t.identifier,
+          first_seen: t.first_seen,
+          last_seen: t.last_seen,
+          addresses: on.map((l) => l.address),
+          relation: on.some((l) => lotIds.includes(l.id)) ? "same_lot" : "address_differs_in_street_type",
+        };
+      })
+      .sort((a: any, b: any) => String(a.first_seen).localeCompare(String(b.first_seen)) || a.ref.localeCompare(b.ref));
+    return {
+      ref: "topic:" + id,
+      lots: lots.map((l) => l.address),
+      rows,
+      total: rows.length,
+      note: "Where, not what. Topics on one lot are usually separate applications: do not give one topic's decision to another unless a record names that application or its bylaw. An address that differs only in street type may be another spelling or a different street; that is unconfirmed.",
+    };
+  }
+
   return {
     async call(name: string, args: Record<string, unknown>) {
       const offset = cursor(args.cursor);
@@ -463,6 +627,8 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           ...meta(offset, SIZE, Math.max(items.count ?? 0, sections.count ?? 0)),
         };
       }
+      if (name === "decisions") return { tool: name, ...(await decisions(args)) };
+      if (name === "site") return { tool: name, ...(await site(args)) };
       if (name === "read") {
         const ref = String(args.ref ?? "");
         if (
