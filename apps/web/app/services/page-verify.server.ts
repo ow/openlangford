@@ -745,15 +745,27 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
  * The fix agent's re-check: whether these statements (the ones a fix just wrote) hold against the records, in one call on
  * the review stage and without the research loop. Returns the verdict and a plain reason per statement id.
  */
-export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal): Promise<Map<string, { verdict: string; reason: string }>> {
+export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal,
+    address?: { contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
   if (!claims.length || !records) return new Map();
-  const { data } = await getAiClient().json({ stage: "review", prompt: verifyPrompt(claims, records), schema: VerifySchema, schemaName: "page_recheck", signal });
+  const { data } = await getAiClient().json({ stage: "review",
+    prompt: verifyPrompt(claims, records, address ? PROPERTY_VERIFY_GUIDANCE : ""),
+    schema: address ? AddressSchema : VerifySchema, schemaName: "page_recheck", signal });
   const byId = new Map(claims.map(c => [c.id, c]));
-  const proofs = await checkCitations(data.verdicts.flatMap(v =>
-    byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
-      relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
-    }] : []), signal);
+  const proofs = await checkCitations(data.verdicts.flatMap(v => {
+    const claim = byId.get(v.id);
+    if (!claim || (v.verdict !== "supported" && v.verdict !== "contradicted")) return [];
+    const scope = address && claim.context ? address.contexts.get(claim.context) ?? "" : records;
+    const ids = (v as {citations?:string[]}).citations;
+    const parts = address && v.verdict === "supported" && ids?.length
+      ? citedPassages(address.passages,claim.context,ids) : undefined;
+    return [{
+      id:v.id, claim:claim.text, quote:v.source, record:address ? withoutPassageLabels(scope) : scope,
+      subject:subjectOf(claim), decision:claim.decision, timeline:claim.timeline, omnibus:claim.omnibus,
+      property:!!address, ...(parts ? {parts} : {}),
+      relation:v.verdict === "supported" ? "supports" as const : "contradicts" as const,
+    }];
+  }), signal);
   return new Map(claims.map(c => {
     const vs = data.verdicts.filter(v => v.id === c.id);
     const v = vs.length === 1 ? vs[0] : null;

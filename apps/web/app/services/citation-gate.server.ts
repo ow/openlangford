@@ -489,27 +489,96 @@ function quotedRecord(q: CitationQuestion) {
   return matching.size === 1 ? [...matching][0] : q.quote;
 }
 const selectedEvidence = (q: CitationQuestion) => q.parts?.map(p => ({
-  id: p.selector ?? p.ref, ref: p.ref, quote: p.quote, meetingId: p.meetingId,
-})) ?? [{ id: "quoted_record", ref: q.recordRef ?? citationRef(q), quote: quotedRecord(q), meetingId: undefined }];
+  id: p.selector ?? p.ref, ref: p.ref, quote: p.quote, heading:p.heading, meetingId: p.meetingId,
+})) ?? [{ id: "quoted_record", ref: q.recordRef ?? citationRef(q), quote: quotedRecord(q),
+  heading:citationHeadings(q)[0], meetingId: undefined }];
 
-function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefined): CitationVerdict | "malformed" {
+/** Proof excerpts are already anchored to an exact selected record.
+ * Tolerate typesetting only, not OCR-digit guesses or rewritten content.
+ * Keep signs, interior punctuation and every word. Never normalize IDs. */
+const proofText = (text: string) => normalizeCitation(text)
+  .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—]/g, "-");
+const proofFact = (text: string) => proofText(text).replace(/(?<!\.)[.,;:]$/, "");
+
+function contiguousProof(source: string, excerpt: string): boolean {
+  if (!excerpt) return false;
+  const word = (text: string) => /[\p{L}\p{N}]/u.test(text);
+  const numeric = (text: string) => /[0-9]/.test(text);
+  // A shorter excerpt is fine, but don't accept a prefix of a numbered
+  // file, a partial decimal, or a fragment of a different word.
+  for (let at=source.indexOf(excerpt); at>=0; at=source.indexOf(excerpt,at+1)) {
+    const end = at + excerpt.length;
+    const before = source[at-1] ?? "", after = source[end] ?? "";
+    if (word(excerpt[0]) && word(before) || word(excerpt.at(-1)!) && word(after)) continue;
+    if (numeric(excerpt[0]) && /[.,-]/.test(before) && numeric(source[at-2] ?? "") ||
+        numeric(excerpt.at(-1)!) && /[.,-]/.test(after) && numeric(source[end+1] ?? "") ||
+        /^[.,-][0-9]/.test(excerpt) && numeric(before) ||
+        /[0-9][.,-]$/.test(excerpt) && numeric(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+type RepairIssue =
+  "invalid_schema" | "missing_proof" | "missing_badge" | "missing_narrative" |
+  "fact_not_displayed" | "unknown_selector" | "quote_not_contiguous" |
+  "literal_result" | "badge_effect" | "heading_context_only" | "missing_completion" | "completion_classification";
+const RepairText: Record<RepairIssue,string> = {
+  invalid_schema:"Return exactly one complete answer with all required fields.",
+  missing_proof:"A states answer needs exact evidence entries for every material fact.",
+  missing_badge:"Include the separate vote_outcome proof whose fact exactly matches timeline.badge.",
+  missing_narrative:"The badge alone cannot prove the headline. Include evidence for every material narrative fact.",
+  fact_not_displayed:"Use an exact contiguous phrase from the displayed narrative (or claim, if no narrative).",
+  unknown_selector:"Use only an ID of the primary sources listed for this case. Do not invent a reference or use identity-only context.",
+  quote_not_contiguous:"Quote contiguous original words from the selected primary passage. Do not splice, paraphrase or change a number.",
+  literal_result:"Quote the literal outcome printed in the selected record, not the translated timeline label or a guessed result.",
+  badge_effect:"A proof of the displayed badge must use the vote_outcome effect.",
+  heading_context_only:"A heading identifies the subject, but is not primary proof. Quote the actual operative record for the narrative action; omit navigation-only facts or tie them to that record.",
+  missing_completion:"Address every asserted completed event, with an exact primary quote reporting its state.",
+  completion_classification:"Return a consistent event classification: no events for not_claimed; at least one for completed_events.",
+};
+const repairIssue = (callback: ((issue:RepairIssue)=>void) | undefined, issue:RepairIssue): "malformed" => {
+  callback?.(issue);
+  return "malformed";
+};
+
+function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefined, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
+  const malformed = (issue:RepairIssue) => repairIssue(repair,issue);
   const parsed = z.array(PropertyProof).safeParse(proofs);
-  if (!parsed.success || !parsed.data.length) return "malformed";
+  if (!parsed.success) return malformed("invalid_schema");
+  if (!parsed.data.length) return malformed("missing_proof");
   const evidence = selectedEvidence(q);
-  const visible = normalizeCitation(q.timeline?.narrative ?? q.claim);
+  const visible = proofText(q.timeline?.narrative ?? q.claim);
   let badgeProved = false, narrativeProved = false;
-  const statusWords = (text: string) => normalizeCitation(text).replace(/^(?:result:\s*|motion\s+)/,"").replace(/\.$/,"");
+  const navigation = q.timeline ? [
+    q.timeline.narrative.match(/ · (Part of .*)$/)?.[1],
+    q.claim.match(/, (a step of the topic "[^"]+")(?= \(main vote:|: )/)?.[1],
+  ].filter((v): v is string => !!v).map(proofFact) : [];
+  const headingContexts = new Set<string>(), narrativeSources = new Set<string>();
+  const statusWords = (text: string) => proofText(text).replace(/^(?:result:\s*|motion\s+)/,"").replace(/\.$/,"");
   for (const p of parsed.data) {
-    const phrase = normalizeCitation(p.fact);
+    const phrase = proofFact(p.fact);
     const source = evidence.find(e => e.id === p.selector);
-    const quotation = normalizeCitation(p.quote);
-    const badge = normalizeCitation(q.timeline?.badge ?? "") === phrase;
+    const quotation = proofText(p.quote);
+    const badge = proofFact(q.timeline?.badge ?? "") === phrase;
     const resultFact = p.effect === "vote_outcome";
-    if (!phrase || !(visible.includes(phrase) || badge) || !source || !quotation ||
-        (quotation.length < 10 && p.effect !== "completed_event" && !(resultFact && normalizeMotionResult(statusWords(p.quote)))) ||
-        !normalizeCitation(source.quote).includes(quotation)) return "malformed";
-    if (badge && !resultFact) return "malformed";
-    narrativeProved ||= !badge;
+    const navigationFact = navigation.includes(phrase);
+    if (!phrase || !(contiguousProof(visible,phrase) || badge || navigationFact)) return malformed("fact_not_displayed");
+    if (!source) return malformed("unknown_selector");
+    if (!contiguousProof(proofText(source.quote),quotation)) {
+      // The generated topic/navigation label is context only. The model
+      // sometimes repeats the exact item heading to identify it. Permit
+      // that extra context ONLY with actual primary proof of the narrative
+      // from the same record. A heading is never evidence of an outcome.
+      if (contiguousProof(proofText(source.heading ?? ""),quotation)) {
+        if (!navigationFact || p.effect !== "recorded_fact") return malformed("heading_context_only");
+        headingContexts.add(source.id);
+        continue;
+      }
+      return malformed(resultFact ? "literal_result" : "quote_not_contiguous");
+    }
+    if (badge && !resultFact) return malformed("badge_effect");
+    if (!badge && !navigationFact) { narrativeProved = true; narrativeSources.add(source.id); }
     const legislative = LegislativeEffects.some(effect => effect === p.effect);
     const siteDecision = legislative || p.effect === "direction" || p.effect === "other_decision" || resultFact;
     if (!siteDecision && p.effect !== "completed_event") continue;
@@ -517,7 +586,7 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
     // that the City's action on a different lot also applies here. A
     // site-specific decision needs a direct site or same-file identity.
     if (q.omnibus && !q.omnibus.localSelectors.includes(source.id) &&
-        !instruments(source.quote).some(name => q.omnibus!.localFiles.includes(name))) return "malformed";
+        !instruments(source.quote).some(name => q.omnibus!.localFiles.includes(name))) return "does_not_state";
     // Completed-event proof is checked independently against full source
     // context; it does not require a carried vote.
     if (!siteDecision) continue;
@@ -530,13 +599,13 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
     if (resultFact) {
       const matching = votes.filter(v => normalizeMotionResult(v.result) && v.body &&
         (normalizeMotionResult(v.result) === normalizeMotionResult(statusWords(p.quote)) ||
-          quotation.includes(normalizeCitation(v.body) + " ") && quotation.includes(normalizeCitation(v.result ?? ""))));
-      if (!matching.length) return "malformed";
+          contiguousProof(quotation,proofText(v.body)) && contiguousProof(quotation,proofText(v.result ?? ""))));
+      if (!matching.length) return "does_not_state";
       if (badge) {
         if (q.decision && source.ref !== q.decision.ref) {
           if (source.ref?.startsWith("motion:") || (source.meetingId !== undefined && q.decision.meetingId !== undefined &&
               source.meetingId !== q.decision.meetingId) ||
-              !matching.some(v => normalizeCitation(v.body ?? "") === normalizeCitation(q.decision!.words) &&
+              !matching.some(v => proofText(v.body ?? "") === proofText(q.decision!.words) &&
                 normalizeMotionResult(v.result) === normalizeMotionResult(q.decision!.result))) return "does_not_state";
         }
         if (!matching.some(v => outcomeOf([{text_content:v.body,result:v.result}])?.label === q.timeline!.badge))
@@ -546,20 +615,20 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
       continue;
     }
     const passed = votes.filter(v => (normalizeMotionResult(v.result) === "passed" || v.result === "ADOPTED") &&
-      v.body && (normalizeCitation(v.body).includes(quotation) ||
-        quotation.includes(normalizeCitation(v.body))));
-    if (!passed.length) return "malformed";
+      v.body && (contiguousProof(proofText(v.body),quotation) ||
+        contiguousProof(quotation,proofText(v.body))));
+    if (!passed.length) return "does_not_state";
     if (!legislative && p.effect !== "other_decision") continue;
     // Validate only explicit known steps on the claimed file in the
     // supporting words. No known step = no structural contradiction: the
     // wording may be correct but outside the parser's vocabulary.
     const names = instruments(source.quote);
     const requested = instruments(p.instrument);
-    if (names.length && requested.length && !requested.every(name => names.includes(name))) return "malformed";
+    if (names.length && requested.length && !requested.every(name => names.includes(name))) return "does_not_state";
     const known = passed.flatMap(v => atomicClaims(v.body, v.result))
       .filter(c => (c.kind === "proposed" && c.proposes || LegislativeEffects.some(kind => kind === c.kind)) &&
         (!requested.length || c.instruments.some(name => requested.includes(name))) &&
-        (quotation.includes(normalizeCitation(c.quote)) || normalizeCitation(c.quote).includes(quotation)));
+        (contiguousProof(quotation,proofText(c.quote)) || contiguousProof(proofText(c.quote),quotation)));
     if (p.effect === "other_decision") {
       if (known.length && known.every(c => c.kind === "proposed")) return "only_proposes";
       continue;
@@ -573,7 +642,10 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
       if (known.some(c => c.kind === p.effect || c.decided)) return "does_not_state";
     }
   }
-  return q.timeline && (!badgeProved || !narrativeProved) ? "malformed" : "states";
+  if ([...headingContexts].some(id => !narrativeSources.has(id))) return malformed("heading_context_only");
+  if (q.timeline && !badgeProved) return malformed("missing_badge");
+  if (q.timeline && !narrativeProved) return malformed("missing_narrative");
+  return "states";
 }
 
 const CompletionEvents = z.object({
@@ -585,6 +657,12 @@ const CompletionEvents = z.object({
 const CompletionReview = z.object({ findings: z.array(z.object({
   id: z.string(), classification: z.enum(["not_claimed", "completed_events", "uncertain"]),
   events: z.array(CompletionEvents),
+  unsupportedActions: z.array(z.object({
+    fact: z.string().describe("Exact displayed phrase asserting an unsupported or unproved action"),
+    verdict: z.enum(["does_not_state","only_proposes"]),
+    source: z.string().nullable(),
+    quote: z.string().nullable(),
+  })).describe("Only unsupported material actions, including an unsupported second action in a compound headline; [] if none."),
 })) });
 type CompletionFinding = z.infer<typeof CompletionReview.shape.findings.element>;
 
@@ -613,42 +691,53 @@ function completionInput(questions: CitationQuestion[]) {
  * implementation merely because it carried. An official record can
  * expressly describe a completed event even within a wider resolution. */
 function completionVerdict(q: CitationQuestion, finding: CompletionFinding, sources: CompletionSource[],
-    declared: string[]): CitationVerdict | "malformed" {
+    declared: string[], repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
+  const malformed = (issue:RepairIssue) => repairIssue(repair,issue);
+  const visible = proofText(q.timeline?.narrative ?? q.claim);
+  let result: CitationVerdict = "states";
+  for (const concern of finding.unsupportedActions) {
+    if (!contiguousProof(visible,proofFact(concern.fact))) return malformed("fact_not_displayed");
+    const source = sources.find(s=>s.id===concern.source);
+    if (concern.source !== null || concern.quote !== null) {
+      if (!source) return malformed("unknown_selector");
+      if (!contiguousProof(proofText(source.passage),proofText(concern.quote ?? ""))) return malformed("quote_not_contiguous");
+    }
+    if (concern.verdict === "does_not_state" || result === "states") result = concern.verdict;
+  }
   if (finding.classification === "not_claimed")
-    return finding.events.length ? "malformed" : declared.length ? "does_not_state" : "states";
+    return finding.events.length ? malformed("completion_classification") : declared.length ? "does_not_state" : result;
   if (finding.classification === "uncertain") return "does_not_state";
-  if (!finding.events.length) return "malformed";
+  if (!finding.events.length) return malformed("missing_completion");
   // If the first judge identified an implementation assertion, a second
   // finding must address it too. The quotes may be split differently;
   // require overlapping displayed words, not identical model phrasing.
-  if (declared.some(phrase => !finding.events.some(e => normalizeCitation(e.fact) &&
-      (normalizeCitation(e.fact).includes(normalizeCitation(phrase)) ||
-        normalizeCitation(phrase).includes(normalizeCitation(e.fact)))))) return "malformed";
-  const visible = normalizeCitation(q.timeline?.narrative ?? q.claim);
-  let result: CitationVerdict = "states";
+  if (declared.some(phrase => !finding.events.some(e => proofFact(e.fact) &&
+      (contiguousProof(proofText(e.fact),proofFact(phrase)) ||
+        contiguousProof(proofText(phrase),proofFact(e.fact)))))) return malformed("missing_completion");
   for (const event of finding.events) {
-    const fact = normalizeCitation(event.fact);
-    if (!fact || !visible.includes(fact)) return "malformed";
+    const fact = proofFact(event.fact);
+    if (!contiguousProof(visible,fact)) return malformed("fact_not_displayed");
     const source = sources.find(s => s.id === event.source);
-    const quote = normalizeCitation(event.quote ?? "");
+    const quote = proofText(event.quote ?? "");
     if (event.source !== null || event.quote !== null) {
-      if (!source || !quote || !normalizeCitation(source.passage).includes(quote)) return "malformed";
+      if (!source) return malformed("unknown_selector");
+      if (!contiguousProof(proofText(source.passage),quote)) return malformed("quote_not_contiguous");
     }
     if (event.state !== "completed") {
       // These are findings about evidence, never a factual contradiction.
       if (event.state === "not_recorded" || event.state === "uncertain") result = "does_not_state";
       else {
-        if (!source || !quote) return "malformed";
+        if (!source || !quote) return malformed("missing_completion");
         if (result === "states") result = "only_proposes";
       }
       continue;
     }
     // No source, fabricated quote, or bare vote outcome can establish an
     // actual transaction. The primary source words must report completion.
-    if (!source || !quote || normalizeMotionResult(quote.replace(/^(?:result:\s*|motion\s+)/,"")))
-      return "malformed";
+    if (!source || !quote) return malformed("missing_completion");
+    if (normalizeMotionResult(quote.replace(/^(?:result:\s*|motion\s+)/,""))) return "does_not_state";
     if (q.omnibus && !q.omnibus.localSelectors.includes(source.selector) &&
-        !instruments(source.passage).some(name => q.omnibus!.localFiles.includes(name))) return "malformed";
+        !instruments(source.passage).some(name => q.omnibus!.localFiles.includes(name))) return "does_not_state";
   }
   return result;
 }
@@ -657,6 +746,7 @@ async function checkCompletion(questions: CitationQuestion[], declared: Map<stri
     onIncomplete?: (id: string) => void): Promise<Map<string, CitationVerdict>> {
   const results = new Map<string, CitationVerdict>();
   let round = questions;
+  const issues = new Map<string, RepairIssue>();
   const fail = (q: CitationQuestion) => {
     onIncomplete?.(q.id);
     results.set(q.id, "does_not_state");
@@ -667,7 +757,9 @@ async function checkCompletion(questions: CitationQuestion[], declared: Map<stri
   for (let attempt=0; round.length && attempt<2; attempt++) {
     if (signal?.aborted) { round.forEach(fail); break; }
     const { payload, allowed } = completionInput(round);
-    const serialized = JSON.stringify(payload);
+    const serialized = JSON.stringify({ ...payload, cases:payload.cases.map(c=>({
+      ...c, ...(attempt && issues.has(c.id) ? {repair:RepairText[issues.get(c.id)!]} : {}),
+    })) });
     reviewTrace("completion_batch", { attempt:attempt+1, cases:round.length, sources:payload.sources.length, characters:serialized.length });
     const retry: CitationQuestion[] = [];
     try {
@@ -675,7 +767,13 @@ async function checkCompletion(questions: CitationQuestion[], declared: Map<stri
         stage:"verify", schema:CompletionReview, schemaName:"property_completion", signal,
         prompt:`Independently audit whether a public property-page statement explicitly claims that a real-world event
 actually happened, rather than that Council discussed, authorized, intended, proposed or agreed to it.
-You are not deciding general factual support, legislative votes, or style. For each case classify the displayed
+Your first task is narrow negative action review: look across the whole displayed claim and selected primary passages
+for any materially unsupported action, including a second action in a compound headline. Do not repeat positive
+proof for ordinary facts. A proposal to give three readings is not an actual reading; a direction to prepare
+is not final approval. If an asserted decision or extra action is not established, include it in unsupportedActions
+with its exact displayed fact, verdict (only_proposes or does_not_state), and the selected source ID and exact quote
+if one reveals the gap (null source and quote if the evidence simply lacks the action). Otherwise unsupportedActions: [].
+Don't invent issues based on stylistic wording or harmless paraphrases. Separately, classify the displayed
 claim first: not_claimed when it asserts no implementation, transaction or realized real-world action;
 completed_events when it asserts any such action happened; uncertain only when the assertion is genuinely ambiguous.
 Include every such event in events, whether phrased actively, passively, as a noun, historical report or paraphrase.
@@ -707,7 +805,8 @@ ${serialized}`,
       for (const q of round) {
         const findings = data.findings.filter(f => f.id === q.id);
         const parsed = findings.length === 1 ? CompletionReview.shape.findings.element.safeParse(findings[0]) : null;
-        const verdict = parsed?.success ? completionVerdict(q,parsed.data,allowed.get(q.id)!,declared.get(q.id) ?? []) : "malformed";
+        const verdict = parsed?.success ? completionVerdict(q,parsed.data,allowed.get(q.id)!,declared.get(q.id) ?? [],
+          issue => issues.set(q.id,issue)) : repairIssue(issue=>issues.set(q.id,issue),"invalid_schema");
         if (verdict === "malformed") {
           if (!attempt && !signal?.aborted) retry.push(q);
           else fail(q);
@@ -718,7 +817,10 @@ ${serialized}`,
       }
     } catch (error) {
       for (const q of round) {
-        if ((error as {kind?:string})?.kind === "schema" && !attempt && !signal?.aborted) retry.push(q);
+        if ((error as {kind?:string})?.kind === "schema" && !attempt && !signal?.aborted) {
+          issues.set(q.id,"invalid_schema");
+          retry.push(q);
+        }
         else fail(q);
       }
     }
@@ -751,17 +853,25 @@ export async function checkCitations(questions: CitationQuestion[], signal?: Abo
     }
     return true;
   });
-  const proofFailures = new Set<string>();
+  const proofFailures = new Map<string, RepairIssue>();
   const declaredCompletions = new Map<string, string[]>();
-  let round = candidates;
-  // Retry only malformed property findings, once, with the same overall
-  // AbortSignal. A substantive negative verdict is final for these sources.
-  for (let attempt = 0; round.length && attempt < 2; attempt++) {
-    const retry: CitationQuestion[] = [];
-    try {
-      const { data } = await getAiClient().json({
-        stage: "verify", schema: round.some(needsProof) ? PropertyVerdicts : Verdicts, schemaName: "citation_entailment", signal,
-        prompt: `You independently judge citations to public council records, not a page or another reviewer's verdict.
+  // Keep ordinary contradiction/correction verdicts on their own schema.
+  // A malformed structured supporting proof must not throw away the
+  // independent verdict for a separate correction in the same check.
+  const judge = async (initial: CitationQuestion[]) => {
+    let round = initial;
+    // Retry only malformed property findings, once, with the same overall
+    // AbortSignal. A substantive negative verdict is final for these sources.
+    for (let attempt = 0; round.length && attempt < 2; attempt++) {
+      if (signal?.aborted) {
+        for (const q of round) { onIncomplete?.(q.id); verdicts.set(q.id,"does_not_state"); }
+        break;
+      }
+      const retry: CitationQuestion[] = [];
+      try {
+        const { data } = await getAiClient().json({
+          stage: "verify", schema: round.some(needsProof) ? PropertyVerdicts : Verdicts, schemaName: "citation_entailment", signal,
+          prompt: `You independently judge citations to public council records, not a page or another reviewer's verdict.
 Each case supplies only one claim or correction instruction, exact primary evidence with its record headings/dates.
 ${round.some(q => q.parts) ? "Multiple passages must together establish EVERY material fact of the claim on the SAME subject. An attached report can establish terms or dimensions, but not a decision: the operative motion’s outcome must establish the actual step. Do not combine unrelated subjects or rely on an agenda title alone. A matching heading over an actual vote can identify its subject, never prove an outcome. The optional identity passages are primary context identifying the same numbered bylaw; they cannot supply the selected motion's date, result or stage. Unattached minutes may concern many other items; the passage itself must establish the relevant subject. A closed-session resolution supplies no evidence of what was decided inside it.\n" : ""}
 Do not give a main motion the outcome or vote count of a separate deferral or amendment. A shared topic alone
@@ -806,43 +916,55 @@ about a proposal, precondition or report recommendation cannot prove a completed
 For completed_event give the exact words reporting actual completion, not an authorization, agreement,
 intention, condition or approval of a future action. A statement may accurately report an earlier
 completed event even if the same source discusses a future or conditional action.
-For other cases or negative verdicts use proof: []. Do not invent proof or skip a material extra action
+A record heading identifies the subject; it never proves a decision. Navigation-only labels such as
+"Part of [topic]" or generated "a step of the topic" framing are not extra action claims. Omit separate
+proofs of them. If you cite the exact heading for that identity alone, also prove the narrative action
+from the same primary record. For other cases or negative verdicts use proof: []. Do not invent proof or skip a material extra action
 to make the overall verdict states.` : ""}
 ${attempt ? "The previous response omitted or malformed its evidence. Read these cases again, return all required fields, and use only exact selected source quotations." : ""}
 Return one verdict per ID, no duplicates.
 CASES
 ${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports", claim: q.claim,
-  ...(q.timeline ? {timeline:q.timeline} : {}), ...(q.omnibus ? {omnibus:q.omnibus} : {}), ...(needsProof(q) ? {requireProof:true, ...(q.parts ? {} : {selector:"quoted_record"})} : {}),
-  ...(q.parts ? { passages: q.parts.map(p => ({ heading: p.heading, ref: p.ref, ...(p.selector ? { selector: p.selector } : {}), ...(p.identity?.length ? { identity: p.identity } : {}), passage: p.quote })) }
-    : { heading: citationHeadings(q)[0], ...(q.recordRef ? { ref: q.recordRef } : {}), passage: needsProof(q) ? quotedRecord(q) : q.quote }) }))) }`,
-      });
-      for (const q of round) {
-        const found = data.verdicts.filter(v => v.id === q.id) as Judgment[];
-        if (found.length !== 1) {
-          onIncomplete?.(q.id); verdicts.set(q.id, "does_not_state"); continue;
+    ...(attempt && proofFailures.has(q.id) ? {repair:RepairText[proofFailures.get(q.id)!]} : {}),
+    ...(q.timeline ? {timeline:q.timeline} : {}), ...(q.omnibus ? {omnibus:q.omnibus} : {}), ...(needsProof(q) ? {requireProof:true, ...(q.parts ? {} : {selector:"quoted_record"})} : {}),
+    ...(q.parts ? { passages: q.parts.map(p => ({ heading: p.heading, ref: p.ref, ...(p.selector ? { selector: p.selector } : {}), ...(p.identity?.length ? { identity: p.identity } : {}), passage: p.quote })) }
+      : { heading: citationHeadings(q)[0], ...(q.recordRef ? { ref: q.recordRef } : {}), passage: needsProof(q) ? quotedRecord(q) : q.quote }) }))) }`,
+        });
+        for (const q of round) {
+          const found = data.verdicts.filter(v => v.id === q.id) as Judgment[];
+          if (found.length !== 1) {
+            onIncomplete?.(q.id); verdicts.set(q.id, "does_not_state"); continue;
+          }
+          let verdict: CitationVerdict | "malformed" = found[0].verdict;
+          if (verdict === "states" && needsProof(q)) verdict = validatePropertyProof(q, found[0].proof,
+            issue => proofFailures.set(q.id,issue));
+          if (verdict === "malformed") {
+            if (needsProof(q) && !attempt && !signal?.aborted) retry.push(q);
+            else { onIncomplete?.(q.id); verdicts.set(q.id, "does_not_state"); }
+          } else {
+            verdicts.set(q.id, verdict);
+            if (verdict === "states") declaredCompletions.set(q.id,
+              found[0].proof?.filter(p => p.effect === "completed_event").map(p=>p.fact) ?? []);
+          }
         }
-        let verdict: CitationVerdict | "malformed" = found[0].verdict;
-        if (verdict === "states" && needsProof(q)) verdict = validatePropertyProof(q, found[0].proof);
-        if (verdict === "malformed") {
-          proofFailures.add(q.id);
-          if (needsProof(q) && !attempt && !signal?.aborted) retry.push(q);
+      } catch (error) {
+        // Retry a parser/schema error; unavailable inference is not a
+        // statement about the source. Preserve normal interruption semantics.
+        for (const q of round) {
+          if ((error as {kind?:string})?.kind === "schema" && needsProof(q) && !attempt && !signal?.aborted) {
+            proofFailures.set(q.id,"invalid_schema");
+            retry.push(q);
+          }
           else { onIncomplete?.(q.id); verdicts.set(q.id, "does_not_state"); }
-        } else {
-          verdicts.set(q.id, verdict);
-          if (verdict === "states") declaredCompletions.set(q.id,
-            found[0].proof?.filter(p => p.effect === "completed_event").map(p=>p.fact) ?? []);
         }
       }
-    } catch (error) {
-      // Retry a parser/schema error; unavailable inference is not a
-      // statement about the source. Preserve normal interruption semantics.
-      for (const q of round) {
-        if ((error as {kind?:string})?.kind === "schema" && needsProof(q) && !attempt && !signal?.aborted) retry.push(q);
-        else { onIncomplete?.(q.id); verdicts.set(q.id, "does_not_state"); }
-      }
+      round = retry;
     }
-    round = retry;
-  }
+  };
+  // Contradictions and proposed corrections can still be judged when a
+  // property supporting proof fails its separate structured reply.
+  await judge(candidates.filter(q=>!needsProof(q)));
+  await judge(candidates.filter(needsProof));
   // Independently check the completion semantics of ALL otherwise supported
   // property statements, not merely the ones the first judge labelled as
   // transactions. The first judge's verdict, proof and reasoning are hidden.
@@ -853,7 +975,7 @@ ${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports",
     id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id),
     ...(q.parts ? { refs: q.parts.map(p => p.selector ?? p.ref) } : q.recordRef ? { refs: [q.recordRef] } : {}),
     ...(q.parts?.some(p => p.identity?.length) ? { identityRefs: q.parts.flatMap(p => p.identity?.map(i => i.selector) ?? []) } : {}),
-    ...(proofFailures.has(q.id) ? { proofRepair: true } : {}),
+    ...(proofFailures.has(q.id) ? { proofRepair: true, repairIssue: proofFailures.get(q.id) } : {}),
     ...Object.fromEntries(Object.entries(problems.get(q)!).filter(([, reason]) => reason)),
   })));
   return verdicts;

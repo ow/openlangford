@@ -35,7 +35,7 @@ function mockNoCompletedEvents() {
   json.mockImplementation(async call => {
     if (call.schemaName !== "property_completion") return primary?.(call);
     const {cases}=JSON.parse(call.prompt.split("CASES\n")[1]);
-    return {data:{findings:cases.map((c:{id:string})=>({id:c.id,classification:"not_claimed",events:[]}))}};
+    return {data:{findings:cases.map((c:{id:string})=>({id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]}))}};
   });
 }
 const initial = { data: { verdicts: [{ id: "item-25", verdict: "contradicted", source: "Council received the budget.", reason: "The number is not in the motion.", fix: "Remove the 2.95% figure." }] } };
@@ -285,7 +285,7 @@ it("independently distinguishes completed transfers, sales and payments from agr
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>{
       const status=fixtures.find(([id])=>id===c.id)![3];
       const source=input.sources.find((p:any)=>p.id===c.sources[0]);
-      return {id:c.id,classification:status==="not_claimed"?"not_claimed":"completed_events",events:status==="not_claimed"?[]:[{
+      return {id:c.id,classification:status==="not_claimed"?"not_claimed":"completed_events",unsupportedActions:[],events:status==="not_claimed"?[]:[{
         fact:c.claim,state:status,source:status==="not_recorded"?null:source.id,quote:status==="not_recorded"?null:source.passage,
       }]};
     })}};
@@ -391,7 +391,7 @@ it("judges directions independently of headline words, clause order and formatti
   expect(asked.find((q:any)=>q.id==="direction-2")).toMatchObject({requireProof:true,timeline:{badge:"Passed",narrative:headlines[2]}});
   expect(asked).toHaveLength(tests.length);
   expect(primaryCalls()).toHaveLength(2);
-  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["no-action","defeated","wrong-quote","identity"]);
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["no-action","wrong-quote","identity"]);
 });
 
 it("accepts an independently proved unfamiliar decision formulation, but not a known wrong stage", async () => {
@@ -500,7 +500,7 @@ it("batches completion review once and sends shared primary excerpts once, not t
       expect(payload.cases).toHaveLength(20);
       expect(payload.sources).toHaveLength(1);
       expect(call.prompt).not.toContain("OMITTED COMPLETE CORPUS");
-      return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",events:[
+      return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",unsupportedActions:[],events:[
         {fact:c.claim,state:"completed",source:c.sources[0],quote:"Staff reported that the deed had been registered on June 29."},
       ]}))}};
     }
@@ -540,7 +540,7 @@ it("rejects missing or cross-question completion evidence and retries only unfin
     }
     const first=payload.sources[0];
     return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",
-      events:[{fact:c.claim,state:"completed",source:first.id,quote:first.passage}]}))}};
+      unsupportedActions:[],events:[{fact:c.claim,state:"completed",source:first.id,quote:first.passage}]}))}};
   });
   const incomplete=vi.fn();
   expect(Object.fromEntries(await checkCitations(cases,controller.signal,incomplete))).toEqual({"1":"states","2":"does_not_state"});
@@ -564,7 +564,7 @@ it("requires each independently declared completed event and doesn't let a vote 
     if(call.schemaName!=="property_completion")return first;
     // The second judge misses the payment claim entirely. A valid deed
     // finding cannot silently certify the additional transaction.
-    return {data:{findings:[{id:q.id,classification:"completed_events",events:[
+    return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],events:[
       {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
     ]}]}};
   });
@@ -574,10 +574,127 @@ it("requires each independently declared completed event and doesn't let a vote 
   expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(2);
   json.mockReset().mockImplementation(async call=>{
     if(call.schemaName!=="property_completion")return first;
-    return {data:{findings:[{id:q.id,classification:"completed_events",events:[
+    return {data:{findings:[{id:q.id,classification:"completed_events",unsupportedActions:[],events:[
       {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
       {fact:"the $25,000 was paid",state:"completed",source:"e1",quote:"CARRIED"},
     ]}]}};
   });
   expect((await checkCitations([q])).get(q.id)).toBe("does_not_state");
+});
+
+it("normalizes typesetting in exact proof excerpts without changing identifiers or figures; repairs only true malformed evidence",async()=>{
+  json.mockReset();
+  const heading="ITEM 1 (2025-03-03): Bylaw No. 2120";
+  const words="That Council direct staff to revise the owner’s schedule – for Bylaw No. 2120 – to $43.50.";
+  const narrative="Council directed staff to revise the owner’s schedule — to $43.50";
+  const quote=words+" | RESULT: CARRIED";
+  const q=(id:string)=>({id,claim:"Passed · "+narrative,subject:narrative,
+    timeline:{badge:"Passed",narrative},property:true,relation:"supports" as const,quote:null,record:"",
+    parts:[{ref:"motion:1",heading,quote,record:heading+"\n  MOTION: "+quote}]});
+  const ids=["typography","wrong-id","wrong-amount","splice","badge-label","missing-badge","wrong-instrument"];
+  const valid={fact:"Council directed staff to revise the owner's schedule - to $43.50.",
+    selector:"motion:1",quote:"That Council direct staff to revise the owner's schedule - for Bylaw No. 2120 - to $43.50.",
+    effect:"direction",instrument:null,readings:[]};
+  const badge={fact:"Passed.",selector:"motion:1",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]};
+  json.mockImplementation(async call=>{
+    const questions=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:questions.cases.map((c:any)=>({id:c.id,classification:"not_claimed",events:[],unsupportedActions:[]}))}};
+    return {data:{verdicts:questions.map((c:any)=>({
+      id:c.id,verdict:"states",proof:c.repair?[valid,badge]:
+      [
+        {...valid,...(c.id==="wrong-id"?{selector:"motion:99"}:c.id==="wrong-amount"?{quote:valid.quote.replace("43.50","43")}:
+          c.id==="splice"?{quote:"That Council direct staff to revise the owner’s schedule to $43.50."}:
+          c.id==="wrong-instrument"?{effect:"reading",instrument:"Bylaw 2119",readings:["first"]}:{})},
+        ...(c.id==="missing-badge"?[]:[{...badge,...(c.id==="badge-label"?{quote:"Passed"}:{})}]),
+      ],
+    }))}};
+  });
+  const incomplete=vi.fn();
+  const results=await checkCitations(ids.map(q),undefined,incomplete);
+  expect(Object.fromEntries(results)).toEqual(Object.fromEntries(ids.map(id=>[id,id==="wrong-instrument"?"does_not_state":"states"])));
+  expect(incomplete).not.toHaveBeenCalled();
+  const repaired=JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]);
+  expect(repaired.map((c:any)=>c.id)).toEqual(["wrong-id","wrong-amount","splice","badge-label","missing-badge"]);
+  expect(repaired.find((c:any)=>c.id==="wrong-id").repair).toContain("Do not invent a reference");
+  expect(repaired.find((c:any)=>c.id==="wrong-amount").repair).toContain("change a number");
+  expect(repaired.find((c:any)=>c.id==="splice").repair).toContain("Do not splice");
+  expect(repaired.find((c:any)=>c.id==="badge-label").repair).toContain("literal outcome");
+  expect(repaired.find((c:any)=>c.id==="missing-badge").repair).toContain("separate vote_outcome");
+});
+
+it("allows only a selected motion's heading as extra navigation context, never proof of the decision",async()=>{
+  json.mockReset();
+  const heading="ITEM 2176 (2016-06-01): REPORTS b) Bylaw No. 1641 & 1642 - Application to rezone 647 and 667 Redington Avenue and 2478 and 2482 Selwyn Road";
+  const words="That Council: 1. Consider first reading to Bylaw Nos. 1641 and 1642; 2. Require the applicant to enter into a contract to construct the trail.";
+  const narrative="Council set conditions for Redington and Selwyn development · Part of Redington Avenue and Selwyn Road rezoning";
+  const quote=words+" | RESULT: CARRIED";
+  const q=(id:string)=>({id,claim:'Timeline row for item 2176, a step of the topic "Rezoning for 647 & 667 Redington Ave and 2478 & 2482 Selwyn Rd": Passed · '+narrative,
+    timeline:{badge:"Passed",narrative},subject:narrative,property:true,relation:"supports" as const,record:"",quote:null,
+    parts:[{ref:"motion:1414",heading,quote,record:heading+"\n  MOTION: "+quote}]});
+  const badge={fact:"Passed",selector:"motion:1414",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]};
+  const action={fact:"Council set conditions for Redington and Selwyn development",selector:"motion:1414",
+    quote:"Require the applicant to enter into a contract to construct the trail.",effect:"direction",instrument:null,readings:[]};
+  const navigation={fact:"Part of Redington Avenue and Selwyn Road rezoning",selector:"motion:1414",quote:heading,
+    effect:"recorded_fact",instrument:null,readings:[]};
+  json.mockImplementation(async call=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({id:c.id,classification:"not_claimed",events:[],unsupportedActions:[]}))}};
+    return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:c.id==="alone"?[badge,navigation]:
+      c.id==="heading-as-action"?[badge,{...navigation,fact:action.fact}]:
+      [badge,action,navigation,{...navigation,fact:'a step of the topic "Rezoning for 647 & 667 Redington Ave and 2478 & 2482 Selwyn Rd"'}]}))}};
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations([q("ok"),q("alone"),q("heading-as-action")],undefined,incomplete)))
+    .toEqual({ok:"states",alone:"does_not_state","heading-as-action":"does_not_state"});
+  expect(primaryCalls()).toHaveLength(2);
+  expect(JSON.parse(primaryCalls()[1][0].prompt.split("CASES\n")[1]).every((c:any)=>c.repair.includes("heading identifies"))).toBe(true);
+});
+
+it("independent narrow action audit refuses generic effect labels and an unproved second action without duplicating positive proofs",async()=>{
+  json.mockReset();
+  const words="That Council: 1. Consider first, second and third readings to Bylaw No. 2120; 2. Direct staff to review the fee schedule.";
+  const quote=words+" | RESULT: CARRIED";
+  const heading="ITEM 7 (2025-03-03): Bylaw No. 2120";
+  const q=(id:string,narrative:string)=>({id,claim:"Passed · "+narrative,property:true,
+    timeline:{badge:"Passed",narrative},quote:null,record:"",relation:"supports" as const,
+    parts:[{ref:"motion:1",heading,quote,record:heading+"\n  MOTION: "+quote}]});
+  const fixtures=[q("generic","Council gave three readings"),q("direction","Council gave three readings"),q("half","Council directed staff to review fees and adopted Bylaw No. 2120"),q("ok","Council directed staff to review fees")];
+  json.mockImplementation(async call=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
+      id:c.id,classification:"not_claimed",events:[],unsupportedActions:c.id==="ok"?[]:[{
+        fact:c.id==="half"?"adopted Bylaw No. 2120":"Council gave three readings",
+        verdict:c.id==="half"?"does_not_state":"only_proposes",source:c.sources[0],
+        quote:"Consider first, second and third readings to Bylaw No. 2120",
+      }],
+    }))}};
+    return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:"Passed",selector:"motion:1",quote:"CARRIED",effect:"vote_outcome",instrument:null,readings:[]},
+      {fact:c.id==="half"?"Council directed staff to review fees":c.timeline.narrative,selector:"motion:1",
+        quote:c.id.startsWith("generic")||c.id==="direction"?"Consider first, second and third readings to Bylaw No. 2120":"Direct staff to review the fee schedule.",
+        effect:c.id==="generic"?"recorded_fact":"direction",instrument:null,readings:[]},
+    ]}))}};
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(fixtures,undefined,incomplete))).toEqual({
+    generic:"only_proposes",direction:"only_proposes",half:"does_not_state",ok:"states"});
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(json.mock.calls).toHaveLength(2);
+});
+
+it("does not lose an already verified ordinary contradiction and correction on a property proof schema error",async()=>{
+  json.mockReset();
+  const quote="That Council give Bylaw No. 2120 first reading. CARRIED.";
+  const q={claim:"The bylaw was adopted",subject:"Bylaw No. 2120 was adopted",quote,record:quote,property:true};
+  json.mockImplementation(async call=>{
+    const cases=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(cases.some((c:any)=>c.requireProof))throw Object.assign(new Error("invalid proof schema"),{kind:"schema"});
+    return {data:{verdicts:cases.map((c:any)=>({id:c.id,verdict:"states"}))}};
+  });
+  const incomplete=vi.fn();
+  const results=await checkCitations([{...q,id:"correct",relation:"correction"},{...q,id:"contra",relation:"contradicts"},
+    {...q,id:"support",relation:"supports"}],undefined,incomplete);
+  expect(Object.fromEntries(results)).toEqual({correct:"states",contra:"states",support:"does_not_state"});
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["support"]);
+  expect(primaryCalls()).toHaveLength(3);
 });

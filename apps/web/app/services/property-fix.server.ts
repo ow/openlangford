@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { recheckClaims, type Claim } from "./page-verify.server";
+import { propertyEvidence } from "./property-evidence.server";
 import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation } from "./fix-investigation.server";
 import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel } from "../lib/page-recheck";
 import { logStaffAction } from "./staff.server";
@@ -169,6 +170,17 @@ export function resumablePropertySummary(flag: PageFlag, topicIds: number[]): Pe
   return flag.verdict === "agree" && !flag.fixed && pending && typeof pending.instruction === "string"
     && flag.key === `matter-${pending.matter}` && topicIds.includes(pending.matter)
     && pending.approval === propertySummaryApproval(flag) ? pending : null;
+}
+
+/** Re-read the property's own primary records after a lead edit. The fix
+ * agent's plan/research notes are not the citation index; use the same
+ * selector and completion gates as the public property's Check action. */
+export async function recheckPropertyFix(supabase: SupabaseClient, slug: string,
+    claims: Claim[], signal?: AbortSignal) {
+  if (signal?.aborted || !claims.length) return new Map<string,{verdict:string;reason:string}>();
+  const evidence = await propertyEvidence(supabase,slug);
+  if (!evidence?.records || signal?.aborted) return new Map<string,{verdict:string;reason:string}>();
+  return recheckClaims(claims,evidence.records,signal,evidence);
 }
 
 export async function fixPropertyPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | "property_changed" | void> {
@@ -513,7 +525,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
             scopes.set(i, [`missing-recheck-${i}`]);
           }
         }
-        const verdicts = scopes.size ? await recheckClaims(claims, records, budget) : new Map();
+        const verdicts = scopes.size && slug ? await recheckPropertyFix(supabase, slug, claims, budget) : new Map();
         const outcome = applyRecheck(updated, newlyFixed, scopes, verdicts, new Date().toISOString());
         updated = outcome.flags;
         const failures = outcome.failed.map((x) => `${flagLabel(flags[x.index])} on ${flags[x.index].key ?? "the page"}: ${x.reason}`);

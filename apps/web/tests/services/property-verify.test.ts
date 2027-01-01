@@ -184,7 +184,7 @@ function answer(verdicts: (prompt: string) => Row[]) {
     }
     if (call.schemaName === "property_completion") {
       const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
-      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,classification:"not_claimed",events:[]}))}};
+      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]}))}};
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -1074,9 +1074,9 @@ it("reads a multi-file notice packet as a packet, without crediting the neighbor
   expect((await check(listing,notices.map((_,i)=>"section:"+(2099+i)+"/1"),"proposal",notices[0])).coverage).toBeNull();
   // Even a judge that misreads a neighboring carried issue as an actual
   // action for Bearspaw can't use that out-of-file action to prove it.
-  expect((await check("Council issued the permit",["motion:42"],"issued",issued)).coverage).toContain("Couldn’t verify:");
+  expect((await check("Council issued the permit",["motion:42"],"issued",issued)).coverage).toMatch(/^Coverage notes \(1\):/);
   // A generic packet description alone also cannot prove actual issuance.
-  expect((await check("Council issued the permit",["section:2102/1"],"issued",notices[3])).coverage).toContain("Couldn’t verify:");
+  expect((await check("Council issued the permit",["section:2102/1"],"issued",notices[3])).coverage).toMatch(/^Coverage notes \(1\):/);
   // A claim that actually names a file has the same strict file gate as before.
   const other=await check("DVP20-0013 was issued",["motion:42"],"issued",issued);
   expect(other.coverage).toContain("Couldn’t verify:");
@@ -1105,13 +1105,13 @@ it.each([
     if(call.schemaName!=="property_completion")return original(call);
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     const findings=input.cases.map((c:Row)=>{
-      if(c.id!=="lead-0")return {id:c.id,classification:"not_claimed",events:[]};
+      if(c.id!=="lead-0")return {id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]};
       seen++;
       const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
       expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
       if(fixture.state==="timeout")throw new Error("completion inference timed out");
       return {id:c.id,classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
-        events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
+        unsupportedActions:[],events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
           source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
     });
     return {data:{findings}};
@@ -1121,5 +1121,101 @@ it.each([
   if(["completed","not_claimed"].includes(fixture.state))expect(result.coverage).toBeNull();
   else if(fixture.state==="timeout")expect(result.coverage).toContain("Coverage incomplete: Independent citation verification did not finish");
   else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+  expect(result.flags).toEqual([]);
+});
+
+it("checks a rewritten property lead using freshly scoped primary passages and the same completion audit",async()=>{
+  const {recheckPropertyFix}=await import("../../app/services/property-fix.server");
+  const happened="The transfer was registered when the registrar processed the deed on June 29.";
+  const t=tables({document_sections:[...document_sections,section(99991,minutes,2486,happened,4)]});
+  const db=fakeSupabase(t);
+  for (const fixture of [
+    {claim:"The transfer was registered on June 29.",selected:"section:99991/1",state:"completed",expected:"supported"},
+    {claim:"Council sold 33 m² for $25,000.",selected:"section:11654/1",state:"not_recorded",expected:"cannot_check"},
+  ]) {
+    const claims=[{id:"lead",key:null,text:"Page lead: "+fixture.claim}];
+    json.mockReset().mockImplementation(async call=>{
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1] || "null");
+      if(call.schemaName==="page_recheck"){
+        expect(call.prompt).toContain("[cite "+fixture.selected+"]");
+        expect(call.prompt).toContain("Each passage is enclosed");
+        return {data:{verdicts:[{id:"lead",verdict:"supported",source:null,citations:[fixture.selected],reason:"claimed support",fix:null}]}};
+      }
+      if(call.schemaName==="citation_entailment"){
+        const [c]=payload;
+        expect(c.requireProof).toBe(true);
+        expect(c.passages[0].selector).toBe(fixture.selected);
+        return {data:{verdicts:[{id:"lead",verdict:"states",proof:[{
+          fact:fixture.claim,selector:fixture.selected,quote:c.passages[0].passage,
+          effect:"recorded_fact",instrument:null,readings:[],
+        }]}]}};
+      }
+      if(call.schemaName==="property_completion"){
+        const [c]=payload.cases;
+        const source=payload.sources.find((p:Row)=>p.id===c.sources[0]);
+        return {data:{findings:[{id:"lead",classification:"completed_events",unsupportedActions:[],events:[{
+          fact:fixture.claim,state:fixture.state,source:fixture.state==="completed"?source.id:null,quote:fixture.state==="completed"?source.passage:null,
+        }]}]}};
+      }
+      throw new Error("unexpected call");
+    });
+    expect((await recheckPropertyFix(db,"2895-west-shore-parkway",claims)).get("lead")?.verdict).toBe(fixture.expected);
+    expect(json.mock.calls.map(([c])=>c.schemaName)).toEqual(["page_recheck","citation_entailment","property_completion"]);
+  }
+});
+
+it("keeps the Selwyn mixed-vote direction check complete despite exact heading as navigation context",async()=>{
+  const meeting={...meetings.april,id:136,meeting_date:"2016-06-01"};
+  const title="REPORTS b) Bylaw No. 1641 & 1642 - Application to rezone 647 and 667 Redington Avenue and 2478 and 2482 Selwyn Road";
+  const words="That Council: 1. Consider first reading to Bylaw Nos. 1641 and 1642 as presented; 2. Require the applicant to enter into a contract to construct the trail.";
+  const headline="Council set conditions for Redington and Selwyn development";
+  const t=lot("2478 Selwyn Road",811,"Redington Avenue and Selwyn Road rezoning",[
+    {...item(2176,811,meeting,title,[motion(1414,2176,811,meeting,words)]),headline},
+  ]);
+  const page=await renderLot(fakeSupabase(t));
+  answer(honest({"step-2176":{verdict:"supported",citations:["motion:1414"],source:null}}));
+  const original=json.getMockImplementation()!;
+  json.mockImplementation(async(call:Row)=>{
+    const response=await original(call);
+    if(call.schemaName==="citation_entailment"){
+      const q=JSON.parse(call.prompt.split("CASES\n")[1]).find((c:Row)=>c.id==="step-2176");
+      if(q){
+        const nav=q.timeline.narrative.match(/ · (Part of .*)$/)[1];
+        response.data.verdicts.find((v:Row)=>v.id===q.id).proof=[
+          {fact:"Passed",selector:"motion:1414",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]},
+          {fact:headline+".",selector:"motion:1414",quote:"Require the applicant to enter into a contract to construct the trail.",effect:"direction",instrument:null,readings:[]},
+          {fact:nav,selector:"motion:1414",quote:q.passages[0].heading,effect:"recorded_fact",instrument:null,readings:[]},
+        ];
+      }
+    }
+    return response;
+  });
+  const result=await page.check();
+  expect(result.coverage).toBeNull();
+  expect(research).not.toHaveBeenCalled();
+  expect(json.mock.calls.filter(([c])=>c.schemaName==="citation_entailment")).toHaveLength(1);
+});
+
+it("a completed secondary negative action judgment becomes a note, not an incomplete check",async()=>{
+  const t=lot("2827 Knotty Pine Road",989,"Development fees",[
+    {...item(2711,989,meetings.april,"Bylaw No. 2120",[
+      motion(1743,2711,989,meetings.april,"That Council: 1. Consider first, second and third readings to Bylaw No. 2120; 2. Direct staff to review the fee schedule."),
+    ]),headline:"Council directed staff to review fees and adopted Bylaw No. 2120"},
+  ]);
+  const page=await renderLot(fakeSupabase(t));
+  answer(honest({"step-2711":{verdict:"supported",citations:["motion:1743"],source:null}}));
+  const original=json.getMockImplementation()!;
+  json.mockImplementation(async(call:Row)=>{
+    const response=await original(call);
+    if(call.schemaName==="property_completion"){
+      const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const c of input.cases)if(c.id==="step-2711")response.data.findings.find((v:Row)=>v.id===c.id).unsupportedActions=[{
+        fact:"adopted Bylaw No. 2120",verdict:"only_proposes",source:c.sources[0],quote:"Consider first, second and third readings to Bylaw No. 2120",
+      }];
+    }
+    return response;
+  });
+  const result=await page.check();
+  expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
   expect(result.flags).toEqual([]);
 });
