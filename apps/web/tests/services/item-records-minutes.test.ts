@@ -63,6 +63,17 @@ describe("itemRecords and the meeting's minutes", () => {
     expect(covered.has(973)).toBe(true);
   });
 
+  it("reports the outstanding source count only once and passes distinct linked meetings for research", async () => {
+    const records = { ...tables, matters:[{id:500,slug:"test",plain_english_summary:"Staff said 2.95%.",meta:{}}], agenda_items:tables.agenda_items.map(i=>({...i,matter_id:500})) };
+    const page = readPage("<main><h1>Test</h1></main>");
+    const coverage = { warning:null };
+    json.mockReset().mockResolvedValueOnce({ data:{verdicts:[{id:"summary-0",verdict:"not_in_record"}]} });
+    research.mockResolvedValueOnce(null);
+    await verifyAgainstRecords(fakeSupabase(records),"/matters/test",page,coverage);
+    expect(research.mock.lastCall?.at(-1)).toMatchObject({matterId:500,meetingIds:[73]});
+    expect(coverage.warning).toBe("Checked 1 of 1 submitted claim; 1 remains unverified.");
+  });
+
   it("adds minutes to an item even when its motion is recorded", async () => {
     const { text } = await itemRecords(fakeSupabase(tables), [974]);
     expect(text).toContain("MOTION: That Council receive the 2020 budget.");

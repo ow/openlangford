@@ -49,7 +49,7 @@ const close = { ...blank, steps: [step] };
 const answer = { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1"], looked: "" }] };
 const states = { verdict: "states", reason: "Explicit decision" };
 const issue = { key: "page", kind: "contradicted_detail", detail: "Council did approve it.", citations: ["s1"] };
-async function replay(replies: unknown[], options: InvestigationOptions = {}) {
+async function replay(replies: unknown[], options: InvestigationOptions = {}, input = page) {
   const requests: ProviderRequest[] = [];
   const local = async (req: ProviderRequest) => {
     requests.push(req);
@@ -66,12 +66,25 @@ async function replay(replies: unknown[], options: InvestigationOptions = {}) {
     }),
   };
   const result = await runWithAiRequestContext({ staffStudio: { local } }, () =>
-    investigateMatter(db, 1, page, { tools, ...options }),
+    investigateMatter(db, 1, input, { tools, ...options }),
   );
   return { requests, result, tools };
 }
 
 describe("matter shadow entry point", () => {
+  it("only provides filed transcript leads in the second pass, without an extra model call", async () => {
+    const { requests, result } = await replay(
+      [discovery, read, close, answer, states, { findings: [] }],
+      {},
+      { ...page, description: "The rate increase was 2.95%." },
+    );
+    expect(requests).toHaveLength(6);
+    expect(requests.slice(0, 3).some((r) => r.prompt.includes("2.95"))).toBe(false);
+    expect(requests[3].prompt).toContain("TRANSCRIPT_LEADS");
+    expect(result.ledger.filter((l) => l.name === "search").map((l) => l.args)).toEqual([
+      { query: "2.95", kinds: ["transcript"], filedMeetings: [2] },
+    ]);
+  });
   it("requires a local provider before touching records", async () => {
     await expect(investigateMatter(db, 1, page)).rejects.toThrow("local Studio");
   });

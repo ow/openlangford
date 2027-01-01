@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { describe, it, expect } from "vitest";
-import { createMatterTools, rankRecordHits } from "../../app/services/matter-tools.server";
+import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "../../app/services/matter-tools.server";
 
 function fixture(...results: { data: unknown; count?: number }[]) {
   const requests: URL[] = [];
@@ -17,6 +17,77 @@ function fixture(...results: { data: unknown; count?: number }[]) {
 }
 const own = { data: { id: 1, municipality_id: 1, title: "Application" } };
 describe("matter tools", () => {
+  it("does not turn dates or ids into city-wide searches, and bounds the figure pass", async () => {
+    expect(transcriptFigureCalls("Bylaw No. 2070, April 19, 2022 at 123 Main", [230])).toEqual([]);
+    expect(transcriptFigureCalls("2.95%", [])).toEqual([]);
+    const calls = transcriptFigureCalls("$28,000 and 2.95% (2.95 per cent), 6 percent, 4%", [158, 230, 230]);
+    expect(calls.map((c) => c.args.query)).toEqual(["28000", "2.95", "6"]);
+    const f = fixture(own, {
+      data: [
+        {
+          meeting_id: 230,
+          start_time: 2519.64,
+          meetings: { meeting_date: "2022-04-19" },
+          text_content: "Just for clarification, it's 2.95%.",
+        },
+      ],
+    });
+    const tools = await f.tools();
+    const r: any = await tools.call("search", calls[1].args);
+    expect(r.rows[0].ref).toBe("transcript:230:2519.64");
+    expect(r.note).toContain("not proof of identity");
+    expect(f.requests).toHaveLength(2);
+    const req = f.requests[1];
+    expect(req.pathname).toMatch(/transcript_segments$/);
+    expect(req.searchParams.get("meeting_id")).toBe("in.(158,230)");
+    expect(req.searchParams.get("meetings.municipality_id")).toBe("eq.1");
+    expect(req.searchParams.get("limit")).toBe("4");
+    await expect(tools.call("search", { ...calls[1].args, filedMeetings: [] })).rejects.toThrow("filed transcript");
+  });
+  it("gives the investigator previews but not duplicate full motion texts meant for the quick pass", async () => {
+    const row = {
+      data: [
+        {
+          id: 5,
+          text_content: "Bylaw 2070 " + "a".repeat(900),
+          result: "CARRIED",
+          meetings: { meeting_date: "2022-04-19" },
+        },
+      ],
+    };
+    const tools = await fixture(own, row, row).tools();
+    const request = { identifier: "2070", kinds: ["motions"] };
+    const preview: any = await tools.call("history", request);
+    const full: any = await tools.call("history", { ...request, includeMotionText: true });
+    expect(preview.rows[0].motionText).toBeUndefined();
+    expect(preview.rows[0].preview.length).toBe(500);
+    expect(full.rows[0].motionText).toBe(row.data[0].text_content);
+  });
+  it("emits navigable document, section and timed transcript refs from real reads", async () => {
+    const section = {
+      data: [{ id: 91, document_id: 14, section_title: "Minutes", section_text: "Council voted." }],
+      count: 1,
+    };
+    const f = fixture(
+      own,
+      section,
+      { data: { id: 9 } },
+      { data: { id: 9, meeting_id: 1, item_order: "6", discussion_start_time: 20.2, discussion_end_time: 25.4 } },
+      { data: [] },
+      { data: [] },
+      section,
+    );
+    const tools = await f.tools();
+    expect(await tools.call("read", { ref: "minutes:1" })).toMatchObject({
+      document_ref: "document:14",
+      section_ref: "section:91",
+    });
+    expect(await tools.call("read", { ref: "item:9", part: "minutes" })).toMatchObject({
+      document_ref: "document:14",
+      section_ref: "section:91",
+      transcript_window_ref: "transcript:1@20.2-25.4",
+    });
+  });
   it("ranks specific record titles ahead of incidental references", () => {
     const hits = [
       { ref: "a", kind: "motion", title: "Other", preview: "Scafe Road mention", date: null },

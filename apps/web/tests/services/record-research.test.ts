@@ -1,5 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { prefetchQueries } from "../../app/services/record-research.server";
+import { createClient } from "@supabase/supabase-js";
+import { runWithAiRequestContext } from "../../app/services/ai/usage-sink.server";
+import { prefetchQueries, research } from "../../app/services/record-research.server";
+
+it("points a disputed number at the filed meeting and reads its discussion before answering", async () => {
+  const requests: URL[] = [];
+  const prompts: string[] = [];
+  const quote = "Just for clarification, it's 2.95%.";
+  const ref = "transcript:230:2519.64";
+  const db = createClient("https://test.supabase.co","key", {global:{fetch:async input=>{
+    const url = new URL(String(input));
+    requests.push(url);
+    if (url.pathname.endsWith("/matters")) return Response.json({ id:916, municipality_id:1 });
+    if (url.pathname.endsWith("/agenda_items")) return Response.json([{ id:3797, title:"Financial plan", discussion_start_time:2495, discussion_end_time:2539 }]);
+    if (url.pathname.endsWith("/transcript_segments")) return Response.json([
+      { meeting_id:230, start_time:2519.64, speaker_name:"Auto label", meetings:{meeting_date:"2022-04-19"}, text_content:quote },
+    ]);
+    throw new Error("Unexpected search");
+  }}});
+  const finding = { verdict:"supported", quote, ref, explanation:"Transcript clarifies the rate." };
+  const answer = await runWithAiRequestContext({ staffStudio:{local:async req=>{
+    prompts.push(req.prompt);
+    const reply = prompts.length === 1 ? {thought:"Read the discussion.", actions:[{type:"read",ref,query:null}], finding:null}
+      : {thought:"The percentage was spoken.", actions:[], finding};
+    return {text:JSON.stringify(reply), inputTokens:100, outputTokens:10};
+  }}},()=>research(db, "Did the speaker clarify the increase was 2.95%?", "", 2, undefined, undefined, undefined, {matterId:916,meetingIds:[158,230]}));
+  expect(answer).toMatchObject({...finding,steps:2});
+  expect(prompts[0]).toContain(ref);
+  expect(prompts[0]).toContain("do not establish identity");
+  expect(prompts[1]).toContain("Discussion of agenda item 3797: Financial plan");
+  expect(prompts[1]).toContain("Auto label: "+quote);
+  expect(requests).toHaveLength(4);
+  expect(requests[1].searchParams.get("meeting_id")).toBe("in.(158,230)");
+  expect(requests[3].searchParams.get("meeting_id")).toBe("eq.230");
+});
 
 describe("prefetchQueries", () => {
   const context = `This is the topic page /matters/x ("Development variance permit application for 3296 Jacklin Rd").\nTHE TOPIC'S SIGNED BYLAWS:\n…`;

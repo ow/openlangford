@@ -3,6 +3,26 @@ import { readRecord, type RecordHit } from "./record-research.server";
 
 const SIZE = 25;
 const textLimit = 24000;
+/** A spoken figure often sits under a different agenda heading. Only search meetings
+ * already on the case file. Plain dates, street numbers and bylaw ids are not figures.
+ * At most three indexed SELECTs and four short leads each; never fetch a whole video. */
+export function transcriptFigureCalls(text: string, meetingIds: number[]) {
+  const scoped = [...new Set(meetingIds.filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 100);
+  if (!scoped.length) return [];
+  const figures = text.matchAll(
+    /(?:\$\s*(\d[\d,]*(?:\.\d+)?)|\b(\d+(?:\.\d+)?)\s*(?:%|per\s*cent\b)|\b(\d+\.\d+)\b)/gi,
+  );
+  const queries = new Set<string>();
+  for (const m of figures) {
+    const value = (m[1] || m[2] || m[3]).replace(/,/g, "");
+    if (/^\d{1,12}(?:\.\d{1,6})?$/.test(value)) queries.add(value);
+    if (queries.size === 3) break;
+  }
+  return [...queries].map((query) => ({
+    name: "search",
+    args: { query, kinds: ["transcript"], filedMeetings: scoped },
+  }));
+}
 const parseId = (value: unknown, kind: string) => {
   const match = String(value ?? "").match(new RegExp("^" + kind + ":(\\d+)$"));
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Expected " + kind + ":<id>");
@@ -153,11 +173,24 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           : kinds.map((k) => k[0]);
     if (!/[\p{L}\p{N}]/u.test(q) || !subset.every((s) => kinds.some((k) => s === k[0])))
       throw new Error("Unknown search kind or missing keywords");
+    // Internal prefetch only, not an arbitrary meeting selector in the model schema.
+    const filed = args.filedMeetings;
+    if (
+      filed !== undefined &&
+      (!Array.isArray(filed) ||
+        !filed.length ||
+        filed.length > 100 ||
+        filed.some((n) => !Number.isSafeInteger(n) || n < 1) ||
+        subset.length !== 1 ||
+        subset[0] !== "transcript")
+    )
+      throw new Error("Expected filed transcript meetings");
+    const size = filed ? 4 : SIZE;
     const meeting = args.meeting ? await meetingId(args.meeting, args.body) : null;
     const offset = cursor(args.cursor);
     const hits: RecordHit[] = [];
     const totals: Record<string, number> = {};
-    const cap = 200;
+    const cap = filed ? size : 200;
     await Promise.all(
       kinds
         .filter((k) => subset.includes(k[0]))
@@ -197,6 +230,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           if (kind === "minutes") query = query.ilike("documents.category", "%minut%");
           if (kind === "reports") query = query.not("documents.category", "ilike", "%minut%");
           if (meeting) query = query.eq(meetingCol, meeting);
+          if (filed) query = query.in("meeting_id", filed);
           if (args.from) query = query.gte(rel + ".meeting_date", date(args.from));
           if (args.to) query = query.lte(rel + ".meeting_date", date(args.to));
           // Identifier search preserves punctuation; literal ILIKE uses escaped wildcards.
@@ -239,8 +273,11 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               kind,
               date: m?.meeting_date ?? (report?.year ? String(report.year) : null),
               title: row.title ?? row.section_title ?? doc?.title ?? report?.title ?? row.result ?? kind,
-              preview: value.slice(at, at + 500),
-              ...(history && kind === "motions" ? { motionText: value, result: row.result } : {}),
+              preview: value.slice(at, at + (filed ? 240 : 500)),
+              ...(history && args.includeMotionText === true && kind === "motions"
+                ? { motionText: value, result: row.result }
+                : {}),
+              ...(doc?.id ? { document_ref: "document:" + doc.id } : {}),
               ...{
                 meeting: row.meeting_id
                   ? "meeting:" + row.meeting_id
@@ -258,12 +295,14 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       ? hits.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref))
       : rankRecordHits(hits, q);
     return {
-      rows: ordered.slice(offset, offset + SIZE),
-      ...meta(offset, SIZE, ordered.length),
+      rows: ordered.slice(offset, offset + size),
+      ...meta(offset, size, ordered.length),
       totals,
       totalCandidates: Object.values(totals).reduce((a, b) => a + b, 0),
       incomplete: Object.values(totals).some((n) => n > cap),
-      note: "Totals are server candidates; exact history filters and ranking apply to up to 200 candidates per kind. Narrow by meeting/date/identifier if incomplete. Matches are leads, not established identity.",
+      note: filed
+        ? "Transcript leads in linked meetings only; read the discussion before drawing conclusions. Speaker names are automatic, not proof of identity."
+        : "Totals are server candidates; exact history filters and ranking apply to up to 200 candidates per kind. Narrow by meeting/date/identifier if incomplete. Matches are leads, not established identity.",
     };
   }
   return {
@@ -354,8 +393,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           result(
             db
               .from("document_sections")
-              .select("id,section_title,documents!inner(title,meeting_id,category)", { count: "exact" })
+              .select("id,document_id,section_title,documents!inner(title,meeting_id,category)", { count: "exact" })
               .eq("documents.meeting_id", id)
+              .eq("municipality_id", municipality)
               .ilike("documents.category", "%minut%")
               .is("agenda_item_id", null)
               .order("document_id")
@@ -374,7 +414,11 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
             ref: "item:" + i.id,
             topic: i.matter_id ? "topic:" + i.matter_id : null,
           })),
-          unattached: sections.data.map((s: any) => ({ ...s, ref: "section:" + s.id })),
+          unattached: sections.data.map((s: any) => ({
+            ...s,
+            ref: "section:" + s.id,
+            document_ref: "document:" + s.document_id,
+          })),
           totals: { items: items.count, unattached: sections.count },
           ...meta(offset, SIZE, Math.max(items.count ?? 0, sections.count ?? 0)),
         };
@@ -411,7 +455,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           const id = Number(ref.split(":")[1]);
           let q = db
             .from("document_sections")
-            .select("id,section_title,section_text,documents!inner(title,meeting_id,category)", { count: "exact" })
+            .select("id,document_id,section_title,section_text,documents!inner(title,meeting_id,category)", {
+              count: "exact",
+            })
             .eq("municipality_id", municipality);
           q = ref.startsWith("minutes:")
             ? q.eq("documents.meeting_id", id).ilike("documents.category", "%minut%")
@@ -420,6 +466,8 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           return {
             tool: name,
             ref,
+            section_ref: r.data.length ? "section:" + r.data[0].id : null,
+            document_ref: r.data.length ? "document:" + r.data[0].document_id : null,
             text: r.data
               .map((s: any) => "section:" + s.id + " " + (s.section_title ?? "") + "\n" + s.section_text)
               .join("\n"),
@@ -446,6 +494,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           return {
             tool: name,
             ref,
+            note: "Speaker names are automatic; verify identity separately. Speech is not a formal vote.",
             text: r.data.map((s: any) => s.start_time + " " + s.speaker_name + ": " + s.text_content).join("\n"),
             ...meta(offset, SIZE, r.count ?? 0),
             unit: "segments",
@@ -494,6 +543,10 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
             motions: i.motions?.map((m: any) => ({ ref: "motion:" + m.id })),
             transcript_ref:
               i.discussion_start_time != null ? "transcript:" + i.meeting_id + ":" + i.discussion_start_time : null,
+            transcript_window_ref:
+              i.discussion_start_time != null && i.discussion_end_time > i.discussion_start_time
+                ? "transcript:" + i.meeting_id + "@" + i.discussion_start_time + "-" + i.discussion_end_time
+                : null,
           };
           const [before, after] = await Promise.all([
             result(
@@ -528,7 +581,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           } else if (args.part === "minutes" || args.part === "reports") {
             let q = db
               .from("document_sections")
-              .select("id,section_title,section_text,documents!inner(category)", { count: "exact" })
+              .select("id,document_id,section_title,section_text,documents!inner(category)", { count: "exact" })
               .eq("agenda_item_id", Number(id));
             q =
               args.part === "minutes"
@@ -547,6 +600,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               ref,
               ...heading,
               section_ref: r.data.length ? "section:" + r.data[0].id : null,
+              document_ref: r.data.length ? "document:" + r.data[0].document_id : null,
               text: r.data.map((s: any) => (s.section_title ?? "") + "\n" + s.section_text).join("\n"),
               ...meta(offset, 1, r.count ?? 0),
               unit: "sections",

@@ -1,7 +1,7 @@
 import { getAiRequestContext } from "./ai/usage-sink.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { createMatterTools, rankRecordHits } from "./matter-tools.server";
+import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "./matter-tools.server";
 import { reviewTrace } from "./review-trace.server";
 import { embedQuery, getAiClient } from "./ai/index.server";
 import { fetchAll } from "./page-verify.server";
@@ -130,11 +130,15 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
     const { data: items } = await supabase.from("agenda_items").select("id, title, discussion_start_time, discussion_end_time")
       .eq("meeting_id", id).not("discussion_start_time", "is", null).lte("discussion_start_time", at)
       .order("discussion_start_time", { ascending: false }).limit(1);
-    const item = (items || [])[0] as any;
+    // An unfiled gap after a timed agenda item belongs to neither discussion.
+    // Don't return the previous item's words in place of the actual search hit.
+    const nearest = (items || [])[0] as any;
+    const item = nearest && (nearest.discussion_end_time ?? nearest.discussion_start_time + 1800) > at ? nearest : null;
     const start = item?.discussion_start_time ?? Math.max(0, at - 900);
     const end = item ? (item.discussion_end_time ?? start + 1800) : at + 900;
-    return `${item ? `Discussion of agenda item ${item.id}: ${item.title}` : `Meeting ${id}, around ${Math.round(at)}s`}\n` +
-      `(speaker names are a machine's guess)\n${await transcriptText(supabase, id, start, end)}`;
+    return `Transcript at meeting ${id}, ${at}s (speaker names are automatic, not proof of identity)` +
+      (item ? ` · Discussion of agenda item ${item.id}: ${item.title}` : "") +
+      `\n${await transcriptText(supabase, id, start, end)}`;
   }
   if (kind === "bylaw" && Number.isSafeInteger(id)) {
     return (await readBylaw(supabase, id)) ?? `No record ${ref}.`;
@@ -188,7 +192,7 @@ async function nextStep(prompt: string, signal?: AbortSignal): Promise<z.infer<t
   }
 }
 
-export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; entry?:string};
+export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string};
 export type ResearchFinding = { verdict: "supported" | "contradicted" | "not_found"; quote: string | null; ref: string | null;
   explanation: string; steps: number };
 
@@ -295,6 +299,31 @@ export async function research(supabase: SupabaseClient, question: string, conte
   if(meeting && tools){
     const outline=await tools.call("meeting_outline",{meeting:"meeting:"+meeting});
     log.push("MEETING OUTLINE: "+JSON.stringify(outline));
+  }
+  // Look only after an actual claim has been doubted, never in the independent chronology.
+  // Constrain a number search to this case first: a city-wide search for a common tax
+  // rate or dollar amount can otherwise bury the right speech under unrelated meetings.
+  if (tools && anchor?.meetingIds?.length) {
+    const mids = meeting ? [meeting, ...anchor.meetingIds] : anchor.meetingIds;
+    const searches = transcriptFigureCalls(question, mids);
+    const leads = await Promise.all(searches.map(async ({name, args}) => {
+      try {
+        const r = await tools.call(name, args);
+        if (!("rows" in r) || !r.rows?.length) return "";
+        reviewTrace("transcript-leads", { matterId: anchor.matterId, refs: r.rows.map((h: RecordHit) => h.ref) });
+        return JSON.stringify(r.rows);
+      } catch {
+        reviewTrace("transcript-leads-unavailable", { matterId: anchor.matterId });
+        return "";
+      }
+    }));
+    if (leads.some(Boolean)) {
+      const index = "TRANSCRIPT MATCHES IN THIS TOPIC’S MEETINGS. Read those refs first. These are leads, not proof. " +
+        "Speaker names are automatic and do not establish identity or role. Speech cannot prove a formal decision.\n" +
+        leads.filter(Boolean).join("\n");
+      log.push(index);
+      used += index.length;
+    }
   }
   const pre = await prefetch(supabase, question, context, tools).catch(() => {reviewTrace("prefetch-failed",{itemId:anchor?.itemId});return null;});
   if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }

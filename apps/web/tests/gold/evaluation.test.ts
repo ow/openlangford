@@ -30,6 +30,9 @@ describe("gold harness", () => {
     expect(score(gold,[{...a,state:"failed"}])).toMatchObject({A3:{verifiedClean:0,failed:1,completed:0}});
     expect(score(gold,[{...a,state:"incomplete"}])).toMatchObject({A3:{verifiedClean:0,failed:0,completed:1}});
     expect(()=>score([{...gold[0],complete:false}],[a])).toThrow();
+    expect(()=>score([...gold,{...gold[0],path:"/matters/y"}],[a])).toThrow(/Missing/);
+    expect(()=>score(gold,[a,{...a,run:1},{...a,run:1}])).toThrow(/duplicate/);
+    expect(()=>score(gold,[{...a,abstentions:[{couldSettle:true}]}])).toThrow(/abstention/);
   });
 });
 

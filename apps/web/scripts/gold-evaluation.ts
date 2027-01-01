@@ -50,11 +50,30 @@ export type Assessment = {
 export function score(labels: GoldLabel[], outputs: Assessment[]) {
   const byPath = new Map(labels.map(l => [l.path, l]));
   if (byPath.size !== labels.length || labels.some(l => !l.complete || !l.human)) throw Error("Incomplete human labels");
-  const report: Record<string, unknown> = {};
+  if (!labels.length || !outputs.length) throw Error("Need labels and assessments");
+  const report: Record<string, unknown> = Object.create(null);
   for (const arm of new Set(outputs.map(x => x.arm))) {
     const all = outputs.filter(x => x.arm === arm);
     const runs = all.filter(x => x.run === 0);
-    if (new Set(runs.map(r => r.path)).size !== runs.length || runs.some(r => !byPath.has(r.path))) throw Error("Unknown or duplicate assessment");
+    // Never drop a missing or failed page from an arm, even on the second run.
+    if (!runs.length) throw Error("No baseline run for this arm");
+    for (const index of new Set(all.map(r => r.run))) {
+      const batch = all.filter(r => r.run === index);
+      if (!Number.isSafeInteger(index) || index < 0 || batch.length !== labels.length ||
+          new Set(batch.map(r => r.path)).size !== labels.length || batch.some(r => !byPath.has(r.path)))
+        throw Error("Missing, unknown or duplicate assessment; include explicit failed rows");
+    }
+    for (const row of all) {
+      const label = byPath.get(row.path)!;
+      if (row.state === "verified-clean" && (row.findings.length || row.abstentions.length))
+        throw Error("A finding or abstention cannot count as verified clean");
+      if (row.findings.some(f => f.wrongRemovalDecoyId !== null &&
+          (!f.removal || !label.decoys.some(d => d.id === f.wrongRemovalDecoyId))))
+        throw Error("Unknown decoy or non-removal");
+      const ids = row.chronology.flatMap(s => s.goldId ? [s.goldId] : []);
+      if (new Set(ids).size !== ids.length || ids.some(id => !label.chronology.some(c => c.id === id)))
+        throw Error("Unknown or duplicate chronology step");
+    }
     const good = runs.filter(r => r.state !== "failed");
     const clean = good.filter(r => r.state === "verified-clean");
     const findings = good.flatMap(r => r.findings);
@@ -74,6 +93,8 @@ export function score(labels: GoldLabel[], outputs: Assessment[]) {
       return first ? first.state === r.state && JSON.stringify(first.findings.map(f => f.goldErrorId).sort()) === JSON.stringify(r.findings.map(f => f.goldErrorId).sort()) : null;
     }).filter(x => x !== null);
     const steps = good.flatMap(r => r.chronology);
+    const outcomeMatches = good.reduce((n, row) => n + row.chronology.filter(step =>
+      step.goldId && byPath.get(row.path)!.chronology.some(c => c.id === step.goldId && c.outcome === step.outcome)).length, 0);
     report[arm] = {
       pagesExpected: labels.length, completed: good.length, failed: runs.length-good.length,
       verifiedClean: clean.length, missedMaterialOnClean: clean.filter(r => byPath.get(r.path)!.errors.some(e => e.material)).length,
@@ -81,7 +102,7 @@ export function score(labels: GoldLabel[], outputs: Assessment[]) {
       removalsMissingCitationAssessment: findings.filter(f => f.removal && f.citationEntails !== true).length,
       citation: { entailed: assessed.filter(f => f.citationEntails).length, assessed: assessed.length, unassessed: findings.length-assessed.length },
       falsePositives: findings.filter(f => !f.goldErrorId).length, findings: findings.length, recall,
-      chronology: { matched: steps.filter(s=>s.goldId).length, predicted: steps.length, expected: labels.reduce((n,l)=>n+l.chronology.length,0), datesCorrect: steps.filter(s=>s.goldId && s.dateCorrect).length },
+      chronology: { outcomeMatches, matched: steps.filter(s=>s.goldId).length, predicted: steps.length, expected: labels.reduce((n,l)=>n+l.chronology.length,0), datesCorrect: steps.filter(s=>s.goldId && s.dateCorrect).length },
       abstentions: { total: good.flatMap(r=>r.abstentions).length, couldSettle: good.flatMap(r=>r.abstentions).filter(a=>a.couldSettle).length },
       stability: { agreed: stability.filter(Boolean).length, pairs: stability.length },
       elapsedMs: { median: quantile(.5), p95: quantile(.95) },

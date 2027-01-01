@@ -83,9 +83,9 @@ export async function topicItemIds(supabase: SupabaseClient, matterId: number): 
  * Nothing is cut: motions, report text and minutes go in whole. (2026-11-06: item 973 had its staff report attached
  * but no motion, so the minutes saying "That Council approve Council Policy POL-0155-ADMIN … CARRIED" never reached
  * the fix agent, which wrote that the record doesn't say what Council decided.) */
-export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string> }> {
+export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string>; meetingIds: number[] }> {
   const covered = new Set<number>();
-  if (!itemIds.length) return { text: "", covered, descriptions: new Map() };
+  if (!itemIds.length) return { text: "", covered, descriptions: new Map(), meetingIds: [] };
   const chunks = Array.from({ length: Math.ceil(itemIds.length / 200) }, (_, i) => itemIds.slice(i * 200, i * 200 + 200));
   const each = async <T,>(build: (ids: number[], from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>) =>
     (await Promise.all(chunks.map((ids) => fetchAll<T>((from, to) => build(ids, from, to))))).flat();
@@ -97,10 +97,11 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
       .order("section_order").order("id").range(from, to)),
   ]);
   const bare = items.filter((i) => i.meeting_id);
+  const meetingIds = [...new Set<number>(bare.map(i => i.meeting_id))];
   const loose = new Map<number, {id:number;text:string;minutes:boolean}[]>();  // meeting → its unattached minutes/report text
   if (bare.length) {
     const meetingDocs = await fetchAll<any>((from, to) => supabase.from("documents").select("id, meeting_id, category")
-      .in("meeting_id", [...new Set(bare.map((i) => i.meeting_id))]).order("id").range(from, to));
+      .in("meeting_id", meetingIds).order("id").range(from, to));
     const docMeeting = new Map(meetingDocs.map((d) => [d.id, d.meeting_id]));
     if (docMeeting.size) {
       const free = await fetchAll<any>((from, to) => supabase.from("document_sections").select("id, document_id, section_text")
@@ -153,7 +154,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
   }
   const text = out.join("\n\n");
   if (text.length > RECORD_LIMIT) throw new Error(`The records behind this page are ${text.length.toLocaleString()} characters, more than the review model can read at once.`);
-  return { text, covered, descriptions: new Map(items.filter(i => i.plain_english_summary).map(i => [i.id, i.plain_english_summary])) };
+  return { text, covered, meetingIds, descriptions: new Map(items.filter(i => i.plain_english_summary).map(i => [i.id, i.plain_english_summary])) };
 }
 
 type LegacyAgendaText = { headlines?: Record<string, string>; descriptions?: Map<number, string> };
@@ -196,7 +197,7 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 }
 
 /** The statements a page makes and the records behind them, for a topic or a meeting page; null for others. */
-export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number } | null> {
+export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   if (topic) {
@@ -239,8 +240,7 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
     const identifiers = legislativeIdentifiers([m.identifier, m.title].filter(Boolean).join("\n"));
     const keys = identifiers.slice(0, 8);
     if(story){
-      const meetings=ids.length?await fetchAll<{meeting_id:number}>((from,to)=>supabase.from("agenda_items").select("meeting_id").in("id",ids).order("id").range(from,to)):[];
-      const mids=[...new Set(meetings.map(x=>x.meeting_id))];
+      const mids = records.meetingIds;
       const outline=mids.length?await fetchAll<any>((from,to)=>supabase.from("agenda_items")
         .select("id,meeting_id,item_order,title,matter_id,meetings(meeting_date)").in("meeting_id",mids).order("meeting_id").order("item_order").order("id").range(from,to)):[];
       // Agenda numbers are text: 9.5, 10, 11, not 10, 11, 9.5.
@@ -270,7 +270,7 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
     if(story){
       if(keys.length){
         const tool=await createMatterTools(supabase,m.id);
-        const blocks=await Promise.all(keys.map(identifier=>tool.call("history",{identifier}) as Promise<any>));
+        const blocks=await Promise.all(keys.map(identifier=>tool.call("history",{identifier, includeMotionText: true}) as Promise<any>));
         historyIncomplete=identifiers.length > keys.length || blocks.some(b=>b.incomplete||b.next);
         const sections = new Map<number, string>();
         for (const row of blocks.flatMap(b => b.rows)) {
@@ -299,7 +299,7 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
       /^agenda-\d+$/.test(e.key) && !records.covered.has(Number(e.key.slice(7)))).length : 0) + Number(historyIncomplete);
     if(chronology.length>RECORD_LIMIT) throw new Error("Expanded matter records exceed the review record limit");
     reviewTrace("retrieval",{matterId:m.id,own:ownIds.length,mentions:mentions.length,covered:records.covered.size,uncovered});
-    return { matterId:m.id, claims: checkable, uncovered, chronology: story ? chronology : undefined,
+    return { matterId:m.id, meetingIds: records.meetingIds, claims: checkable, uncovered, chronology: story ? chronology : undefined,
       records: [chronology, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
   if (meeting) {
@@ -359,15 +359,15 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const warnings = new Set<string>();
   const warn = (why: string) => {
     warnings.add(why);
-    if (coverage && matter) coverage.warning = "Couldn’t verify " + [...warnings].join(" ");
+    if (coverage && matter) coverage.warning = [...warnings].join(" ");
   };
   if (!input || !input.claims.length || !input.records) {
-    warn("this topic: no supporting records were found for its statements.");
+    warn("Couldn’t verify this topic: no supporting records were found for its statements.");
     return [];
   }
-  const events = input.chronology ? await extractEvents(input.chronology, () => warn("every outcome against a source passage.")) : [];
+  const events = input.chronology ? await extractEvents(input.chronology, () => warn("Couldn’t verify every outcome against a source passage.")) : [];
   if (input.uncovered || (input.chronology && !events.length)) {
-    warn("every outcome from the available records.");
+    if (!warnings.size) warn("Couldn’t verify every outcome from the available records.");
   }
   const gaps = matter && events.length ? await compareEvents(events, matter) : [];
   const prompt = verifyPrompt(input.claims, input.records);
@@ -390,7 +390,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
         "Find the dated record for this exact claim. A missing passage is not a contradiction.",
-        10, undefined, CHECK_STATEMENT, undefined, { matterId: input.matterId, itemId, entry });
+        10, undefined, CHECK_STATEMENT, undefined, { matterId: input.matterId, meetingIds: input.meetingIds, itemId, entry });
       if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
       const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref));
       const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
@@ -420,7 +420,6 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     if (verified && found?.verdict === "supported") return [];
     const contradicted = verified && found?.verdict === "contradicted";
     if (!contradicted) {
-      warn("all statements; some sources could not be established.");
       const explanation = "No source establishing or contradicting this statement was verified. Find the source; do not remove or rewrite the statement on this basis.";
       return [{ key: claim.key, problem: "unsupported" as const, verdict: null, reason: "Find the source. " + explanation,
         excerpt: claim.text, research: { verdict: "not_found" as const, explanation, quote: null, ref: null, verified: false } }];
@@ -439,7 +438,10 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const checkedCount = input.claims.length - missingVerdicts;
   reviewTrace("verification_coverage", { checked: checkedCount, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
   if (warnings.size || unverified || missingVerdicts) {
-    warn(`Checked ${checkedCount} of ${input.claims.length} submitted claims; ${unverified + missingVerdicts} remain unverified.${input.uncovered ? ` ${input.uncovered} claims lacked initial record coverage.` : ""}`);
+    const remaining = unverified + missingVerdicts;
+    const count = input.claims.length;
+    warn(`Checked ${checkedCount} of ${count} submitted ${count === 1 ? "claim" : "claims"}` +
+      (remaining ? `; ${remaining} ${remaining === 1 ? "remains" : "remain"} unverified.` : "."));
   }
   // Distinct verified discrepancies can share an entry key. Preserve them all.
   return [...flags, ...gaps];
