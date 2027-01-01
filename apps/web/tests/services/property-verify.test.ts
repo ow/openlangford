@@ -265,7 +265,7 @@ describe("checking an address page against its records", () => {
     expect(readRecord).not.toHaveBeenCalled();
     expect(result.flags).toEqual([]);
     const claims = statementIds(verifyCalls()[0].prompt).length;
-    expect(result.coverage).toBe(`Coverage incomplete: Checked ${claims} of ${claims} submitted claims; 1 remains unverified.`);
+    expect(result.coverage).toContain(`Coverage incomplete: ${claims-1} of ${claims} claims verified. Couldn’t verify: “`);
   });
 
   it("holds the page's lead to this address's records too", async () => {
@@ -277,7 +277,7 @@ describe("checking an address page against its records", () => {
     const result = await runCheck(db, "https://openlangford.test", PATH);
     expect(readRecord).not.toHaveBeenCalled();
     expect(result.flags).toEqual([]);
-    expect(result.coverage).toMatch(/^Coverage incomplete: .*1 remains unverified\.$/);
+    expect(result.coverage).toContain("Couldn’t verify: “Council gave a road closure bylaw beside this lot three readings in June 2020.”");
   });
 
   it("gives a meeting item linked straight to the address a context of its own", async () => {
@@ -342,7 +342,7 @@ describe("checking an address page against its records", () => {
       // Only the 2023 row's own proof ever reached the blind check; the 2026 row was refused by rule both times.
       expect(citationCases()).toEqual(["step-3104"]);
       expect(readRecord).toHaveBeenCalledWith(db, "motion:2013");
-      expect(coverage.warning).toBe("Checked 2 of 2 submitted claims; 1 remains unverified.");
+      expect(coverage.warning).toContain("1 of 2 claims verified. Couldn’t verify: “Dec 8, 2026 · Council issued permit TUP26-0007 for three years”");
 
       answer(() => [verdict("step-13767", ISSUED), verdict("step-3104", ISSUED)]);
       research.mockResolvedValue({ verdict: "contradicted", quote: ISSUED, ref: "motion:2013", explanation: "The permit was issued in 2023." });
@@ -438,4 +438,64 @@ describe("why nothing was compared", () => {
     const db = fakeSupabase({ matters: [{ id: 5, slug: "empty", title: "Empty", identifier: null, plain_english_summary: "Something happened.", meta: {} }] });
     expect(await run("/matters/empty", db)).toMatchObject({ state: "no_records", warning: "Couldn’t verify this topic: no supporting records were found for its statements." });
   });
+});
+
+describe("selecting exact primary passages for a property", () => {
+  it("blindly checks the complete motion and adoption together, not an invented splice, but keeps an unsupported sale visible", async () => {
+    const t = tables();
+    t.properties[0].meta.summary = "Council gave Bylaw 1891 three readings and then adopted it. In 2020, Council sold 33 m² of closed road here for $25,000.";
+    const db = fakeSupabase(t);
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    answer(honest({
+      "lead-0": {verdict: "supported", citations: ["motion:5101", "section:11654/1"], source: null},
+      "lead-1": {verdict: "cannot_check", citations: [], source: null},
+    }));
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    const prompt = verifyCalls()[0].prompt;
+    expect(prompt).toContain("[cite motion:5101]");
+    expect(prompt).toContain("[cite section:11654/1]");
+    const blind = json.mock.calls.map(c => c[0]).find(c => c.schemaName === "citation_entailment").prompt;
+    const lead = JSON.parse(blind.split("CASES\n")[1]).find((c: Row) => c.id === "lead-0");
+    expect(lead.passages[0]).toMatchObject({ref:"motion:5101", heading:expect.stringContaining("2020-06-08"),
+      passage:expect.stringContaining(READINGS + " | RESULT: CARRIED")});
+    expect(lead.passages[1]).toMatchObject({ref:"section:11654", heading:expect.stringContaining("2020-06-29"),
+      passage:expect.stringContaining(ADOPTION + " CARRIED")});
+    expect(research).toHaveBeenCalledTimes(1);
+    expect(research.mock.calls[0][2]).toContain("[cite section:11654/1]");
+    const n = statementIds(prompt).length;
+    expect(result.coverage).toBe(`Coverage incomplete: ${n-1} of ${n} claims verified. Couldn’t verify: “In 2020, Council sold 33 m² of closed road here for $25,000.”`);
+    expect(result.flags).toEqual([]);
+  });
+
+  it("refuses cross-proposal or unknown IDs even with valid support, including in follow-up research", async () => {
+    const db = fakeSupabase(tables());
+    setPageRenderer(async () => new Response(await renderAddress(db)));
+    answer(honest({ "step-1472": { verdict:"supported", citations:["motion:3402","motion:5101"], source: PERMIT } }));
+    research.mockResolvedValue({verdict:"supported", ref:"cite motion:3402 section:12345/1", quote:PERMIT});
+    const result = await runCheck(db, "https://openlangford.test", PATH);
+    expect(research).toHaveBeenCalledTimes(1);
+    expect(result.coverage).toContain("Couldn’t verify:");
+    expect(result.flags).toEqual([]);
+    research.mockResolvedValue({verdict:"supported", ref:"cite motion:3402", quote:null});
+    const retried = await runCheck(db, "https://openlangford.test", PATH);
+    expect(retried.coverage).toBeNull();
+  });
+});
+
+it.each([
+  { citations: ["motion:5101", "section:11654/1"], ref: null },
+  { ref: "motion:5101, section:11654/1" },
+  { ref: "[cite motion:5101] [cite section:11654/1]" },
+])("checks all follow-up passage IDs, even without a cite prefix: %o", async (selected) => {
+  const t = tables();
+  t.properties[0].meta.summary = "Council gave Bylaw 1891 three readings and then adopted it.";
+  const db = fakeSupabase(t);
+  setPageRenderer(async () => new Response(await renderAddress(db)));
+  answer(honest({"lead-0": {verdict:"cannot_check", citations:[], source:null}}));
+  research.mockResolvedValue({verdict:"supported", quote:null, ...selected, explanation:"Not evidence: cite section:11655/1"});
+  const result = await runCheck(db, "https://openlangford.test", PATH);
+  const blind = json.mock.calls.map(c => c[0]).filter(c => c.schemaName === "citation_entailment").at(-1).prompt;
+  const cases = JSON.parse(blind.split("CASES\n")[1]);
+  expect(cases[0].passages.map((p: Row) => p.ref)).toEqual(["motion:5101", "section:11654"]);
+  expect(result.coverage).toBeNull();
 });

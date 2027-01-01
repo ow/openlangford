@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import sys
 
 import psycopg2
@@ -124,6 +125,30 @@ def save_trace(cur, job, data, parent=None):
     cur.execute("delete from langford_inference.review_runs where checked_at < now() - interval '90 days'")
 
 
+def property_input(cur, slug, *, lock=False):
+    # The quick worker can rewrite the lead without touching page_reviews.xmin.
+    # Only compare the reviewed text, not unrelated address-search bookkeeping.
+    cur.execute("""select p.id, p.meta->>'summary', exists (
+                       select 1 from public.pipeline_jobs j where j.job_type='property_lead'
+                       and j.status in ('queued','running') and j.args->>'property_id'=p.id::text)
+                   from public.properties p where p.slug=%s""" + (" for share" if lock else ""), (slug,))
+    return cur.fetchone()
+
+
+def wait_for_lead(slug):
+    # Check requests a lead on another worker. Wait for this lot only; never
+    # hold a transaction or a pool connection while waiting or generating.
+    deadline = time.monotonic() + 120
+    while True:
+        with closing(connect()) as db, db.cursor() as cur:
+            current = property_input(cur, slug)
+        if current is None or not current[2]:
+            return current
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Address lead still being written; retry the check")
+        time.sleep(2)
+
+
 def run(job):
     path = job["args"]["path"]
     shadow = job.get("job_type") == "investigate_matter"
@@ -145,6 +170,8 @@ def run(job):
             row = cur.fetchone()
             if row and row[1] == "fixing":
                 raise RuntimeError("An edit is still in progress")
+    slug = path.split("/")[-1] if path.startswith("/properties/") and not shadow else None
+    address = wait_for_lead(slug) if slug else None
     capture = not shadow and path.startswith("/matters/") and os.getenv("MATTER_INVESTIGATOR_SHADOW") == "1"
     if shadow:
         try:
@@ -163,6 +190,8 @@ def run(job):
                     (job["id"], job["locked_by"], job["attempt_count"]))
         if not cur.fetchone():
             raise RuntimeError("Review job no longer active")
+        if slug and property_input(cur, slug, lock=True) != address:
+            raise RuntimeError("Address changed while checking; retry on the current page")
         save_trace(cur, job, data, parent)
         if shadow:
             return {"model": MODEL, "shadow": True, "status": data["shadow"]["status"]}

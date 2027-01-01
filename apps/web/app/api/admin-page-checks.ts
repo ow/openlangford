@@ -93,7 +93,7 @@ app.post("/fix", async (c) => {
   try { c.executionCtx.waitUntil(run); } catch { /* no execution context outside the Worker */ }
   const outcome = (await run) || "done";
   if (typeof outcome === "object") return c.json({ outcome: "moved", movedTo: outcome.movedTo }, 409, noStore);
-  return c.json({ outcome, review: await getPageReview(supabase, path) }, 200, noStore);
+  return c.json({ outcome: outcome === "property_changed" ? "done" : outcome, review: await getPageReview(supabase, path) }, 200, noStore);
 });
 
 app.post("/review", async (c) => {

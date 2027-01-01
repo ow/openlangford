@@ -119,6 +119,7 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
     if (!path || !INTENTS.includes(intent)) return bad("Unknown page or action.");
     const supabase = getSupabaseAdminClient();
     let message: string | null = null;
+    let recheck = false;
 
     if (intent === "check") {
       // On a property page, the same press searches the records for the address (plain text matching, no model).
@@ -285,12 +286,24 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
       ctx?.waitUntil?.(run);
       const outcome = await run;
       if (outcome && typeof outcome === "object") return redirect(outcome.movedTo, { status: 303, headers: privateAdminHeaders() });
+      recheck = outcome === "property_changed";
       message = outcome === "nothing_new"
         ? "Nothing new for the agent: every flag rated 👍 is already fixed. Rate an open flag 👍, or say what's still wrong, to send it more."
         : outcome === "refiling"
           ? "The agent has done the rest; re-filing an item is still running on the pipeline worker."
           : "The agent has finished with this page.";
     }
-    return data({ ok: true as const, message, review: await getPageReview(supabase, path), ...(await pageState(supabase, path)) },
+    // A property Fix may remove entire rows. Recheck the new rendering
+    // without pressing Check again or requesting another lead rewrite.
+    let queued = false;
+    if (recheck && context?.cloudflare?.env?.STAFF_GLIMMER_MODEL) {
+      try {
+        await enqueueStudioCheck(supabase, path, user.id);
+        queued = true;
+      } catch {
+        message = "The page changed, but the new check couldn’t start. Press Check again.";
+      }
+    }
+    return data({ ok: true as const, ...(queued ? { path, checkStatus: "queued" } : {}), message, review: await getPageReview(supabase, path), ...(await pageState(supabase, path)) },
       { headers: privateAdminHeaders() });
 }

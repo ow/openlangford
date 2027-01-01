@@ -170,7 +170,7 @@ export function resumablePropertySummary(flag: PageFlag, topicIds: number[]): Pe
     && pending.approval === propertySummaryApproval(flag) ? pending : null;
 }
 
-export async function fixPropertyPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | void> {
+export async function fixPropertyPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | "property_changed" | void> {
   const startedAt = Date.now();
   const budget = AbortSignal.timeout(PROPERTY_FIX_BUDGET_MS);
   const timeLeft = () => PROPERTY_FIX_BUDGET_MS - (Date.now() - startedAt);
@@ -182,10 +182,14 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     supabase.from("page_reviews").update({ agent_note: text, agent_at: new Date().toISOString() }).eq("path", path).eq("status", "fixing")
       .then(({ error }) => { if (error) console.error("[property-fix] progress:", error.message); });
   };
-  const finish = async (status: "fixed" | "needs_work", agent_note: string, flags?: PageFlag[]) => {
+  const finish = async (status: "fixed" | "needs_work", agent_note: string, flags?: PageFlag[], changed = false) => {
     await supabase.from("page_reviews").update({
+      // A targeted Fix only rechecks its own changes. It cannot certify or
+      // preserve the earlier whole-page coverage result for a different page.
+      ...(changed ? { ai_page_issue: "Couldn’t verify this address: the page changed after its last check." } : {}),
       status, agent_note, agent_at: new Date().toISOString(), ...(flags ? { ai_flags: await withStaffRatings(flags) } : {}),
     }).eq("path", path);
+    if (changed) return "property_changed" as const;
   };
   const log = (action: string, detail: Record<string, string>) =>
     logStaffAction(supabase, { userId: requester.id, role: requester.staffRole, path, action, detail });
@@ -249,9 +253,8 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
         : unmet ? unfollowedLine(unmet)
         : "Not verified: the topic summary still has claims the records do not support.";
       const more = agreed.some((f) => f !== active.flag) || !!row?.note;
-      await finish(fixed && !more ? "fixed" : "needs_work",
-        result + (more ? "\n\nOther flags remain on this page." : ""), updated);
-      return;
+      return await finish(fixed && !more ? "fixed" : "needs_work",
+        result + (more ? "\n\nOther flags remain on this page." : ""), updated, written);
     }
     const [{ data: stepRows }, ownSources, topicSources, reports] = await Promise.all([
       topicIds.length ? supabase.from("agenda_items").select("id, title, matter_id, meetings(title, meeting_date)").in("matter_id", topicIds).order("id").limit(400) : Promise.resolve({ data: [] as any[] }),
@@ -292,6 +295,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     });
 
     progress(`Making ${result.data.actions.length === 1 ? "1 change" : `${result.data.actions.length} changes`}…`);
+    let redirected = false;
     const done: string[] = []; const answered: string[] = []; const left: string[] = []; const retry: string[] = [];
     const fixedKeys = new Set<string>(); let pageFixed = false;
     const claims: Claim[] = [];
@@ -343,6 +347,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
           : await mergeAddress(supabase, from, into, requester.id);
         if (why) { left.push(`${step.reason} (${why}, so nothing changed)`); continue; }
         if (key) fixedKeys.add(key); else pageFixed = true;
+        if (from!.id === property.id) redirected = true;
         done.push(`Merged ${from!.address} into ${into!.address}; ${from!.id === property.id ? "this page now redirects there" : "its page now redirects here"}: ${step.reason}`);
         await log("agent:merge_address", { from: String(from!.id), into: String(into!.id), reason: step.reason.slice(0, 300) });
         continue;
@@ -530,7 +535,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
       lookedInto, checkedNote,
     ].filter(Boolean).join("\n\n");
     const unresolved = updated.some((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
-    await finish(!recheckFailed && !leadUnmet && !left.length && !retry.length && !unresolved && (done.length || answered.length) ? "fixed" : "needs_work", note, updated);
+    return await finish(!recheckFailed && !leadUnmet && !left.length && !retry.length && !unresolved && (done.length || answered.length) ? "fixed" : "needs_work", note, updated, done.length > 0 && !redirected);
   } catch (error) {
     console.error("[property-fix]", error instanceof Error ? error.message : error);
     await finish("needs_work", budget.aborted

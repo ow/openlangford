@@ -197,3 +197,21 @@ ITEM 13767 (2026-12-08): Notice of Intent - Temporary Use Permit - 988 McCallum 
     expect(result.failed).toEqual([]);
   });
 });
+
+it("rejects the whole set if one indexed citation is missing, proposed, misfiled or conflicts with its record heading", async () => {
+  const claim = "Council adopted Bylaw No. 1891.";
+  const heading = "ITEM 2486 (2020-06-29): BYLAW NO. 1891 (ADOPTION)";
+  const motion = (id: number, quote: string, title = heading) => ({
+    ref: "motion:" + id, heading: title, quote, record: title + "\n  MOTION: " + quote,
+  });
+  const valid = motion(1, "That Council adopt Bylaw No. 1891. | RESULT: CARRIED");
+  const question = { claim, subject: claim, relation: "supports" as const, record: "", quote: null };
+  const results = await checkCitations([
+    { ...question, id: "missing", parts: [] },
+    { ...question, id: "proposed", parts: [valid, motion(2, "That Council consider adopting Bylaw No. 1891. | RESULT: CARRIED")] },
+    { ...question, id: "misfiled", parts: [valid, motion(3, "That Council adopt Bylaw No. 1895. | RESULT: CARRIED")] },
+    { ...question, id: "conflict", parts: [valid, motion(4, valid.quote, "ITEM 3 (2020-06-29): BYLAW NO. 1891 (FIRST READING)")] },
+    { ...question, id: "altered", parts: [valid, { ...valid, quote: "Altered citation wording." }] },
+  ]);
+  expect(Object.fromEntries(results)).toEqual({missing:"does_not_state",proposed:"only_proposes",misfiled:"does_not_state",conflict:"does_not_state",altered:"does_not_state"});
+});

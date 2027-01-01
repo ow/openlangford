@@ -1,3 +1,4 @@
+import { PropertyCitations } from "./property-passages.server";
 import { getAiRequestContext } from "./ai/usage-sink.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
@@ -183,11 +184,17 @@ const StepSchema = z.object({
   }).nullable().describe("Your answer, once you know it; null while you are still looking."),
 });
 
+// Only property checks have labelled primary passages. Keep the other
+// research modes' single-record schemas unchanged.
+const PropertyStep = StepSchema.extend({
+  finding: StepSchema.shape.finding.unwrap().extend({ citations: PropertyCitations }).nullable(),
+});
+
 /** One research turn. A reply that doesn't parse is asked again. */
-async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3): Promise<z.infer<typeof StepSchema>> {
+async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3, labelled = false): Promise<z.infer<typeof StepSchema> | z.infer<typeof PropertyStep>> {
   for (let attempt = 1; ; attempt++) {
     try {
-      const { data } = await getAiClient().json({ stage: "review", prompt, schema: StepSchema, schemaName: "record_research", signal });
+      const { data } = await getAiClient().json({ stage: "review", prompt, schema: labelled ? PropertyStep : StepSchema, schemaName: "record_research", signal });
       return data;
     } catch (error) {
       if (attempt >= maxAttempts || signal?.aborted) throw error;
@@ -195,9 +202,9 @@ async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3): 
   }
 }
 
-export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string};
+export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string; labelledPassages?:boolean};
 export type ResearchFinding = { verdict: "supported" | "contradicted" | "not_found"; quote: string | null; ref: string | null;
-  explanation: string; steps: number };
+  explanation: string; steps: number; citations?: string[] };
 
 /** What a research session is for: the opening task and when to finish. The page check checks one statement; the fix
  * agent answers a question about a flagged entry (what Council decided, how a record relates to the topic). */
@@ -351,7 +358,7 @@ WHAT IS ALREADY KNOWN:
 ${context}
 
 ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not searched yet."}`;
-    const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1);
+    const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1, anchor?.labelledPassages);
     reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
     if (data.finding || !data.actions.length || last) {
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };

@@ -93,14 +93,15 @@ def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):
     from psycopg2.errors import ReadOnlySqlTransaction
     from pipeline.ai import page_check as check
 
-    source, stale, fresh = MagicMock(), MagicMock(), MagicMock()
+    source, lead, stale, fresh = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    lead.cursor.return_value.__enter__.return_value.fetchone.return_value = (735, "Current lead", False)
     source.cursor.return_value.__enter__.return_value.fetchone.side_effect = [None, None]
     first = stale.cursor.return_value.__enter__.return_value
     first.execute.side_effect = [None, ReadOnlySqlTransaction()]
     second = fresh.cursor.return_value.__enter__.return_value
-    second.fetchone.return_value = (1,)
+    second.fetchone.side_effect = [(1,), (735, "Current lead", False)]
     second.rowcount = 1
-    monkeypatch.setattr(check, "connect", MagicMock(side_effect=[source, stale, fresh]))
+    monkeypatch.setattr(check, "connect", MagicMock(side_effect=[source, lead, stale, fresh]))
     data = dict.fromkeys(FIELDS)
     data.update(digest="a" * 64, trace={}, ai_entries=1, ai_flags=[])
     read = MagicMock(return_value=data)
@@ -118,3 +119,24 @@ def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):
     sql = " ".join(call.args[0].lower() for call in second.execute.call_args_list)
     assert "insert into langford_inference.review_runs" in sql
     assert "insert into public.page_reviews" in sql
+
+
+def test_waits_for_pending_lead_and_never_saves_superseded_address(monkeypatch):
+    from pipeline.ai import page_check as check
+    db = MagicMock()
+    cur = db.cursor.return_value.__enter__.return_value
+    cur.fetchone.side_effect = [None, None, (735, "Old", True), (735, "Current", False),
+                                (1,), (735, "A newer revision", False)]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    sleep = MagicMock()
+    monkeypatch.setattr(check.time, "sleep", sleep)
+    read = MagicMock(return_value={"digest": "a" * 64})
+    monkeypatch.setattr(check, "read_page", read)
+    with pytest.raises(RuntimeError, match="Address changed"):
+        check.run({"id": 3, "job_type": "check_page", "locked_by": "worker",
+                   "attempt_count": 1, "args": {"path": "/properties/2895-west-shore-parkway"}})
+    sleep.assert_called_once()
+    read.assert_called_once()
+    assert "for share" in cur.execute.call_args.args[0]
+    assert not any("insert into" in s.args[0].lower() for s in cur.execute.call_args_list)
+    db.commit.assert_not_called()

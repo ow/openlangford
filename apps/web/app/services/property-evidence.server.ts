@@ -1,3 +1,4 @@
+import type { Passage, PropertyPassages } from "./property-passages.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { splitLead } from "../lib/property-lead";
 import type { PageEntry, ReadPage } from "./page-check.server";
@@ -24,6 +25,7 @@ export type PropertyEvidence = {
   records: string;
   /** Each context's own records, by context key ("matter-886", "item-7277"). */
   contexts: Map<string, string>;
+  passages: PropertyPassages;
   /** Why the retrieval is known to be partial, in words an editor can act on. Empty when nothing is known missing. */
   incomplete: string[];
   meetingIds: number[];
@@ -126,6 +128,12 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
 
   const [ownSources, topicSources] = await Promise.all([sourcesFor(supabase, { propertyId: property.id }), sourcesForMatters(supabase, topics.map((t) => t.id))]);
   const contexts = new Map<string, string>();
+  const passages: PropertyPassages = new Map();
+  const collect = (key: string) => {
+    const index = new Map<string, Passage>();
+    passages.set(key, index);
+    return index;
+  };
   const covered = new Set<number>();
   const meetingIds = new Set<number>();
   const headings = new Map<string, string>();
@@ -133,7 +141,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   await mapLimit(topics, 3, async (t) => {
     const own = steps.filter((s) => s.matter_id === t.id).map((s) => s.id);
     const names = instruments([t.identifier, t.title].filter(Boolean).join("\n"));
-    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own), bylawRecords(supabase, t.id), ruleDecisions(supabase, t.id, names)]);
+    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own, collect(`matter-${t.id}`)), bylawRecords(supabase, t.id), ruleDecisions(supabase, t.id, names)]);
     records.covered.forEach((id) => covered.add(id));
     records.meetingIds.forEach((id) => meetingIds.add(id));
     incomplete.push(...decided.incomplete.map((why) => `${squash(t.title)}: ${why}`));
@@ -142,7 +150,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
     contexts.set(`matter-${t.id}`, [records.text, decided.text, bylaws, sourceRecordLines(topicSources.get(t.id) || [])].filter(Boolean).join("\n\n"));
   });
   await mapLimit(mentions, 4, async (id) => {
-    const records = await itemRecords(supabase, [id]);
+    const records = await itemRecords(supabase, [id], collect(`item-${id}`));
     records.covered.forEach((x) => covered.add(x));
     records.meetingIds.forEach((x) => meetingIds.add(x));
     headings.set(`item-${id}`, `CONTEXT item-${id}: one meeting item linked to this address, not part of a topic above`);
@@ -163,6 +171,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   const claims: Claim[] = [];
   const lead = splitLead(property.meta?.summary).body;
   const body = page && !Array.isArray(page) ? page.body : null;
+  if (lead && body !== null && !shownIn(lead, body)) incomplete.push("the lead changed between reading the page and loading its records");
   for (const [i, sentence] of sentences(lead).entries()) {
     // The lead is about the address as a whole, so any of its contexts may back it.
     if (body === null || shownIn(sentence, body)) claims.push({ id: `lead-${i}`, key: null, subject: sentence, text: `Lead of the page: ${sentence}` });
@@ -200,7 +209,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
   for (const claim of claims) if (claim.context && aboutOf.get(claim.context)?.length) claim.about = aboutOf.get(claim.context);
-  return { claims, records, contexts, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
+  return { claims, records, contexts, passages, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
 }
 
 /** Added to the verifier's instructions when the records come in contexts. */
@@ -214,4 +223,12 @@ DECISION that adopts a bylaw means the bylaw was adopted on that date, even when
 own items; one marked PROPOSAL ONLY is not the step it proposes. A statement that the topic still awaits a step such
 a DECISION line records is contradicted.
 An adopted bylaw is only that. Adopting a road closure or a rezoning does not show land was sold, transferred,
-subdivided or built on: a statement that it was needs a record that says so, and a fix must not add one.`;
+subdivided or built on: a statement that it was needs a record that says so, and a fix must not add one. An agreement or intention to sell is not a completed sale.
+For each supported statement, return citations: the IDs printed in [cite ID] labels, not the words or brackets.
+A motion's ID follows the motion including its result; a section passage's ID precedes its words. Pick the
+smallest set establishing ALL details, including different dates or steps and any quoted report extract.
+For example, a vote may prove a permit was issued but not the use or the existing conditions of a building;
+cite the report(s) for those facts too. Reuse a passage for each claim it helps prove.
+An item title or notes alone are never sufficient. For votes prefer a motion with RESULT or a minutes passage
+including the operative words and CARRIED. Use multiple IDs rather than splicing quotes with ellipses.
+Leave source null when citing IDs. For contradictions give the exact unbroken words in source as before.`;
