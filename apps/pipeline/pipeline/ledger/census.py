@@ -276,10 +276,15 @@ def headings_naming_another_bylaw(corpus: dict, claims: list[dict], owners: dict
             dates = signed.get(name)
             same = [c for c in elsewhere[(claim["kind"], name)] if c["meeting_id"] != claim["meeting_id"]
                     and (claim["kind"] == "adopted" or set(c["stages"]) & set(claim["stages"]))]
+            here = [c for c in elsewhere[(claim["kind"], name)] if c["meeting_id"] == claim["meeting_id"] and c is not claim
+                    and not c.get("other_heading") and (claim["kind"] == "adopted" or set(c["stages"]) & set(claim["stages"]))]
             return {"instrument": name, "matter_ids": owners.get(name, []),
                     "signed_copy_dates": dates if dates else None,
                     "signed_copy_prints_this_step_on_this_date": bool(dates and claim["date"] and steps
                                                                      and all(dates.get(step) == claim["date"] for step in steps)),
+                    # The same step on this number under a heading of its own at this meeting: the motion listed here
+                    # then repeats a decision the minutes already print, which points at the motion's number.
+                    "same_step_decided_elsewhere_at_this_meeting": list(dict.fromkeys(c["ref"] for c in here))[:6],
                     "same_step_decided_at_other_meetings": [{"date": c["date"], "ref": c["ref"]} for c in same][:6]}
 
         heading_side = [about(name) for name in other["heading_bylaws"]]

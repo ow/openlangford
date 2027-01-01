@@ -755,6 +755,30 @@
           "conflict": "the heading over this motion says ADOPTION"
         }
       ]
+    },
+    {
+      "name": "Section 42125 layout (June 15, 2015 minutes), from the January 2027 production census review: 9(e) Bylaw 1561 (Adoption) and 9(l) Bylaw 1576, 2207 Millstream Rd (First Reading) both sit over \"That Council adopt Bylaw No. 1561. Carried.\" The headings, stages, motion wording and outcomes are the review's; the Markdown layout is section 42150's, and the amendment numbers and councillors are made up. Both motions are decisions on Bylaw 1561, neither is a conflict, and nothing is read for Bylaw 1576",
+      "text": "### e) Bylaw No. 1561\n\n“Langford Zoning Bylaw, Amendment No. 421, 2015”.  \n**(Adoption)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1561.\n\n**Carried.**\n\n### l) Bylaw No. 1576\n\n“Langford Zoning Bylaw, Amendment No. 430, (2207 Millstream Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council adopt Bylaw No. 1561.\n\n**Carried.**",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1561"
+          ],
+          "result": "CARRIED",
+          "decided": true,
+          "conflict": null
+        },
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1561"
+          ],
+          "result": "CARRIED",
+          "decided": true,
+          "conflict": null
+        }
+      ]
     }
   ]
 }

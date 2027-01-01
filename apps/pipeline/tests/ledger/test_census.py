@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.ledger.census import application_agrees, run_census, split_street, summary_markdown
+from pipeline.ledger.census import application_agrees, derive_claims, run_census, split_street, summary_markdown
 from pipeline.ledger.corpus import load_fixture, load_inventory, load_streets
 from pipeline.ledger.rules import block_claims, decision_blocks
 
@@ -348,7 +348,8 @@ def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
     minutes_row, item_row = found["headings_naming_another_bylaw"]
     assert (minutes_row["ref"], minutes_row["date"], minutes_row["assessment"], minutes_row["signed_copy_supports"]) == ("section:5", "2019-04-01", "heading_and_motion_adjacent", "heading")
     assert minutes_row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1784", "matter_ids": [70], "signed_copy_dates": {"first": "2019-02-04", "adopted": "2019-04-01"},
-                                                            "signed_copy_prints_this_step_on_this_date": True, "same_step_decided_at_other_meetings": []}]
+                                                            "signed_copy_prints_this_step_on_this_date": True, "same_step_decided_elsewhere_at_this_meeting": [],
+                                                            "same_step_decided_at_other_meetings": []}]
     assert minutes_row["motion_bylaws_in_the_record"][0]["signed_copy_prints_this_step_on_this_date"] is False
     # An agenda item's title has no numbering to compare, and no copy speaks for either number.
     assert (item_row["ref"], item_row["date"], item_row["heading_source"], item_row["assessment"], item_row["signed_copy_supports"]) == (
@@ -371,3 +372,46 @@ def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
     # Both copies print an adoption that day, or neither does: the copies settle nothing.
     assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first + adopted}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) is None
     assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first}]) is None
+
+
+def test_a_motion_repeated_under_another_bylaws_heading_is_listed_and_proves_nothing_for_that_bylaw():
+    """June 15, 2015, section 42125, from the production census review. 9(e) "Bylaw No. 1561 (Adoption)" and 9(l)
+    "Bylaw No. 1576, 2207 Millstream Rd (First Reading)" both sit over "That Council adopt Bylaw No. 1561. Carried.",
+    and motions 7170 and 7171 are both filed under the item for Bylaw 1561 (ADOPTION). Rules v3 called all four
+    records a conflict. The headings, motions and motion ids are the record's; the ids of the meeting, item and
+    matters are made up, and the minutes layout is the shared fixture's."""
+    shared = json.loads((ROOT / "shared/fixtures/legislative-decisions.json").read_text())
+    corpus = {
+        "municipality_id": 1,
+        "meetings": [{"id": 820, "meeting_date": "2015-06-15", "title": "Regular Council"}],
+        "agenda_items": [{"id": 500, "meeting_id": 820, "matter_id": 1561, "title": 'e) Bylaw No. 1561 "Langford Zoning Bylaw, Amendment No. 421, 2015". (ADOPTION)'}],
+        "motions": [{"id": motion_id, "meeting_id": 820, "agenda_item_id": 500, "result": "CARRIED", "text_content": "That Council adopt Bylaw No. 1561."}
+                    for motion_id in (7170, 7171)],
+        "sections": [{"id": 42125, "document_id": 1, "meeting_id": 820, "agenda_item_id": None,
+                      "section_text": next(r["text"] for r in shared["records"] if r["name"].startswith("Section 42125"))}],
+        "matters": [{"id": 1561, "title": "Bylaw No. 1561", "identifier": "Bylaw 1561", "status": "Adopted"},
+                    {"id": 1576, "title": "Rezoning of 2207 Millstream Rd", "identifier": "Bylaw 1576", "status": "Active"}],
+        "bylaws": [],
+    }
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    # One row in the review list: the heading for Bylaw 1576 over the motion on Bylaw 1561. 9(e) is not listed.
+    (row,) = found["headings_naming_another_bylaw"]
+    assert (row["ref"], row["date"], row["heading_names"], row["heading_stage"], row["motion_names"], row["motion"], row["result"]) == (
+        "section:42125", "2015-06-15", ["Bylaw 1576"], "FIRST READING", ["Bylaw 1561"], "That Council adopt Bylaw No. 1561.", "CARRIED")
+    assert row["heading"].startswith("### l) Bylaw No. 1576") and "(2207 Millstream Rd)" in row["heading"]
+    # The last bylaw of the section: the lettering cannot say whether text was lost, and there is no signed copy.
+    assert (row["assessment"], row["signed_copy_supports"], row["next_heading"]) == ("undetermined", None, None)
+    # What a person needs to see: the motion's number was already adopted that night under its own heading.
+    assert row["motion_bylaws_in_the_record"][0]["same_step_decided_elsewhere_at_this_meeting"] == ["motion:7170", "motion:7171", "section:42125"]
+    assert row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1576", "matter_ids": [1576], "signed_copy_dates": None,
+                                                    "signed_copy_prints_this_step_on_this_date": False,
+                                                    "same_step_decided_elsewhere_at_this_meeting": [], "same_step_decided_at_other_meetings": []}]
+    # Not a conflict, and nothing is reassigned: the motion is still read as the number it prints.
+    assert row["read_by_the_census_as"] == {"instruments": ["Bylaw 1561"], "decided": True, "conflict": None}
+    assert found["summary"]["record_conflicts"] == {"heading_disagrees_with_motion": 0, "adopted_at_more_than_one_meeting": 0}
+    # Bylaw 1561 stays adopted on June 15, 2015, filed under its matter by motions 7170 and 7171.
+    assert not found["unlinked_adoptions"] and not found["ambiguous_owner"]
+    assert {(r["instrument"], r["date"], r["matter_id"]) for r in found["review_sample"]["attached_adoptions"]} == {("Bylaw 1561", "2015-06-15", 1561)}
+    # No step of any kind is read for Bylaw 1576: not the heading's first reading, not the motion's adoption.
+    assert not [c for c in derive_claims(corpus) if "Bylaw 1576" in c["instruments"]]
+
