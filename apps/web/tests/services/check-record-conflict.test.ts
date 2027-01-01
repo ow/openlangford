@@ -19,6 +19,7 @@ vi.mock("../../app/services/review-learning.server", () => ({
 }));
 
 import { setPageRenderer } from "../../app/lib/page-render.server";
+import { coverageState } from "../../app/lib/page-review-types";
 import { carriedDecision, checkCitations, citationRef, contestedStep } from "../../app/services/citation-gate.server";
 import { crossFiledEvidence, extractEvents } from "../../app/services/matter-outcomes.server";
 import { runCheck } from "../../app/services/page-check.server";
@@ -228,6 +229,9 @@ describe("a meeting page whose item summaries rest on motions 7188 and 7189", ()
     expect(result.coverage).toContain("2 remain unverified");
     expect(result.coverage).toContain("adopts Bylaw 1596");
     expect(result.coverage).toContain("adopts Bylaw 1597");
+    // A meeting with statements left unverified is stored as incomplete, so the bar cannot read "Checked".
+    expect(result.coverage).toMatch(/^Coverage incomplete: The record disagrees with itself/);
+    expect(coverageState({ ai_checked_at: "2027-01-01T00:00:00Z", ai_page_issue: result.coverage })).toBe("incomplete");
   });
 
   it("takes the February 2016 adoption of Bylaw 1597 as before (motion 303 under an ADOPTION title)", async () => {
