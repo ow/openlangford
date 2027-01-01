@@ -33,6 +33,11 @@ export type Claim = { id: string; key: string | null; text: string; context?: st
   /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
    * statement is about when its own words name none ("One step from final approval."). */
   about?: string[] };
+/** The words that say which bylaw or file a statement is about. An address page's statement carries them, because
+ * its text is framed by a topic's title. A topic or meeting statement is its text without the label in front ("Timeline
+ * line for item 7000: ", "Summary of item 3236: "), which names no bylaw or file. With them, a passage about another
+ * bylaw or file is never the statement's proof on any page: two motions filed under one item do not prove each other. */
+const subjectOf = (claim: Claim) => claim.subject ?? claim.text.slice(claim.text.indexOf(": ") + 2);
 /** Why a page's statements were or weren't compared with the records. Only "compared" and "incomplete" reach the model. */
 export type VerifyState = "unsupported_type" | "not_found" | "no_claims" | "no_records" | "incomplete" | "compared";
 const VERIFIED_KINDS: Record<string, string> = { matters: "topic", meetings: "meeting", properties: "address" };
@@ -463,7 +468,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   };
   const firstCited: CitationQuestion[] = supported.map(v => {
     const claim = byId.get(v.id)!;
-    return {id:v.id, claim:claim.text, quote:v.source, record: ownRecord(claim), relation:"supports" as const, subject: claim.subject};
+    return {id:v.id, claim:claim.text, quote:v.source, record: ownRecord(claim), relation:"supports" as const, subject: subjectOf(claim)};
   });
   const initialSupport = await checkCitations(firstCited);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
@@ -506,7 +511,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const questions: CitationQuestion[] = findings.flatMap(({ finding, record }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = doubted[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: byId.get(v.id)!.subject,
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!),
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, heading: record.split("\n")[0] };
     // The original verify model wrote a fix before research had even started. It must independently
@@ -526,7 +531,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: claim.subject, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), relation: "contradicts", quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
@@ -591,7 +596,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
   const byId = new Map(claims.map(c => [c.id, c]));
   const proofs = await checkCitations(data.verdicts.flatMap(v =>
     byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: byId.get(v.id)!.subject,
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!),
       relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }] : []), signal);
   return new Map(claims.map(c => {

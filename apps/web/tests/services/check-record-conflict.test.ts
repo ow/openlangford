@@ -20,7 +20,7 @@ vi.mock("../../app/services/review-learning.server", () => ({
 
 import { setPageRenderer } from "../../app/lib/page-render.server";
 import { coverageState } from "../../app/lib/page-review-types";
-import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading } from "../../app/services/citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, differentFile, otherBylawHeading } from "../../app/services/citation-gate.server";
 import { crossFiledEvidence, extractEvents } from "../../app/services/matter-outcomes.server";
 import { runCheck } from "../../app/services/page-check.server";
 import { claimsAndRecords } from "../../app/services/page-verify.server";
@@ -367,6 +367,111 @@ describe("a heading for one bylaw over a motion on another (June 15, 2015, secti
     expect(judged().map((c) => c.id)).toEqual(["the motion's bylaw"]);
     // Nor is the passage a kept decision for a statement on the topic of Bylaw 1576 when a search misses.
     expect(carriedDecision({ id: "x", claim: "Where it stands: At first reading.", quote: NINE_L, record }, ["Bylaw 1576"])).toBe(false);
+  });
+});
+
+describe("two motions on different bylaws filed under one agenda item (July 18, 2022, item 3236)", () => {
+  // From the production census review: item 3235 (the stormwater Bylaw 2022) holds no motion; item 3236 (Bylaw 2025
+  // amending Bylaw 2021) holds motion 8283, which rescinds and re-reads Bylaw 2022, and motion 8288, which gives
+  // Bylaw 2025 three readings. Both carried. The ids and the filing are the review's; the titles, the motions'
+  // wording, the meeting id and the page wording are made up.
+  const RESCIND_2022 = "That Council rescind first, second and third readings of Bylaw No. 2022; AND THAT Council give Bylaw No. 2022 first, second and third readings as amended.";
+  const READINGS_2025 = "That Council give Bylaw No. 2025 first, second and third readings.";
+  const M8283 = `${RESCIND_2022} | RESULT: CARRIED`;
+  const M8288 = `${READINGS_2025} | RESULT: CARRIED`;
+  const TITLE_2025 = `BYLAWS 13.3 BYLAW NO. 2025 "Road Regulation Bylaw No. 2021, Amendment No. 1, Bylaw No. 2025, 2022" (FIRST, SECOND AND THIRD READINGS)`;
+  const SAYS_2025 = "Council gave Bylaw No. 2025 first, second and third readings.";
+  const SAYS_2022 = "Council rescinded the readings of Bylaw No. 2022 and gave it first, second and third readings again.";
+  const july2022 = { id: 700, slug: "2022-07-18-council", title: "Regular Council", meeting_date: "2022-07-18", type: "Regular Council", municipality_id: 1, meta: {} };
+  const road = { id: 2025, slug: "road-regulation-amendment-bylaw-2025", municipality_id: 1, title: "Road Regulation Bylaw amendment (Bylaw No. 2025)", identifier: "Bylaw 2025", status: "Active", merged_into: null,
+    plain_english_summary: "", meta: { status_line: "At third reading." } };
+  const db = (summary: string) => fakeSupabase({
+    ...tables(),
+    matters: [...matters, road],
+    meetings: [...Object.values(meetings), july2022],
+    agenda_items: [
+      item(3235, null, july2022, `BYLAWS 13.2 BYLAW NO. 2022 "Stormwater Utility Bylaw No. 2022, 2022" (FIRST, SECOND AND THIRD READINGS)`),
+      item(3236, 2025, july2022, TITLE_2025, summary),
+    ],
+    motions: [motion(8283, 3236, RESCIND_2022), motion(8288, 3236, READINGS_2025)],
+    documents: [], document_sections: [],
+  });
+  const meetingPage = (summary: string) => `<html><head><title>Regular Council, July 18, 2022 | Open Langford</title></head><body><main><h1>Regular Council</h1>` +
+    `<div data-review-entry="item-3236">${summary}</div></main></body></html>`;
+  const onMeeting = async (summary: string, source: string) => {
+    answer((id) => (id === "item-3236" ? supported(source) : null));
+    return check(db(summary), "/meetings/2022-07-18-council", meetingPage(summary));
+  };
+
+  it("does not let either motion prove a step on the other's bylaw on the meeting page, whichever the verifier quotes", async () => {
+    // A statement about Bylaw 2025 quoted to the motion on Bylaw 2022: decided by rule, never shown to the judge.
+    let result = await onMeeting(SAYS_2025, M8283);
+    expect(judged()).toEqual([]);
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: .*1 remains unverified/);
+    // The reverse: a statement about Bylaw 2022 quoted to the motion on Bylaw 2025.
+    result = await onMeeting(SAYS_2022, M8288);
+    expect(judged()).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: .*1 remains unverified/);
+    // Each motion is still judged for its own bylaw, though the item's title names only Bylaw 2025.
+    result = await onMeeting(SAYS_2025, M8288);
+    expect(judged().map((c) => [c.id, c.passage])).toEqual([["item-3236", M8288]]);
+    expect(result.coverage).toBeNull();
+    result = await onMeeting(SAYS_2022, M8283);
+    expect(judged().map((c) => [c.id, c.passage])).toEqual([["item-3236", M8283]]);
+    expect(result.coverage).toBeNull();
+  });
+
+  it("holds a search's citation to the same rule on the topic page: no support, no contradiction, no fix from the other motion", async () => {
+    const page = topicPage(road, line(3236, "Council gave Bylaw No. 2025 three readings", "", [[8288, READINGS_2025]]));
+    const path = "/matters/road-regulation-amendment-bylaw-2025";
+    const record = (id: number, text: string) => `Motion at Regular Council (2022-07-18), agenda item 3236: ${TITLE_2025}\n${text}\nRESULT: CARRIED`;
+    // The verifier leaves the headline without a quote; the search "contradicts" it with the motion on Bylaw 2022.
+    answer((id) => id === "line-3236" ? { verdict: "contradicted", source: M8283, fix: "Say Council rescinded the readings of Bylaw No. 2025." }
+      : id === "decision-8288" ? supported(M8288) : null);
+    research.mockImplementation(async (_db, question) => String(question).includes("Timeline line for item 3236")
+      ? { verdict: "contradicted", quote: RESCIND_2022, ref: "motion:8283", explanation: "Council rescinded the readings." } : null);
+    readRecord.mockImplementation(async (_db, ref) => ref === "motion:8283" ? record(8283, RESCIND_2022) : "");
+    let result = await check(db(""), path, page);
+    expect(readRecord).toHaveBeenCalledWith(expect.anything(), "motion:8283");
+    // Only the motion's own decision row reaches the judge. The headline's citation and its fix never do.
+    expect(judged().map((c) => c.id)).toEqual(["decision-8288"]);
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toMatch(/^Coverage incomplete: /);
+    // The search comes back with the motion that is on Bylaw 2025: that one goes to the judge.
+    answer((id) => id === "line-3236" ? { verdict: "not_in_record", source: null } : id === "decision-8288" ? supported(M8288) : null);
+    research.mockImplementation(async (_db, question) => String(question).includes("Timeline line for item 3236")
+      ? { verdict: "supported", quote: READINGS_2025, ref: "motion:8288", explanation: "Council gave the readings." } : null);
+    readRecord.mockImplementation(async (_db, ref) => ref === "motion:8288" ? record(8288, READINGS_2025) : "");
+    result = await check(db(""), path, page);
+    expect(judged()).toContainEqual(expect.objectContaining({ id: "line-3236", relation: "supports", passage: READINGS_2025 }));
+    expect(result.flags).toEqual([]);
+  });
+
+  it("reads the passage's own words before the item's title, in both directions and for every relation", async () => {
+    const record = `ITEM 3236 (2022-07-18): ${TITLE_2025}\n  MOTION: ${M8283} | MOTION ID: 8283\n  MOTION: ${M8288} | MOTION ID: 8288`;
+    const q = (subject: string, quote: string, over: Row = {}) => ({ id: "x", claim: `Summary of item 3236: ${subject}`, subject, quote, record, ...over });
+    expect(differentFile(q(SAYS_2025, M8283))).toBe("the statement is about Bylaw 2025 and the passage is about 2022");
+    expect(differentFile(q(SAYS_2022, M8288))).toBe("the statement is about Bylaw 2022 and the passage is about 2025");
+    // The title naming Bylaw 2025 does not lend its number to the motion on Bylaw 2022, with or without the result.
+    expect(differentFile(q(SAYS_2025, RESCIND_2022))).not.toBeNull();
+    // Each motion for its own bylaw, and a statement that names no bylaw: not the rule's.
+    expect(differentFile(q(SAYS_2025, M8288))).toBeNull();
+    expect(differentFile(q(SAYS_2022, M8283))).toBeNull();
+    expect(differentFile(q("Council gave the road bylaw three readings.", M8283))).toBeNull();
+    // A kept decision needs the statement's own bylaw too: neither motion is one for the other's.
+    expect(carriedDecision(q("Bylaw No. 2025 has had no readings.", M8283), ["Bylaw 2025"])).toBe(false);
+    expect(carriedDecision(q("Bylaw No. 2022 has had no readings.", M8288), ["Bylaw 2025"])).toBe(false);
+    answer(() => null);
+    const verdicts = await checkCitations([
+      q(SAYS_2025, M8283, { id: "supports" }),
+      q("Bylaw No. 2025 has had no readings.", M8283, { id: "contradicts", relation: "contradicts" }),
+      q("Bylaw No. 2025 has had no readings.", M8283, { id: "correction", relation: "correction", claim: "Original statement: Bylaw No. 2025 has had no readings. Correction: say it had three readings." }),
+      q(SAYS_2022, M8288, { id: "reverse" }),
+      q(SAYS_2025, M8288, { id: "own" }),
+    ]);
+    expect(Object.fromEntries(verdicts)).toEqual({ supports: "does_not_state", contradicts: "does_not_state", correction: "does_not_state", reverse: "does_not_state", own: "states" });
+    expect(judged().map((c) => c.id)).toEqual(["own"]);
   });
 });
 
