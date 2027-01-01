@@ -2,9 +2,10 @@
 
 Needs LEDGER_TEST_DATABASE_URL (see ledger_pg.py); skipped without it.
 """
+import psycopg2
 import pytest
 
-from ledger_pg import FIXTURE, MIGRATIONS, production_database, seed  # noqa: F401  (production_database is a fixture)
+from ledger_pg import FIXTURE, LEDGER_MIGRATION, production_database, seed  # noqa: F401  (production_database is a fixture)
 from pipeline.ledger import store
 from pipeline.ledger.corpus import load_database, load_fixture, load_streets
 
@@ -12,7 +13,7 @@ from pipeline.ledger.corpus import load_database, load_fixture, load_streets
 @pytest.fixture
 def database(production_database):
     with production_database.cursor() as cursor:
-        cursor.execute((MIGRATIONS / "20270101020000_record_ledger.sql").read_text())
+        cursor.execute(LEDGER_MIGRATION.read_text())
     production_database.commit()
     return production_database
 
@@ -24,6 +25,22 @@ def rebuilt(database, meetings, bylaws=False):
         store.apply_rebuild(cursor, plan)
     database.commit()
     return plan
+
+
+def proposals(database):
+    """What the census proposes from the committed record, read on a connection of its own as the CLI does."""
+    reader = psycopg2.connect(database.dsn)
+    try:
+        return store.desired_candidates(load_database(reader, 1), load_streets(), today="2027-01-01")
+    finally:
+        reader.close()
+
+
+def accept(database, cursor, candidate_id, by="editor@example.test"):
+    """Accept as a reviewer does: with the premise they read on the candidate, against what the record says now."""
+    cursor.execute("SELECT premise_hash FROM record_link_candidates WHERE id = %s", (candidate_id,))
+    seen = cursor.fetchone()[0][:12]
+    return store.decide_candidate(cursor, candidate_id, accept=True, by=by, premise=seen, proposals=proposals(database))
 
 
 def test_rebuild_is_scoped_idempotent_and_keeps_proposed_carried_and_signed_dates_apart(database):
@@ -269,7 +286,7 @@ def test_a_pending_candidate_the_census_no_longer_proposes_is_withdrawn_and_a_de
         store.apply_candidates(c, propose(), 1)
         c.execute("SELECT id FROM record_link_candidates WHERE kind = 'property_alias' AND property_id = 3706")
         street = c.fetchone()[0]
-        store.decide_candidate(c, street, accept=True, by="editor@example.test")
+        accept(database, c, street)
         # The 2844 Millstream correction is made by hand, and matter 1857 is given its own file number.
         c.execute("""UPDATE properties SET meta = '{"merged_into": 680}'::jsonb, hidden = true WHERE id = 943""")
         c.execute("UPDATE matters SET identifier = 'Z17-0042' WHERE id = 1857")
@@ -277,7 +294,7 @@ def test_a_pending_candidate_the_census_no_longer_proposes_is_withdrawn_and_a_de
     rows = propose()
     assert [(r["kind"], r["property_id"]) for r in rows] == [("property_alias", 3706)]  # only the one already accepted
     with database.cursor() as c:
-        assert store.apply_candidates(c, rows, 1) == {"added": 0, "withdrawn": 2, "restored": 0, "refreshed": 0}
+        assert store.apply_candidates(c, rows, 1) == {"added": 0, "withdrawn": 2, "restored": 0, "refreshed": 0, "set_aside": 0}
         c.execute("SELECT kind, coalesce(property_id, matter_id), status, journal->-1->>'status', journal->-1->>'by' FROM record_link_candidates ORDER BY kind, 2")
         assert c.fetchall() == [
             ("matter_instrument", 1857, "withdrawn", "withdrawn", "census"),
@@ -286,14 +303,14 @@ def test_a_pending_candidate_the_census_no_longer_proposes_is_withdrawn_and_a_de
         ]
         c.execute("SELECT id FROM record_link_candidates WHERE matter_id = 1857")
         with pytest.raises(ValueError, match="withdrawn"):
-            store.decide_candidate(c, c.fetchone()[0], accept=True, by="editor@example.test")
+            accept(database, c, c.fetchone()[0])
         assert store.apply_candidates(c, rows, 1)["withdrawn"] == 0
         # The correction is taken back: the lead is proposed again, and is pending again with its history kept.
         c.execute("UPDATE matters SET identifier = NULL WHERE id = 1857")
     database.commit()
     again = propose()
     with database.cursor() as c:
-        assert store.apply_candidates(c, again, 1) == {"added": 0, "withdrawn": 0, "restored": 1, "refreshed": 0}
+        assert store.apply_candidates(c, again, 1) == {"added": 0, "withdrawn": 0, "restored": 1, "refreshed": 0, "set_aside": 0}
         c.execute("SELECT status, jsonb_array_length(journal) FROM record_link_candidates WHERE matter_id = 1857")
         assert c.fetchone() == ("pending", 2)
     database.commit()
@@ -308,7 +325,7 @@ def test_a_pending_candidates_evidence_follows_the_record(database):
         c.execute("UPDATE matters SET last_seen = '2017-11-28' WHERE id = 1857")
     database.commit()
     with database.cursor() as c:
-        assert store.apply_candidates(c, propose(), 1) == {"added": 0, "withdrawn": 0, "restored": 0, "refreshed": 1}
+        assert store.apply_candidates(c, propose(), 1) == {"added": 0, "withdrawn": 0, "restored": 0, "refreshed": 1, "set_aside": 0}
         c.execute("SELECT evidence->>'last_seen', status FROM record_link_candidates WHERE matter_id = 1857")
         assert c.fetchone() == ("2017-11-28", "pending")
     database.commit()
@@ -320,8 +337,8 @@ def test_candidates_are_reviewable_reversible_and_never_move_decisions(database)
     rebuilt(database, [62, 364, 152, 500])
     rows = store.desired_candidates(load_database(database, 1), load_streets(), today="2027-01-01")
     with database.cursor() as c:
-        assert store.apply_candidates(c, rows, 1) == {"added": 3, "withdrawn": 0, "restored": 0, "refreshed": 0}
-        assert store.apply_candidates(c, rows, 1) == {"added": 0, "withdrawn": 0, "restored": 0, "refreshed": 0}  # proposing again changes nothing
+        assert store.apply_candidates(c, rows, 1) == {"added": 3, "withdrawn": 0, "restored": 0, "refreshed": 0, "set_aside": 0}
+        assert store.apply_candidates(c, rows, 1) == {"added": 0, "withdrawn": 0, "restored": 0, "refreshed": 0, "set_aside": 0}  # proposing again changes nothing
         c.execute("SELECT id, kind, property_id, alias_of_property_id, matter_id, instrument, status FROM record_link_candidates ORDER BY kind, property_id")
         found = c.fetchall()
     link = next(r for r in found if r[1] == "matter_instrument")
@@ -343,7 +360,7 @@ def test_candidates_are_reviewable_reversible_and_never_move_decisions(database)
         before["links"] = c.fetchall()
     assert claims_for(1857) == []  # a pending lead gives the matter nothing
     with database.cursor() as c:
-        store.decide_candidate(c, link[0], accept=True, by="editor@example.test")
+        accept(database, c, link[0])
     database.commit()
     assert claims_for(1857) == [("motion:1500", "reading"), ("motion:1550", "reading"), ("motion:1595", "adopted"), ("section:11626", "adopted")]
     with database.cursor() as c:
@@ -381,7 +398,7 @@ def test_candidates_are_reviewable_reversible_and_never_move_decisions(database)
 def test_nothing_is_exposed_to_public_roles(database):
     with database.cursor() as c:
         for relation in ("record_claims", "record_claim_instruments", "record_link_candidates", "matter_instruments",
-                         "record_claims_current", "matter_record_claims"):
+                         "record_claims_current", "record_claims_read", "matter_instruments_current", "matter_record_claims"):
             for role in ("anon", "authenticated"):
                 c.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", (role, "public." + relation))
                 assert c.fetchone()[0] is False, (role, relation)
