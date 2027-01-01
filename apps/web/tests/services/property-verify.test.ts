@@ -182,6 +182,10 @@ function answer(verdicts: (prompt: string) => Row[]) {
         })())] : [],
       })) } };
     }
+    if (call.schemaName === "property_completion") {
+      const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,classification:"not_claimed",events:[]}))}};
+    }
     throw new Error("unexpected model call " + call.schemaName);
   });
 }
@@ -1077,4 +1081,45 @@ it("reads a multi-file notice packet as a packet, without crediting the neighbor
   const other=await check("DVP20-0013 was issued",["motion:42"],"issued",issued);
   expect(other.coverage).toContain("Couldn’t verify:");
   expect(json.mock.calls.some(([c])=>c.schemaName==="citation_entailment")).toBe(false);
+});
+
+it.each([
+  {id:"registration", claim:"The transfer was registered on June 29.", record:"The transfer was registered when the registrar processed the deed on June 29.", state:"completed"},
+  {id:"conveyance", claim:"The land conveyance was recorded on June 29.", record:"Staff reported that the land registry recorded the conveyance on June 29.",state:"completed"},
+  {id:"closure",claim:"In 2020, Council sold 33 m² of closed road here for $25,000.",record:MINUTES_9A,state:"not_recorded"},
+  {id:"agreement",claim:"Council sold the strip for $25,000.",record:"That Council enter into an agreement to sell the strip at 2895 West Shore Parkway for $25,000. CARRIED.",state:"agreed"},
+  {id:"agreement-only",claim:"Council agreed to sell the strip for $25,000.",record:"That Council enter into an agreement to sell the strip at 2895 West Shore Parkway for $25,000. CARRIED.",state:"not_claimed"},
+  {id:"condition",claim:"The owner paid $25,000.",record:"If the owner paid $25,000, the City would transfer the strip of closed road.",state:"conditional"},
+  {id:"deposit",claim:"The deposit was received.",record:"A $5,000 deposit is required before the transfer.",state:"conditional"},
+  {id:"payment",claim:"The owner paid $25,000.",record:"The owner paid $25,000 when the deed was signed; the registration will occur next month.",state:"completed"},
+  {id:"timeout",claim:"The transfer was registered on June 29.",record:"The transfer was registered on June 29.",state:"timeout"},
+])("reads the exact completed event rather than assuming a 2895 West Shore sale: $id",async fixture=>{
+  const t=tables({document_sections:fixture.id==="closure"?document_sections:[...document_sections,section(99991,minutes,2486,fixture.record,4)]});
+  t.properties[0].meta.summary=fixture.claim;
+  const page=await renderLot(fakeSupabase(t));
+  const selected=fixture.id==="closure"?"section:11654/1":"section:99991/1";
+  answer(honest({"lead-0":{verdict:"supported",citations:[selected],source:null}}));
+  const original=json.getMockImplementation()!;
+  let seen=0;
+  json.mockImplementation(async(call:Row)=>{
+    if(call.schemaName!=="property_completion")return original(call);
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    const findings=input.cases.map((c:Row)=>{
+      if(c.id!=="lead-0")return {id:c.id,classification:"not_claimed",events:[]};
+      seen++;
+      const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
+      expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
+      if(fixture.state==="timeout")throw new Error("completion inference timed out");
+      return {id:c.id,classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
+        events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
+          source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
+    });
+    return {data:{findings}};
+  });
+  const result=await page.check();
+  expect(seen).toBe(1);
+  if(["completed","not_claimed"].includes(fixture.state))expect(result.coverage).toBeNull();
+  else if(fixture.state==="timeout")expect(result.coverage).toContain("Coverage incomplete: Independent citation verification did not finish");
+  else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+  expect(result.flags).toEqual([]);
 });

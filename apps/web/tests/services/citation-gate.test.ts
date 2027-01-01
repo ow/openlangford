@@ -28,6 +28,16 @@ function db() {
     return q;
   } } as any;
 }
+const primaryCalls = () => json.mock.calls.filter(([call])=>call.schemaName==="citation_entailment");
+/** Existing unrelated fixtures don't claim completed real-world actions. */
+function mockNoCompletedEvents() {
+  const primary = json.getMockImplementation();
+  json.mockImplementation(async call => {
+    if (call.schemaName !== "property_completion") return primary?.(call);
+    const {cases}=JSON.parse(call.prompt.split("CASES\n")[1]);
+    return {data:{findings:cases.map((c:{id:string})=>({id:c.id,classification:"not_claimed",events:[]}))}};
+  });
+}
 const initial = { data: { verdicts: [{ id: "item-25", verdict: "contradicted", source: "Council received the budget.", reason: "The number is not in the motion.", fix: "Remove the 2.95% figure." }] } };
 describe("citation safety gates", () => {
   beforeEach(() => { json.mockReset(); research.mockReset(); readRecord.mockReset(); });
@@ -233,6 +243,7 @@ it("separates recommendation prose and report terms from the carried step withou
       proof:[{fact:"gave Bylaw No. 1891 three readings", selector:q.passages[0].ref,
         quote:"That Council give Bylaw No. 1891 first, second and third readings.",effect:"reading",instrument:"Bylaw 1891",readings:["first","second","third"]},
         {fact:"32.8 m²",selector:q.passages.at(-1).ref,quote:"The closure contains 32.8 m².",effect:"recorded_fact",instrument:null,readings:[]}]} ) } }));
+  mockNoCompletedEvents();
   const results = await checkCitations([
     {...question, id:"report", parts:[vote,report]},
     {...question, id:"zoning", parts:[vote,contextual]},
@@ -241,30 +252,56 @@ it("separates recommendation prose and report terms from the carried step withou
     {...question, id:"wrong", parts:[vote,bad]},
   ]);
   expect(Object.fromEntries(results)).toEqual({report:"states", zoning:"states", minutes:"states", proposed:"only_proposes", wrong:"does_not_state"});
-  const judged = JSON.parse(json.mock.calls.at(-1)![0].prompt.split("CASES\n")[1]);
+  const judged = JSON.parse(primaryCalls().at(-1)![0].prompt.split("CASES\n")[1]);
   expect(judged[0].passages).toHaveLength(2);
 });
 
-it("won't treat a proposed property sale, payment or closed session as completed even if the judge would approve", async () => {
-  const heading = "SECTION 11654 (2020-06-29): Unattached public minutes (may concern other items)";
-  const part = (quote: string) => ({ ref: "section:11654", heading, quote, record: heading + "\n" + quote });
-  const question = (id: string, claim: string, quote: string) => ({
-    id, claim, subject: claim, relation: "supports" as const, quote: null, record: "", property: true, parts:[part(quote)],
+it("independently distinguishes completed transfers, sales and payments from agreement, condition and permission", async () => {
+  json.mockReset();
+  const heading = "SECTION 11654 (2020-06-29): Unattached public minutes";
+  const fixtures = [
+    ["registration", "The transfer was registered on June 29.", "The transfer was registered when the registrar processed the deed on June 29.", "completed"],
+    ["conveyance", "The land conveyance was recorded on June 29.", "The registrar recorded the land conveyance on June 29.", "completed"],
+    ["sale", "Council sold 33 m² of land for $25,000.", "That Council enter into an agreement to sell the subject lands for $25,000. CARRIED.", "agreed"],
+    ["closed", "Council sold the lot.", "That Council close the meeting to consider the acquisition or disposition of land. CARRIED.", "not_recorded"],
+    ["paid", "The owner paid $25,000.", "The owner will pay $25,000 before the lands can be sold.", "intended"],
+    ["deposit", "The owner deposited $5,000.", "The deposit may be paid in installments.", "authorized"],
+    ["conditional", "The owner paid $25,000.", "If the owner paid $25,000, the City would transfer title.", "conditional"],
+    ["condition2", "The land conveyance was recorded on June 29.", "Registration will occur on June 29 provided the full payment arrives.", "conditional"],
+    ["negative", "The buyer secured title.", "As of June 29 the buyer had not secured title.", "not_recorded"],
+    ["actual_money","The City received the $25,000 payment.","The City received the $25,000 payment when the cheque cleared.","completed"],
+    ["actual_deposit","The $5,000 deposit was credited.","The $5,000 deposit was credited on June 29; the rest is due on July 1.","completed"],
+    ["actual_sale","Council sold 33 m² for $25,000.","The 33 m² sale closed for $25,000 after receipt of the final payment.","completed"],
+    ["agreement_only","Council agreed to sell the lot.","That Council enter into an agreement to sell the lot. CARRIED.","not_claimed"],
+    ["receipt_motion","The City received the $25,000 payment.","That Council acknowledge that the City received the $25,000 payment yesterday. CARRIED.","completed"],
+  ] as const;
+  const tests=fixtures.map(([id,claim,quote])=>({id,claim,subject:claim,relation:"supports" as const,quote:null,record:"",property:true,
+    parts:[{ref:"section:11654",heading,quote,record:heading+"\n"+quote}]}));
+  // The initial semantic judge incorrectly accepts every event as an
+  // ordinary recorded fact. The independent completion check sees the
+  // full sources and classifies the implementation claims on its own.
+  json.mockImplementation(async(call)=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>{
+      const status=fixtures.find(([id])=>id===c.id)![3];
+      const source=input.sources.find((p:any)=>p.id===c.sources[0]);
+      return {id:c.id,classification:status==="not_claimed"?"not_claimed":"completed_events",events:status==="not_claimed"?[]:[{
+        fact:c.claim,state:status,source:status==="not_recorded"?null:source.id,quote:status==="not_recorded"?null:source.passage,
+      }]};
+    })}};
+    return {data:{verdicts:input.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:c.claim,selector:c.passages[0].ref,quote:c.passages[0].passage,effect:"recorded_fact",instrument:null,readings:[]},
+    ]}))}};
   });
-  const positive = "In June 2020 Council sold 33 m² of land and received the $25,000 payment.";
-  json.mockResolvedValueOnce({data:{verdicts:[{id:"yes",verdict:"states",proof:[
-    {fact:positive, selector:"section:11654",quote:positive,effect:"recorded_fact",instrument:null,readings:[]},
-  ]}]}});
-  const result = await checkCitations([
-    question("sale", "In 2020 Council sold 33 m² of land for $25,000.", "That Council enter into an agreement to sell the subject lands for $25,000. CARRIED."),
-    question("closed", "Council sold the lot.", "That Council close the meeting to consider the acquisition or disposition of land. CARRIED."),
-    question("paid", "The owner paid $25,000.", "The owner will pay $25,000 before the lands can be sold."),
-    question("deposit", "The owner deposited $5,000.", "The deposit may be paid in installments."),
-    question("conditional", "The owner paid $25,000.", "If the owner paid $25,000, the City would transfer title."),
-    question("yes",positive,positive),
-  ]);
-  expect(Object.fromEntries(result)).toEqual({sale:"does_not_state",closed:"does_not_state",paid:"does_not_state",deposit:"does_not_state",conditional:"does_not_state",yes:"states"});
-  expect(JSON.parse(json.mock.calls.at(-1)![0].prompt.split("CASES\n")[1]).map((x: {id:string}) => x.id)).toEqual(["yes"]);
+  const incomplete=vi.fn();
+  const results=await checkCitations(tests,undefined,incomplete);
+  const expected=Object.fromEntries(fixtures.map(([id,,,state])=>[id,state==="completed"||state==="not_claimed"?"states":
+    state==="not_recorded"?"does_not_state":"only_proposes"]));
+  expect(Object.fromEntries(results)).toEqual(expected);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(primaryCalls()).toHaveLength(1);
+  expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(1);
+  expect(JSON.parse(primaryCalls()[0][0].prompt.split("CASES\n")[1])).toHaveLength(fixtures.length);
 });
 
 it("never borrows an item's title for a quote in loose minutes", async () => {
@@ -343,6 +380,7 @@ it("judges directions independently of headline words, clause order and formatti
         effect:"vote_outcome",instrument:null,readings:[]}],
   }))}}));
   tests.at(-1)!.parts[0].identity = [{selector:"section:999/1",heading:"Same numbered bylaw (identity only)",kind:"same_file",passage:second}];
+  mockNoCompletedEvents();
   const incomplete = vi.fn();
   const results = await checkCitations(tests,undefined,incomplete);
   for (const q of positives) expect(results.get(q.id),q.id).toBe("states");
@@ -352,7 +390,7 @@ it("judges directions independently of headline words, clause order and formatti
   const asked = JSON.parse(json.mock.calls[0][0].prompt.split("CASES\n")[1]);
   expect(asked.find((q:any)=>q.id==="direction-2")).toMatchObject({requireProof:true,timeline:{badge:"Passed",narrative:headlines[2]}});
   expect(asked).toHaveLength(tests.length);
-  expect(json).toHaveBeenCalledTimes(2);
+  expect(primaryCalls()).toHaveLength(2);
   expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["no-action","defeated","wrong-quote","identity"]);
 });
 
@@ -364,6 +402,7 @@ it("accepts an independently proved unfamiliar decision formulation, but not a k
     id:q.id,verdict:"states",proof:[{fact:q.claim,selector:"motion:1",quote:q.passages[0].passage.split(" | ")[0],
       effect:"adopted",instrument:"Bylaw 1891",readings:[]}],
   }))}}));
+  mockNoCompletedEvents();
   const results=await checkCitations([q("unrecognized","That Council complete the legislative process on Bylaw No. 1891."),
     q("first","That Council give Bylaw No. 1891 first reading."),q("proposed","That Council consider adopting Bylaw No. 1891.")]);
   expect(Object.fromEntries(results)).toEqual({unrecognized:"states",first:"does_not_state",proposed:"only_proposes"});
@@ -406,9 +445,10 @@ it("recognizes short printed outcomes, including a defeated or withdrawn directi
       quote:q.id,effect:"vote_outcome",instrument:null,readings:[]},
       ...(q.timeline?[{fact:q.timeline.narrative,selector:"motion:1",quote:q.id,effect:"vote_outcome",instrument:null,readings:[]}]:[])],
   }))}}));
+  mockNoCompletedEvents();
   const result = await checkCitations(tests);
   expect(Object.fromEntries(result)).toEqual({DEFEATED:"states",WITHDRAWN:"states",TABLED:"states",CARRIED:"states","NOT CARRIED":"does_not_state"});
-  expect(json).toHaveBeenCalledTimes(1);
+  expect(primaryCalls()).toHaveLength(1);
 });
 
 it("repairs a missing exact proof once instead of changing a substantive finding", async () => {
@@ -418,6 +458,7 @@ it("repairs a missing exact proof once instead of changing a substantive finding
   json.mockResolvedValueOnce({data:{verdicts:[{id:"repair",verdict:"states",proof:[]},{id:"no",verdict:"does_not_state",proof:[]}]}})
     .mockResolvedValueOnce({data:{verdicts:[{id:"repair",verdict:"states",
       proof:[{fact:quote,selector:"quoted_record",quote,effect:"proposal",instrument:null,readings:[]}]}]}});
+  mockNoCompletedEvents();
   const incomplete = vi.fn();
   expect(Object.fromEntries(await checkCitations([q("repair"),q("no")],undefined,incomplete))).toEqual({repair:"states",no:"does_not_state"});
   expect(JSON.parse(json.mock.calls[1][0].prompt.split("CASES\n")[1]).map((c:{id:string})=>c.id)).toEqual(["repair"]);
@@ -440,6 +481,103 @@ it("requires proof of the badge and the narrative from the main vote, not a sepa
     [[fact,{...badge,selector:"motion:1"}],"does_not_state"], [[fact,badge],"states"],
   ] as const) {
     json.mockReset().mockResolvedValue({data:{verdicts:[{id:"x",verdict:"states",proof}]}});
+    mockNoCompletedEvents();
     expect((await checkCitations([q])).get("x")).toBe(expected);
   }
+});
+
+it("batches completion review once and sends shared primary excerpts once, not the property corpus",async()=>{
+  json.mockReset();
+  const quote = "Staff reported that the deed had been registered on June 29. " + "A nearby unrelated report discusses a blueprint. ".repeat(36);
+  const heading = "SECTION 11654 (2020-06-29): Unattached minutes";
+  const q = (id:string) => ({id,claim:"The deed was registered on June 29.",subject:"The deed was registered on June 29.",
+    relation:"supports" as const,property:true,quote:null,record:"OMITTED COMPLETE CORPUS " + "x".repeat(3000),
+    parts:[{ref:"section:11654",selector:"section:11654/1",heading,quote,record:heading+"\n"+quote}]});
+  const questions = Array.from({length:20},(_,i)=>q("claim-"+i));
+  json.mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_completion"){
+      expect(payload.cases).toHaveLength(20);
+      expect(payload.sources).toHaveLength(1);
+      expect(call.prompt).not.toContain("OMITTED COMPLETE CORPUS");
+      return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",events:[
+        {fact:c.claim,state:"completed",source:c.sources[0],quote:"Staff reported that the deed had been registered on June 29."},
+      ]}))}};
+    }
+    return {data:{verdicts:payload.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:c.claim,selector:"section:11654/1",quote:"Staff reported that the deed had been registered on June 29.",
+        effect:"completed_event",instrument:null,readings:[]},
+    ]}))}};
+  });
+  const results=await checkCitations(questions);
+  expect([...results.values()]).toEqual(questions.map(()=> "states"));
+  expect(json.mock.calls).toHaveLength(2);
+  const [primary,completion]=json.mock.calls.map(([call])=>call.prompt.length);
+  expect(completion).toBeLessThan(primary/3);
+  console.log("20 shared-source completion checks: 1 citation batch / 1 completion batch; primary prompt",primary,"characters, completion",completion,"characters.");
+});
+
+it("rejects missing or cross-question completion evidence and retries only unfinished findings",async()=>{
+  json.mockReset();
+  const heading="SECTION 200 (2020-06-29): Unattached minutes";
+  const q=(id:string,quote:string)=>({id,claim:"The buyer received title.",subject:"The buyer received title.",property:true,
+    relation:"supports" as const,record:"",quote:null,parts:[{ref:"section:"+id,heading,quote,record:heading+"\n"+quote}]});
+  const cases=[q("1","Staff confirmed that the buyer received title yesterday."),
+    q("2","That Council enter into an agreement to transfer title. CARRIED.")];
+  const controller=new AbortController();
+  let independent=0;
+  json.mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName!=="property_completion")return {data:{verdicts:payload.map((c:any)=>({
+      id:c.id,verdict:"states",proof:[{fact:c.claim,selector:c.passages[0].ref,quote:c.passages[0].passage,
+        effect:"recorded_fact",instrument:null,readings:[]}],
+    }))}};
+    independent++;
+    if(independent===2){
+      expect(payload.cases.map((c:any)=>c.id)).toEqual(["2"]);
+      controller.abort();
+      throw new Error("timeout");
+    }
+    const first=payload.sources[0];
+    return {data:{findings:payload.cases.map((c:any)=>({id:c.id,classification:"completed_events",
+      events:[{fact:c.claim,state:"completed",source:first.id,quote:first.passage}]}))}};
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(cases,controller.signal,incomplete))).toEqual({"1":"states","2":"does_not_state"});
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["2"]);
+  expect(primaryCalls()).toHaveLength(1);
+  expect(independent).toBe(2);
+});
+
+it("requires each independently declared completed event and doesn't let a vote result stand in for completion",async()=>{
+  json.mockReset();
+  const quote="Staff received the signed deed on June 29. Council authorized disbursement of $25,000. CARRIED.";
+  const heading="SECTION 100 (2020-06-29): Unattached minutes";
+  const claim="The deed was received and the $25,000 was paid.";
+  const q={id:"settlement",claim,property:true,relation:"supports" as const,record:"",quote:null,
+    parts:[{ref:"section:100",heading,quote,record:heading+"\n"+quote}]};
+  const first={data:{verdicts:[{id:q.id,verdict:"states",proof:[
+    {fact:"The deed was received",selector:"section:100",quote:"Staff received the signed deed on June 29.",effect:"completed_event",instrument:null,readings:[]},
+    {fact:"the $25,000 was paid",selector:"section:100",quote:"Council authorized disbursement of $25,000.",effect:"completed_event",instrument:null,readings:[]},
+  ]}]}};
+  json.mockImplementation(async call=>{
+    if(call.schemaName!=="property_completion")return first;
+    // The second judge misses the payment claim entirely. A valid deed
+    // finding cannot silently certify the additional transaction.
+    return {data:{findings:[{id:q.id,classification:"completed_events",events:[
+      {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
+    ]}]}};
+  });
+  const incomplete=vi.fn();
+  expect((await checkCitations([q],undefined,incomplete)).get(q.id)).toBe("does_not_state");
+  expect(incomplete).toHaveBeenCalledWith(q.id);
+  expect(json.mock.calls.filter(([c])=>c.schemaName==="property_completion")).toHaveLength(2);
+  json.mockReset().mockImplementation(async call=>{
+    if(call.schemaName!=="property_completion")return first;
+    return {data:{findings:[{id:q.id,classification:"completed_events",events:[
+      {fact:"The deed was received",state:"completed",source:"e1",quote:"Staff received the signed deed on June 29."},
+      {fact:"the $25,000 was paid",state:"completed",source:"e1",quote:"CARRIED"},
+    ]}]}};
+  });
+  expect((await checkCitations([q])).get(q.id)).toBe("does_not_state");
 });
