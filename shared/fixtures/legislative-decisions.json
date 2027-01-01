@@ -555,11 +555,44 @@
           "result": "CARRIED UNANIMOUSLY"
         }
       ]
+    },
+    {
+      "name": "Minutes of 2013 to 2016 are stored as Markdown and print the outcome in bold mixed case (section 42150)",
+      "text": "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**\n\n### k) Bylaw No. 1597\n\n“Langford Zoning Bylaw, Amendment No. 440, (3416 Hazelwood Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council adopt Bylaw No. 1597.\n\n**Carried.**",
+      "expect": [
+        {
+          "body": "That Council adopt Bylaw No. 1596.",
+          "result": "CARRIED"
+        },
+        {
+          "body": "That Council adopt Bylaw No. 1597.",
+          "result": "CARRIED"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: a mixed-case outcome alone on its line, and a bold defeat",
+      "text": "Moved by: Councillor Wade\nSeconded by: Acting Mayor Seaton\n\nThat Council give Bylaw No. 1500 first reading.\n\nCarried Unanimously.  \n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Seaton\n\nThat Council adopt Bylaw No. 1501.\n\n**Defeated.**",
+      "expect": [
+        {
+          "body": "That Council give Bylaw No. 1500 first reading.",
+          "result": "CARRIED UNANIMOUSLY"
+        },
+        {
+          "body": "That Council adopt Bylaw No. 1501.",
+          "result": "DEFEATED"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic: the same words in a sentence are not outcomes, in bold or at the start of a line",
+      "text": "That Council adopt Bylaw No. 1502.\nCarried interest on the loan was discussed. The motion was **carried over** to November, and the earlier bylaw, Defeated in 2014, was not revived.\n**Carried forward** from the 2014 budget.\nNot Carried over from the last meeting.",
+      "expect": []
     }
   ],
   "records": [
     {
-      "name": "Reconstructed from the review of section 42150: a FIRST READING heading over a carried motion to adopt is a conflict, not an adoption (Bylaw 1596; the motion's words are the minutes', the heading is rebuilt)",
+      "name": "Synthetic, upper-case layout: a FIRST READING heading over a carried motion to adopt is a conflict, not an adoption (Bylaw 1596), and the next bylaw's readings stand",
       "text": "b) BYLAW NO. 1596\n\"Langford Zoning Bylaw, Amendment No. 443, 2015\". (FIRST READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council adopt Bylaw No. 1596.\n\nCARRIED.\n\nc) BYLAW NO. 1608\n\"Langford Zoning Bylaw, Amendment No. 444, (Omnibus No. 43 —Various Amendments to General Regulations), 2015\". (SECOND AND THIRD READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council give Bylaw No. 1608 second and third readings.\n\nCARRIED.",
       "expect": [
         {
@@ -628,6 +661,45 @@
           ],
           "decided": false,
           "conflict": "the heading over this motion says ADOPTION"
+        }
+      ]
+    },
+    {
+      "name": "Section 42150 as stored (October 19, 2015 minutes, Markdown): (First Reading) over carried motions to adopt Bylaws 1596 and 1597. Both were really adopted in 2016",
+      "text": "### j) Bylaw No. 1596\n\n“Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Blackwell  \n**Seconded:** Councillor Wade\n\nThat Council adopt Bylaw No. 1596.\n\n**Carried.**\n\n### k) Bylaw No. 1597\n\n“Langford Zoning Bylaw, Amendment No. 440, (3416 Hazelwood Rd), 2015”.  \n**(First Reading)**\n\n**Moved by:** Councillor Wade  \n**Seconded:** Councillor Blackwell\n\nThat Council adopt Bylaw No. 1597.\n\n**Carried.**",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1596"
+          ],
+          "result": "CARRIED",
+          "decided": false,
+          "conflict": "the heading over this motion says FIRST READING"
+        },
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1597"
+          ],
+          "result": "CARRIED",
+          "decided": false,
+          "conflict": "the heading over this motion says FIRST READING"
+        }
+      ]
+    },
+    {
+      "name": "Synthetic, in the layout of section 41675 (October 7, 2013): a genuine adoption under an (Adoption) heading, with the outcome in bold mixed case (Bylaw 1481)",
+      "text": "### c) Bylaw No. 1481\n\n“Langford Zoning Bylaw, Amendment No. 397, (Omnibus No. 35), 2013”.  \n**(Adoption)**\n\n**Moved by:** Councillor Seaton  \n**Seconded:** Councillor Sifert\n\nThat Council adopt Bylaw No. 1481.\n\n**Carried.**",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 1481"
+          ],
+          "result": "CARRIED",
+          "decided": true,
+          "conflict": null
         }
       ]
     }

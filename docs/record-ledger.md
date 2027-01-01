@@ -47,6 +47,10 @@ uv run python -m pipeline.ledger census --inventory ../../research/data-integrit
 * Consent to another body's bylaw ("consent to the CRD Board adopting Bylaw No. 4719") is kind `consent`. It is never an adoption by Council.
 * Adoption named as a point in time ("after adoption of", "within one year of adoption of") and an agenda amended to add an adoption are not adoptions.
 * Minutes print a stage over each bylaw motion. When the heading and the motion disagree (FIRST READING over "That Council adopt"), the claim carries `conflict`, is not `decided`, and proves neither step.
+* A motion row holds only the motion's words, so it is read under its agenda item's title, which prints the same stage ("… (FIRST READING)").
+* One step recorded twice at a meeting, as a motion row and in the minutes, is one decision. When a heading contradicts either record, the other carries the conflict too. A clean decision at another meeting is never touched: Bylaws 1596 and 1597 keep their 2016 adoptions and lose the October 19, 2015 ones.
+* A bylaw with clean adoptions at two meetings and no heading to contradict either keeps both, and every row says so (`adopted_at_other_meetings` in the census, `other_adoption_dates` in the `decisions` tool). No rule picks the date.
+* An outcome is recognised by how it is printed: upper case (`CARRIED.`), mixed case after "Motion", mixed case in bold (`**Carried.**`, the Markdown minutes of 2013 to 2016), or mixed case alone on its line. The same word inside a sentence is never an outcome.
 * Rules never infer an outcome from a later step, never pick between two Matters, and never read an address as identity.
 
 ## The stored ledger
@@ -122,19 +126,25 @@ jq '{state, not_compared_because, incomplete, page_entries, claims: [.claims[] |
 
 ### Where step 1 stands
 
-The first rules (`legislative-decisions-v1`) ran on production on 2026-12-31 and failed the hand check, so step 2 is held. Of 109 unlinked adoptions, 14 were not adoptions: consents to a CRD bylaw, adoption named as a deadline, and the numbers inside a bylaw's title read as bylaws. One section (42150) printed FIRST READING over a carried motion to adopt. The v2 rules answer each of those cases and are tested on their wording. They have not been run on production.
+The first rules (`legislative-decisions-v1`) ran on production on 2026-12-31 and failed the hand check, so step 2 is held. Of 109 unlinked adoptions, 14 were not adoptions: consents to a CRD bylaw, adoption named as a deadline, and the numbers inside a bylaw's title read as bylaws. One section (42150) printed FIRST READING over a carried motion to adopt.
 
-Before step 2, rerun the census with v2 and check:
+The v2 rules ran on 2027-01-01: 89 unlinked adoptions, 553 attached, 39 consents held back, 5 heading conflicts, 14 bylaws with more than one adoption date. The consent cases were gone. Section 42150 was still missed, and Bylaws 1596 and 1597 were reported as adopted on October 19, 2015 beside their real 2016 adoptions. The reader found no motion in the Markdown minutes of those years, which print `**Carried.**`, and motion rows 7188 and 7189 were never compared with their item titles.
+
+The v3 rules read that layout, read motion rows under their item's title, and spread a conflict to the other record of the same step. They are tested on the stored text of section 42150 and have not been run on production. Expect the conflict count to rise and the multi-date count to fall.
+
+Before step 2, rerun the census with v3 and check:
 
 ```bash
-jq '.rule_version, .summary.unlinked_adoptions, .summary.guarded, .summary.record_conflicts' /tmp/record-census.json
-jq '.record_conflicts.heading_disagrees_with_motion[:40]' /tmp/record-census.json
+jq '.rule_version, .summary.unlinked_adoptions, .summary.unlinked_adoptions_with_another_adoption_date, .summary.guarded, .summary.record_conflicts' /tmp/record-census.json
+jq '.record_conflicts.heading_disagrees_with_motion[:60] | map({ref, date, instruments, conflict, decided_cleanly_on})' /tmp/record-census.json
+jq '[.unlinked_adoptions[], .review_sample.attached_adoptions[] | select(.instrument == "Bylaw 1596" or .instrument == "Bylaw 1597" or .instrument == "Bylaw 1481")]' /tmp/record-census.json
+jq '.unattached_minutes.totals' /tmp/record-census.json
 jq '.record_conflicts.adopted_at_more_than_one_meeting' /tmp/record-census.json
 jq '.guarded.consent_to_another_body' /tmp/record-census.json
 jq '.review_sample.unlinked_adoptions' /tmp/record-census.json
 ```
 
-The heading rule has no real data behind it in this repository: the parser inventory carries no headings, so its error rate is unknown until the first list above is read by hand.
+The heading rule has one real section behind it in this repository (42150). The parser inventory carries no headings, so its error rate is unknown until the conflict list above is read by hand. The bold and own-line outcome forms will raise `unattached_decisions`; compare the totals with the v2 run.
 
 `MATTER_INVESTIGATOR_SHADOW` stays off. See [matter-investigation.md](matter-investigation.md).
 

@@ -181,3 +181,69 @@ def test_consent_and_adoption_named_as_a_deadline_are_not_unlinked_adoptions():
     assert {r["instrument"] for r in found["unlinked_adoptions"]} == {"Bylaw 2074"}
     assert not found["ambiguous_owner"] and found["summary"]["adoptions_of_instruments_no_matter_names"] == 0
     assert [(g["ref"], g["instruments"]) for g in found["guarded"]["consent_to_another_body"]] == [("motion:3146", ["Bylaw 4719"])]
+
+
+def _october_2015() -> dict:
+    """Section 42150 as stored, and the motion rows for the same two steps (7188, 7189), with a later clean adoption.
+
+    The section text and the motion wording are the record's; the item ids, the 2016 meeting and its date are made up."""
+    shared = json.loads((ROOT / "shared/fixtures/legislative-decisions.json").read_text())
+    corpus = _with_section(next(r["text"] for r in shared["records"] if r["name"].startswith("Section 42150")), day="2015-10-19")
+    corpus["meetings"].append({"id": 9100, "meeting_date": "2016-01-18", "title": "Regular Council", "type": "Regular Council"})
+    for number, motion_id in (("1596", 7188), ("1597", 7189)):
+        matter_id = int(number)
+        corpus["matters"].append({"id": matter_id, "title": f"Bylaw No. {number}", "identifier": f"Bylaw {number}", "status": "Adopted",
+                                  "first_seen": "2015-10-19", "last_seen": "2016-01-18", "merged_into": None, "hidden": False})
+        corpus["agenda_items"] += [
+            {"id": motion_id + 10000, "meeting_id": 9001, "matter_id": matter_id, "item_order": "9", "title": f"Bylaw No. {number} (FIRST READING)"},
+            {"id": motion_id + 20000, "meeting_id": 9100, "matter_id": matter_id, "item_order": "9", "title": f"Bylaw No. {number} (ADOPTION)"}]
+        corpus["motions"] += [
+            {"id": motion_id, "meeting_id": 9001, "agenda_item_id": motion_id + 10000, "result": "CARRIED", "disposition": None,
+             "text_content": f"That Council adopt Bylaw No. {number}."},
+            {"id": motion_id + 500, "meeting_id": 9100, "agenda_item_id": motion_id + 20000, "result": "CARRIED", "disposition": None,
+             "text_content": f"That Council adopt Bylaw No. {number}."}]
+    return corpus
+
+
+def test_section_42150_and_its_motion_rows_are_conflicts_and_the_later_adoption_stands():
+    """The v2 census reported Bylaws 1596 and 1597 as adopted on October 19, 2015 beside their real 2016 adoptions:
+    the reader found no motion in the Markdown minutes (**Carried.**), and the motion rows were never checked."""
+    found = run_census(_october_2015(), load_streets(), today="2027-01-01")
+    conflicts = found["record_conflicts"]["heading_disagrees_with_motion"]
+    assert sorted((c["ref"], c["instruments"][0], c["date"]) for c in conflicts) == [
+        ("motion:7188", "Bylaw 1596", "2015-10-19"), ("motion:7189", "Bylaw 1597", "2015-10-19"),
+        ("section:42150", "Bylaw 1596", "2015-10-19"), ("section:42150", "Bylaw 1597", "2015-10-19")]
+    assert all(c["conflict"] == "the heading over this motion says FIRST READING" and c["decided_cleanly_on"] == ["2016-01-18"] for c in conflicts)
+    # The 2015 date is nowhere an adoption; the 2016 adoption is the only one, filed under its matter.
+    adoptions = found["unlinked_adoptions"] + found["ambiguous_owner"] + found["review_sample"]["attached_adoptions"]
+    assert sorted((r["instrument"], r["date"]) for r in adoptions if r["instrument"] in ("Bylaw 1596", "Bylaw 1597")) == [
+        ("Bylaw 1596", "2016-01-18"), ("Bylaw 1597", "2016-01-18")]
+    assert not found["record_conflicts"]["adopted_at_more_than_one_meeting"]
+    assert not [m for m in found["missing_evidence"]["status_adopted_without_decision"] if m["matter_id"] in (1596, 1597)]
+
+
+def test_a_motion_row_with_a_plain_title_takes_the_conflict_of_the_same_step_in_the_minutes():
+    corpus = _october_2015()
+    for item in corpus["agenda_items"]:
+        item["title"] = item["title"].replace(" (FIRST READING)", "")
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    by_ref = {c["ref"]: c["conflict"] for c in found["record_conflicts"]["heading_disagrees_with_motion"]}
+    assert by_ref["motion:7188"] == "the heading over this motion says FIRST READING (section:42150, the same step at the same meeting)"
+    assert by_ref["section:42150"] == "the heading over this motion says FIRST READING"
+    assert {r["date"] for r in found["review_sample"]["attached_adoptions"] if r["instrument"] == "Bylaw 1596"} == {"2016-01-18"}
+
+
+def test_two_clean_adoption_dates_stay_unsettled_on_every_row():
+    """Without a heading to contradict either, both dates are reported and neither is called the adoption date."""
+    corpus = _october_2015()
+    corpus["sections"] = [s for s in corpus["sections"] if s["id"] != 42150]
+    for item in corpus["agenda_items"]:
+        item["title"] = item["title"].replace(" (FIRST READING)", "")
+        if item["id"] in (17188, 27188):
+            item["matter_id"] = None  # filed under no matter, so the adoption is unlinked
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    twice = {t["instrument"]: [a["date"] for a in t["adoptions"]] for t in found["record_conflicts"]["adopted_at_more_than_one_meeting"]}
+    assert twice["Bylaw 1596"] == ["2015-10-19", "2016-01-18"]
+    rows = [r for r in found["unlinked_adoptions"] if r["instrument"] == "Bylaw 1596"]
+    assert len(rows) == 2 and all(r["adopted_at_other_meetings"] for r in rows)
+    assert found["summary"]["unlinked_adoptions_with_another_adoption_date"] == 2

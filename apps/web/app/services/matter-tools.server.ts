@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readRecord, type RecordHit } from "./record-research.server";
-import { atomicClaims, decisionsIn, instruments, type AtomicClaim } from "./record-decisions.server";
+import { decisionsIn, instruments, motionClaims, type AtomicClaim } from "./record-decisions.server";
 
 const SIZE = 25;
 const textLimit = 24000;
@@ -355,7 +355,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       result(
         db
           .from("motions")
-          .select("id,agenda_item_id,text_content,result,meeting_id,meetings!inner(meeting_date,municipality_id),agenda_items(matter_id)", { count: "exact" })
+          .select("id,agenda_item_id,text_content,result,meeting_id,meetings!inner(meeting_date,municipality_id),agenda_items(matter_id,title)", { count: "exact" })
           .eq("meetings.municipality_id", municipality)
           .textSearch("text_search", term, { type: "plain", config: "english" })
           .order("id")
@@ -386,12 +386,15 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       conditional: claim.conditional,
       // Set when the heading the minutes print over the motion names a different stage. Not proof of either.
       conflict: claim.conflict,
+      // Other dates the records show a clean adoption of the same bylaw on. Not empty means the date is unsettled.
+      other_adoption_dates: [] as string[],
       quote: claim.quote,
     });
     const rows: (ReturnType<typeof row> & { item: string | null; topic: string | null; filed_under_this_topic: boolean })[] = [];
     for (const m of motions.data as any[]) {
       const topic = one(m.agenda_items)?.matter_id ?? null;
-      for (const claim of atomicClaims(m.text_content, m.result))
+      // Read under the item's title, which prints the stage the motion's own words leave out.
+      for (const claim of motionClaims(m.text_content, m.result, one(m.agenda_items)?.title))
         if (claim.instruments.includes(instrument))
           rows.push({
             ...row(claim, { ref: "motion:" + m.id, date: one(m.meetings)?.meeting_date ?? null, meeting: m.meeting_id }),
@@ -411,6 +414,17 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         });
     }
     rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref));
+    // One step recorded twice at a meeting (a motion row and the minutes) is one decision: when a heading
+    // contradicts either record of it, neither is proof.
+    for (const contested of rows.filter((r) => r.conflict))
+      for (const r of rows)
+        if (!r.conflict && r.meeting === contested.meeting && r.kind === contested.kind) {
+          r.conflict = `${contested.conflict} (${contested.ref}, the same step at the same meeting)`;
+          r.decided = false;
+        }
+    // A bylaw is adopted once. Clean adoptions on more than one date are listed on each row and left for a person.
+    const adoptedOn = [...new Set(rows.filter((r) => r.kind === "adopted" && r.decided && r.date).map((r) => r.date!))];
+    for (const r of rows) if (r.kind === "adopted" && r.decided) r.other_adoption_dates = adoptedOn.filter((d) => d !== r.date);
     const totals = { motions: motions.count ?? motions.data.length, minutes: sections.count ?? sections.data.length };
     return {
       instrument,
@@ -418,7 +432,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       ...meta(offset, SIZE, rows.length),
       totals,
       incomplete: totals.motions > cap || totals.minutes > cap,
-      note: "Read by rule from the records listed; each row is one claim with its own quote. Read the ref and cite the record, not this row. A proposal (consider, recommend, direct staff) is not the step it proposes. Kind consent is Council consenting to another body's bylaw, never Council adopting it. A row with a conflict is a record that disagrees with itself and proves neither step. This is not a complete history: nothing here is not evidence that nothing happened.",
+      note: "Read by rule from the records listed; each row is one claim with its own quote. Read the ref and cite the record, not this row. A proposal (consider, recommend, direct staff) is not the step it proposes. Kind consent is Council consenting to another body's bylaw, never Council adopting it. A row with a conflict is a record that disagrees with itself and proves neither step. An adopted row with other_adoption_dates has more than one adoption date in the records: the date is not settled by either row. This is not a complete history: nothing here is not evidence that nothing happened.",
     };
   }
 

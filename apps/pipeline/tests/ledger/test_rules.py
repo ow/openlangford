@@ -69,3 +69,15 @@ def test_signed_dates_are_iso_and_need_a_legible_adoption_line():
 
 def test_text_hash_is_postgres_md5():
     assert text_hash("abc") == "900150983cd24fb0d6963f7d28e17f72"  # select md5('abc')
+
+
+def test_a_motion_row_is_read_under_its_agenda_items_title():
+    """Motions 7188 and 7189: carried rows whose text adopts, under item titles ending (FIRST READING)."""
+    from pipeline.ledger.rules import motion_claims
+    claim, = motion_claims("That Council adopt Bylaw No. 1596.", "CARRIED", 'j) Bylaw No. 1596 "Langford Zoning Bylaw, Amendment No. 439, (734 Latoria Rd), 2015". (FIRST READING)')
+    assert (claim["kind"], claim["decided"], claim["conflict"]) == ("adopted", False, "the heading over this motion says FIRST READING")
+    for title in ("j) Bylaw No. 1596 (ADOPTION)", "BYLAWS", None, "Bylaw No. 1596 (Third Reading and Adoption)"):
+        claim, = motion_claims("That Council adopt Bylaw No. 1596.", "CARRIED", title)
+        assert claim["decided"] and claim["conflict"] is None
+    claim, = motion_claims("That Council give Bylaw No. 1596 first reading.", "CARRIED", "Bylaw No. 1596 (FIRST READING)")
+    assert claim["decided"] and claim["conflict"] is None
