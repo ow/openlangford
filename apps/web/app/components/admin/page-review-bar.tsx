@@ -10,6 +10,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
 import { COVERAGE_LABELS, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
 import { cn } from "../../lib/utils";
+import { FixChanges } from "./fix-changes";
+import { changesSummary } from "../../lib/fix-changes";
 
 type Suggestion = {
   table: string; id: number; kind: "mention" | "related" | "report"; date: string | null; title: string; quote: string | null;
@@ -77,6 +79,7 @@ export function PageReviewBar() {
   const [editing, setEditing] = useState<number | null>(null);
   const [ackPending, setAckPending] = useState<{ token: string; setAside: boolean } | null>(null);
   const [blocked, setBlocked] = useState(false);  // pressed Reviewed with flags still open
+  const [stepSlot, setStepSlot] = useState<HTMLElement | null>(null);  // where FixChanges draws its controls in the bar
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -139,8 +142,10 @@ export function PageReviewBar() {
     autoOpened.current = pathname;
     if (r.review?.status === "fixed") setFixedRun(true);
     // A page checked but not yet reviewed opens too: with nothing found, the panel says all that's left is Reviewed.
-    if (unresolvedFlags(r.review?.ai_flags).length || r.links?.suggestions?.length || r.review?.status === "fixed"
-      || (r.review?.ai_checked_at && !r.review.status)) setOpen(true);
+    // A fix whose changes are drawn on the page stays uncovered: the page is what there is to read.
+    const onPage = r.review?.status === "fixed" && !!r.review.agent_changes?.length;
+    if (!onPage && (unresolvedFlags(r.review?.ai_flags).length || r.links?.suggestions?.length || r.review?.status === "fixed"
+      || (r.review?.ai_checked_at && !r.review.status))) setOpen(true);
   }, [load.data, pathname]);
 
   const loaded = load.data?.path === pathname ? load.data : null;
@@ -178,7 +183,9 @@ export function PageReviewBar() {
   const agreedFound = suggestions.filter((x) => x.agreed).length;
   const agreed = agreedFlags + agreedFound;
   const agreedWhat = agreedFound ? ` (${agreedFlags} ${agreedFlags === 1 ? "flag" : "flags"}, ${agreedFound} found ${agreedFound === 1 ? "entry" : "entries"})` : "";
-  useHighlights(flags, open, review?.status === "fixed" || (stayed && review?.status === "reviewed"));
+  // After a fix the page shows each change where it sits (FixChanges); without that record, the old green outline.
+  const fixChanges = (review?.status === "fixed" || review?.status === "needs_work") && review.agent_changes?.length ? review.agent_changes : null;
+  useHighlights(flags, open, !review?.agent_changes?.length && (review?.status === "fixed" || (stayed && review?.status === "reviewed")));
   // Fix keeps its request open until the agent is done, so a pending Fix counts as the agent working.
   // The save request can outlive the page it was sent from (Fix waits for the agent, and you may move on): only a
   // request for this page counts as this page's.
@@ -197,7 +204,7 @@ export function PageReviewBar() {
   useEffect(() => { if (save.state === "idle" && save.data?.ok) revalidator.revalidate(); }, [save.state, save.data]);  // eslint-disable-line react-hooks/exhaustive-deps
   const lastStatus = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (lastStatus.current === "fixing" && review?.status && review.status !== "fixing") { revalidator.revalidate(); setOpen(true); }
+    if (lastStatus.current === "fixing" && review?.status && review.status !== "fixing") { revalidator.revalidate(); setOpen(!review.agent_changes?.length); }
     lastStatus.current = review?.status;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [review?.status]);
@@ -283,7 +290,10 @@ export function PageReviewBar() {
     await load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`);
     setDeciding(null);
   })().finally(() => setDeciding(null)));
-  const tool = "grid h-11 w-10 shrink-0 place-items-center rounded-full transition-colors hover:bg-zinc-100 active:bg-zinc-200";
+  // With a fix's changes on the page, the bar also steps through them (FixChanges draws those controls into
+  // stepSlot): the check's label gives way to a checkmark and the icons sit closer, so it stays one short bar.
+  const stepping = fixChanges && !fixing ? fixChanges : null;
+  const tool = cn("grid h-11 shrink-0 place-items-center rounded-full transition-colors hover:bg-zinc-100 active:bg-zinc-200", stepping ? "w-8" : "w-10");
   const count = open_ + suggestions.length;
   const canExpand = !failedCheck && !!(review?.ai_checked_at || suggestions.length || review?.agent_note || fixing || review?.status === "fixed");
   const issueLabel = agreed ? `Fix ${agreed}` : review?.status !== "needs_work" ? "Needs work" : review.note ? "Fix again" : "Add issue";
@@ -307,6 +317,8 @@ export function PageReviewBar() {
   const spinner = (intent: string) => pending === intent ? <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin align-[-2px]" /> : null;
 
   return (
+    <>
+    {stepping && <FixChanges changes={stepping} path={pathname} slot={stepSlot} hidden={open} />}
     <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 flex flex-col items-start gap-2 sm:right-auto print:hidden" aria-label="Page review (staff)">
       {open && !checking && (review?.ai_checked_at || links || review?.agent_note || editing === -1 || ackPending) && (
         <div ref={panel} className="max-h-[60vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-surface p-4 text-sm shadow-lg sm:w-[26rem]">
@@ -360,7 +372,15 @@ export function PageReviewBar() {
                     {review.status === "fixing" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
                     {{ fixed: "The agent fixed this page", needs_work: "The agent couldn't fix this page", fixing: "The agent is working" }[review.status]} · {reviewTime(review.agent_at)}
                   </div>
-                  <p className="whitespace-pre-line text-zinc-800">{review.agent_note}</p>
+                  {fixChanges && review.status !== "fixing" ? (
+                    <>
+                      <p className="text-zinc-800">{changesSummary(fixChanges)}. Each one is marked on the page.</p>
+                      <details className="mt-1 text-xs text-zinc-600">
+                        <summary className="cursor-pointer font-medium">Full report</summary>
+                        <p className="mt-1 whitespace-pre-line">{review.agent_note}</p>
+                      </details>
+                    </>
+                  ) : <p className="whitespace-pre-line text-zinc-800">{review.agent_note}</p>}
                   {review.status === "fixed" && (
                     <div className="mt-2 flex flex-wrap gap-2 text-xs">
                       {/* Flags or found entries nobody has rated yet must be answered first: then the next step is
@@ -686,15 +706,18 @@ export function PageReviewBar() {
         <TopicEditDialog open={editOpen} onOpenChange={setEditOpen} path={pathname}
           onSaved={() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`)} />
       )}
-      {/* Size to content while keeping the arrow anchored as the status changes. */}
-      <div className="pointer-events-none flex w-[268px] max-w-full justify-end">
+      {/* On a phone the bar is docked to the whole bottom edge (the margins undo the container's insets): what the
+          page is at sits on the left, the actions on the right. From sm up it is a pill sized to its content, with
+          the arrow anchored as the status changes. */}
+      <div data-review-dock className="pointer-events-none -mx-3 -mb-[max(1rem,env(safe-area-inset-bottom))] flex w-[calc(100%+1.5rem)] justify-end sm:mx-0 sm:mb-0 sm:w-fit sm:min-w-[min(268px,100%)] sm:max-w-full">
       <div role="group" aria-label="Page review controls" className={cn(
-        "pointer-events-auto flex max-w-full items-center rounded-full bg-surface pl-1 text-sm font-medium text-zinc-700 ring-1 ring-black/10",
-        "shadow-[0_3px_14px_rgba(15,36,40,0.12),0_12px_36px_rgba(15,36,40,0.08)]",
+        "pointer-events-auto flex w-full items-center border-t border-zinc-200 bg-surface px-2 pb-[env(safe-area-inset-bottom)] text-sm font-medium text-zinc-700",
+        "shadow-[0_-2px_12px_rgba(15,36,40,0.06)] sm:w-auto sm:max-w-full sm:rounded-full sm:border-0 sm:pb-0 sm:pl-1 sm:pr-0 sm:ring-1 sm:ring-black/10",
+        "sm:shadow-[0_3px_14px_rgba(15,36,40,0.12),0_12px_36px_rgba(15,36,40,0.08)]",
         "[&_button]:disabled:opacity-50 [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-brand-600",
       )}>
         {inQueue || checking ? (
-          <span role="status" className="flex h-11 shrink-0 items-center gap-1.5 px-2 text-brand-800">
+          <span role="status" className="mr-auto flex h-11 shrink-0 items-center gap-1.5 px-2 text-brand-800 sm:mr-0">
             {checkStatus === "running" ? <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
             <span className="[text-box:trim-both_cap_alphabetic]">
               {checkStatus === "running" ? "Checking…" : inQueue ? "Queued" : "Queueing…"}
@@ -702,10 +725,24 @@ export function PageReviewBar() {
           </span>
         ) : (
           <>
+            {stepping ? (
+              <>
+                <span ref={setStepSlot} className="contents" />
+                {/* Looks good in one press when nothing is left over; otherwise the panel says what is (amber dot). */}
+                <Tip label={unrated > 0 || open_ > 0 ? "Looks good… (something is still open)" : "Looks good"}>
+                  <button type="button" disabled={busy} aria-label="Looks good" onClick={() => (unrated > 0 || (open_ > 0 && review?.status === "fixed") ? setOpen(true) : markReviewed())}
+                    className={cn(tool, "relative ml-auto text-emerald-700 sm:ml-0")}>
+                    {pending === "reviewed" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-5" />}
+                    {(unrated > 0 || open_ > 0) && <span aria-hidden="true" className="absolute right-1 top-2 size-1.5 rounded-full bg-amber-500" />}
+                  </button>
+                </Tip>
+              </>
+            ) : (
+            <>
             <Tip label={checkHint}>
               <button type="button" disabled={busy} aria-expanded={canExpand ? open : undefined}
                 onClick={() => canExpand ? setOpen(!open) : submit("check")}
-                className={cn("flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50",
+                className={cn("mr-auto flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50 sm:mr-0",
                   failedCheck ? "text-red-700" : review?.ai_checked_at && !count && (coverage === "incomplete" || coverage === "unverified") ? "text-amber-800" : "text-brand-800")}>
                 {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
@@ -714,8 +751,10 @@ export function PageReviewBar() {
                 {!!count && !failedCheck && <span className="rounded-full bg-brand-700 px-1.5 text-xs font-semibold leading-5 text-white">{count > 99 ? "99+" : count}</span>}
               </button>
             </Tip>
-            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-zinc-200" />
-            {!fixing && review?.status !== "fixed" && (
+            <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-zinc-200 sm:block" />
+            </>
+            )}
+            {!stepping && !fixing && review?.status !== "fixed" && (
               <Tip label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}>
                 <button type="button" disabled={busy} aria-label={review?.status === "reviewed" ? "Undo review" : "Mark reviewed"}
                   onClick={() => review?.status === "reviewed" ? submit("clear") : markReviewed()}
@@ -747,6 +786,7 @@ export function PageReviewBar() {
                 className="w-56 rounded-2xl border-zinc-200 p-1.5 shadow-xl [&_[role=menuitem]]:min-h-11 [&_[role=menuitem]]:gap-3 [&_[role=menuitem]]:rounded-xl">
                 <DropdownMenuItem asChild><a href="/admin/reviews"><ListChecks />All reviews</a></DropdownMenuItem>
                 {failedCheck && review?.ai_checked_at && <DropdownMenuItem onSelect={() => setOpen(true)}><CheckCheck />Previous check</DropdownMenuItem>}
+                {stepping && <DropdownMenuItem onSelect={() => setOpen(true)}><Wrench />Fix report and flags</DropdownMenuItem>}
                 {links && edited && <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                   <Pencil />Edit this page
                   {!!(edited.newEntries || edited.photos) && <span className="ml-auto text-xs text-amber-700">{edited.newEntries ? `${edited.newEntries} new` : "Photos"}</span>}
@@ -783,5 +823,6 @@ export function PageReviewBar() {
       </p>}
       {save.data?.error && savedHere && <p className="order-first rounded-xl bg-surface px-3 py-2 text-xs text-red-700 shadow">{save.data.error}</p>}
     </div>
+    </>
   );
 }

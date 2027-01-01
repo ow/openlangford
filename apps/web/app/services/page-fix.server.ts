@@ -15,6 +15,7 @@ import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, FOLD_AMENDED_FIELDS, FOLD_AMEND
   unlinkAddress, writeEntryText } from "./fix-ops.server";
 import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation, type Investigation } from "./fix-investigation.server";
 import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel, type RecheckVerdicts } from "../lib/page-recheck";
+import { pageChanges, pageSnapshot, type AgentChange } from "../lib/fix-changes";
 import { sameSiteTopics } from "./properties";
 import { logStaffAction } from "./staff.server";
 import { rewriteSummaries } from "./topic-summaries.server";
@@ -360,9 +361,12 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     supabase.from("page_reviews").update({ agent_note: text, agent_at: new Date().toISOString() }).eq("path", path).eq("status", "fixing")
       .then(({ error }) => { if (error) console.error("[page-fix] progress:", error.message); });
   };
-  const finish = async (status: "fixed" | "needs_work", agent_note: string, flags?: PageFlag[]) => {
+  // `changes` replaces the last run's record every time: a run that changed nothing must not leave the previous
+  // run's edits marked on the page as its own.
+  const finish = async (status: "fixed" | "needs_work", agent_note: string, flags?: PageFlag[], changes: AgentChange[] = []) => {
     await supabase.from("page_reviews").update({
-      status, agent_note, agent_at: new Date().toISOString(), ...(flags ? { ai_flags: await withStaffRatings(flags) } : {}),
+      status, agent_note, agent_at: new Date().toISOString(), agent_changes: changes.length ? changes : null,
+      ...(flags ? { ai_flags: await withStaffRatings(flags) } : {}),
     }).eq("path", path);
   };
   try {
@@ -373,7 +377,10 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     if (!matterId) return finish("needs_work", "The agent fixes topic and meeting pages so far. This one needs a person.");
     // Read before accepting suggestions: a stale review can point at a topic merged since the browser loaded it.
     // Never apply the old page's approved edits to the surviving page.
-    let page = readPage(await renderPage(origin, path));
+    const beforeHtml = await renderPage(origin, path);
+    let page = readPage(beforeHtml);
+    // The page as it read before this run wrote anything: what each change is shown against afterwards.
+    const beforeFix = pageSnapshot(beforeHtml, page);
     // Entries the search found that staff rated 👍: added first, so the plan (and the one summary rewrite) sees them.
     const agreedFound = (await listSuggestions(supabase, matterId).catch(() => [] as Suggestion[])).filter((x) => x.agreed);
     if (!agreed.length && !row?.note && !agreedFound.length) {
@@ -591,6 +598,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const left: string[] = [];
     const fixedKeys = new Set<string>();
     const blockedKeys = new Set<string | null>();
+    const blockedWhy = new Map<string | null, string>();  // why an entry was left as it was, for the note on the page
     // Entries taken off the page. A rewritten entry is fixed but still there, so a later remove_entry still applies.
     const removed = new Set<string>();
     const moves: { item_id: number; to_matter_id: number | null; refile?: boolean; reason: string }[] = [];
@@ -622,6 +630,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       const authorized = pair ? pair.every(id => pairProofs.has(id)) : actionProofs.get(String(stepIndex)) === "states";
       if (factualActions.has(step.action) && !authorized) {
         blockedKeys.add(step.key ?? null);
+        blockedWhy.set(step.key ?? null, "No verified record evidence establishes this correction. Find the source.");
         left.push(`${step.reason} (no verified record evidence establishes this correction; find the source, no change made)`);
         continue;
       }
@@ -631,6 +640,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         f.research?.verified !== true && f.research?.verdict !== "supported");
       if (unresolvedEvidence && !factualActions.has(step.action) && !["cannot_fix", "accept_suggestion"].includes(step.action)) {
         blockedKeys.add(step.key ?? null);
+        blockedWhy.set(step.key ?? null, "The source was not verified.");
         left.push(`${step.reason} (source not verified; no change made)`);
         continue;
       }
@@ -696,6 +706,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
           && step.keep_key?.startsWith("agenda-") && onPage.has(step.keep_key) && step.keep_key !== step.key) {
         if (!await proveAgendaDuplicate(supabase, itemId(step.key), itemId(step.keep_key))) {
           blockedKeys.add(step.key);
+          blockedWhy.set(step.key, "The kept entry does not demonstrably preserve the same recorded motions and documents.");
           left.push(`${step.reason} (the kept entry does not demonstrably preserve the same recorded motions and documents; no change made)`);
         } else {
           hidden[String(itemId(step.key))] = { keep: itemId(step.keep_key), reason: step.reason.slice(0, 300), by: requester.id, at: new Date().toISOString() };
@@ -1096,6 +1107,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         const count = `${refiles.length} ${refiles.length === 1 ? "item" : "items"}`;
         await supabase.from("page_reviews").update({
           ai_flags: await withStaffRatings(updated), agent_at: new Date().toISOString(),
+          // The worker finishes this run with a text report only: don't leave an earlier run's changes marked.
+          agent_changes: null,
           agent_note: [done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : "",
             left.length ? `Needs a person:\n${left.map((d) => `• ${d}`).join("\n")}` : "",
             `Still to do, on the pipeline worker: re-file ${count} the way new meetings are filed (no listed topic fits), then rewrite the summaries they leave and join.`]
@@ -1193,7 +1206,21 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     ].filter(Boolean).join("\n\n");
     // Only waiting on records: nothing for a person to do now, so the page isn't sent back as needing work.
     // A fix the re-check found not holding sends the page back as needing work (its flag is open again).
-    await finish(!recheckFailed && !blockedKeys.size && (done.length || ((waiting.length || answered.length) && !left.length)) ? "fixed" : "needs_work", note, finalFlags);
+    // What this run did, slot by slot, for the page to show in place. Only the entries the run acted on are compared,
+    // so an edit someone else made meanwhile is never shown as the agent's. Best effort: the report above stands alone.
+    let changes: AgentChange[] = [];
+    try {
+      const touched = new Set<string | null>([...fixedKeys, ...removed, ...blockedKeys, ...added.flatMap((a) => (a.key ? [a.key] : []))]);
+      if (summaryNotes.length || rewrote.length) touched.add(null);
+      if (touched.size) {
+        const afterHtml = await renderPage(origin, path);
+        const refs = new Map(agreed.flatMap((f) => (f.research?.verified && f.research.ref ? [[f.key, f.research.ref] as const] : [])));
+        changes = pageChanges(beforeFix, pageSnapshot(afterHtml, readPage(afterHtml)), touched, blockedWhy, refs);
+      }
+    } catch (error) {
+      console.error("[page-fix] change record failed:", error instanceof Error ? error.message : error);
+    }
+    await finish(!recheckFailed && !blockedKeys.size && (done.length || ((waiting.length || answered.length) && !left.length)) ? "fixed" : "needs_work", note, finalFlags, changes);
   } catch (error) {
     if (error instanceof PageMovedError) {
       await finish("needs_work", "This topic was merged into another page. Review the current timeline there before applying any fixes.");

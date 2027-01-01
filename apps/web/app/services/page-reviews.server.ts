@@ -5,7 +5,7 @@ import { todayKey } from "../lib/pipeline-status";
 
 export type { PageReview, PageReviewStatus } from "../lib/page-review-types";
 
-const COLUMNS = "path, kind, title, status, note, reviewed_at, ai_flags, ai_page_issue, ai_summary, ai_entries, ai_checked_at, agent_note, agent_at, internal_note, internal_note_at";
+const COLUMNS = "path, kind, title, status, note, reviewed_at, ai_flags, ai_page_issue, ai_summary, ai_entries, ai_checked_at, agent_note, agent_at, agent_changes, internal_note, internal_note_at";
 
 /** The page a review is about: its path alone, no query string or trailing slash ("/matters/x"). */
 export function reviewPath(value: string | null | undefined): string | null {

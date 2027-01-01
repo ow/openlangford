@@ -812,3 +812,8 @@ body {
 .dark .maplibregl-ctrl-attrib a { color: var(--color-zinc-600); }
 .dark .maplibregl-ctrl-group button + button { border-top-color: var(--color-zinc-200); }
 .dark .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+
+/* Staff review bar, docked to the bottom edge on a phone (components/admin/page-review-bar.tsx): the page ends above it. */
+@media (width < 40rem) {
+  body:has([data-review-dock]) { padding-bottom: calc(2.75rem + env(safe-area-inset-bottom)); }
+}

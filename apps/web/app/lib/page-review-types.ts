@@ -1,4 +1,5 @@
 /** Shared by the admin review bar (browser) and the page review and check services (server). */
+import type { AgentChange } from "./fix-changes";
 export type PageReviewStatus = "reviewed" | "needs_work" | "fixing" | "fixed";
 export type FlagProblem = "unclear_why" | "generic_text" | "different_story" | "duplicate" | "wrong_detail" | "unsupported" | "editor_issue" | "page_issue";
 export type FlagVerdict = "agree" | "disagree";
@@ -63,6 +64,8 @@ export type PageReview = {
   ai_checked_at: string | null;
   agent_note: string | null;
   agent_at: string | null;
+  /** What the last fix did, slot by slot, drawn on the page for staff (lib/fix-changes.ts). */
+  agent_changes?: AgentChange[] | null;
   /** Staff's own note on the page, for whoever reviews it next; never public. */
   internal_note?: string | null;
   internal_note_at?: string | null;

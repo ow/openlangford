@@ -1192,6 +1192,7 @@ export interface Organizations {
 
 export interface PageReviews {
   agent_at: Timestamp | null;
+  agent_changes: Json | null;
   agent_note: string | null;
   ai_checked_at: Timestamp | null;
   ai_entries: number | null;
