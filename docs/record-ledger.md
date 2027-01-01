@@ -64,7 +64,9 @@ A rebuild must name its meetings. There is no rebuild of everything. It replaces
 
 **Stale claims.** Each claim stores a hash of the text it was read from. `record_claims_current.is_current` is false the moment the motion, minutes section or bylaw text changes, and `matter_record_claims` shows only current claims. A rule change bumps `RULE_VERSION`, which changes every claim key, so a rebuild replaces old rows instead of mixing versions.
 
-**Conflicts.** A signed date that differs from the minutes is kept as two claims with two sources. Nothing picks a winner.
+**Conflicts.** A signed date that differs from the minutes is kept as two claims with two sources. Nothing picks a winner. A step whose heading in the minutes contradicts its motion is stored with `conflict` set and `decided` false, and the table refuses a conflicted claim marked decided. Consent to another body's bylaw is stored as kind `consent`.
+
+**Held.** This migration is not to be merged yet. The v1 rules failed the hand check on production (see Rollout order), and nothing should be stored until the v2 census passes one.
 
 ## Aliases and links are proposals
 

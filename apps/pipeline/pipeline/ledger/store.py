@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pipeline.ingestion.matter_matching import identifying, matter_identifiers, parse_compound_identifier
 from pipeline.ledger.census import run_census, visible
 from pipeline.ledger.corpus import load_streets
-from pipeline.ledger.rules import FAILED, PASSED, RULE_VERSION, atomic_claims, decision_blocks, signed_claims, text_hash
+from pipeline.ledger.rules import FAILED, PASSED, RULE_VERSION, atomic_claims, block_claims, decision_blocks, signed_claims, text_hash
 
 WRITE_FLAG = "RECORD_LEDGER_WRITES"
 
@@ -49,7 +49,7 @@ def desired_claims(corpus: dict, *, bylaws: bool = False) -> list[dict]:
             "municipality_id": city, "meeting_id": meeting_id, "motion_id": motion_id, "document_section_id": section_id,
             "bylaw_id": None, "kind": claim["kind"], "proposes": claim["proposes"], "stages": claim["stages"],
             "result": claim["result"], "decided": claim["decided"], "conditional": claim["conditional"],
-            "event_date": dates[meeting_id], "date_kind": kind, "quote": claim["quote"], "source_offset": offset,
+            "conflict": claim.get("conflict"), "event_date": dates[meeting_id], "date_kind": kind, "quote": claim["quote"], "source_offset": offset,
             "source_hash": source_hash, "rule_version": RULE_VERSION, "instruments": claim["instruments"],
             "claim_key": _key(RULE_VERSION, "motion" if motion_id else "section", motion_id or section_id, offset,
                               claim["start"], claim["kind"], claim["instruments"], claim["stages"]),
@@ -62,7 +62,8 @@ def desired_claims(corpus: dict, *, bylaws: bool = False) -> list[dict]:
     for section in corpus.get("sections", []):
         digest = text_hash(section.get("section_text") or "")
         for block in decision_blocks(section.get("section_text")):
-            for claim in atomic_claims(block["body"], block["result"]) if block["body"] else []:
+            # Read under the heading the minutes print over the motion; a contradicted step is stored as a conflict.
+            for claim in block_claims(block) if block["body"] else []:
                 add(claim, meeting_id=section["meeting_id"], section_id=section["id"], offset=block["start"], source_hash=digest)
     for bylaw in corpus.get("bylaws", []) if bylaws else []:
         number = str(bylaw.get("bylaw_number") or "").strip()
@@ -72,7 +73,7 @@ def desired_claims(corpus: dict, *, bylaws: bool = False) -> list[dict]:
             rows.append({
                 "municipality_id": city, "meeting_id": None, "motion_id": None, "document_section_id": None,
                 "bylaw_id": bylaw["id"], "kind": line["kind"], "proposes": None, "stages": line["stages"], "result": None,
-                "decided": line["kind"] == "signed_adoption", "conditional": False, "event_date": line["date"],
+                "decided": line["kind"] == "signed_adoption", "conditional": False, "conflict": None, "event_date": line["date"],
                 "date_kind": "signed", "quote": line["quote"], "source_offset": None,
                 "source_hash": text_hash(bylaw.get("full_text") or ""), "rule_version": RULE_VERSION,
                 "instruments": [f"Bylaw {number}"],
@@ -94,7 +95,7 @@ def desired_matter_instruments(corpus: dict) -> list[tuple[int, str, str]]:
 
 
 _COLUMNS = ("municipality_id", "claim_key", "meeting_id", "motion_id", "document_section_id", "bylaw_id", "kind", "proposes",
-            "stages", "result", "decided", "conditional", "event_date", "date_kind", "quote", "source_offset",
+            "stages", "result", "decided", "conditional", "conflict", "event_date", "date_kind", "quote", "source_offset",
             "source_hash", "rule_version")
 
 

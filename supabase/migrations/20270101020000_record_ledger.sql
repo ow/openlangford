@@ -18,12 +18,16 @@ CREATE TABLE public.record_claims (
     motion_id bigint REFERENCES public.motions(id) ON DELETE CASCADE,
     document_section_id bigint REFERENCES public.document_sections(id) ON DELETE CASCADE,
     bylaw_id bigint REFERENCES public.bylaws(id) ON DELETE CASCADE,
+    -- 'consent' is Council consenting to another body's bylaw (a CRD bylaw). It is never an adoption by Council.
     kind text NOT NULL CHECK (kind = ANY (ARRAY['proposed', 'reading', 'adopted', 'rescinded', 'repealed', 'issued',
-        'renewed', 'condition', 'signed_reading', 'signed_adoption'])),
+        'renewed', 'consent', 'condition', 'signed_reading', 'signed_adoption'])),
     proposes text,                                -- for kind 'proposed': the step it proposes ('adopted', 'reading', ...)
     stages text[] NOT NULL DEFAULT '{}',          -- readings: first, second, third
     result text,                                  -- the printed outcome: CARRIED, DEFEATED, ...
     decided boolean NOT NULL,                     -- a carried, unconditional action that is not merely proposed
+    -- The minutes disagree with themselves about this step: the heading over the motion prints another stage
+    -- (FIRST READING over "That Council adopt"). Kept for an editor to settle; never a decision.
+    conflict text,
     conditional boolean NOT NULL DEFAULT false,   -- the action depends on a condition (its own 'condition' row)
     event_date date NOT NULL,
     -- What event_date is: the day a proposal carried, the day the action itself carried or was defeated, the date
@@ -35,7 +39,8 @@ CREATE TABLE public.record_claims (
     source_hash text NOT NULL,                    -- md5 of the source text when the claim was derived
     rule_version text NOT NULL,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
-    CONSTRAINT record_claims_one_source CHECK (num_nonnulls(motion_id, document_section_id, bylaw_id) = 1)
+    CONSTRAINT record_claims_one_source CHECK (num_nonnulls(motion_id, document_section_id, bylaw_id) = 1),
+    CONSTRAINT record_claims_conflict_is_not_decided CHECK (conflict IS NULL OR NOT decided)
 );
 COMMENT ON TABLE public.record_claims IS 'Rule-derived atomic claims about legislative decisions, each with one quote from a motion, a minutes section or a bylaw copy. Rebuildable; never edited by hand. Not shown to readers.';
 CREATE INDEX record_claims_by_meeting ON public.record_claims (meeting_id);
@@ -108,7 +113,7 @@ FROM public.record_claims c;
 -- matter. A claim filed elsewhere is evidence for an editor, not a change to the matter.
 CREATE VIEW public.matter_record_claims WITH (security_invoker = true) AS
 SELECT mi.matter_id, mi.instrument, mi.basis, c.id AS claim_id, c.ref, c.kind, c.proposes, c.stages, c.result, c.decided,
-    c.conditional, c.event_date, c.date_kind, c.quote, c.rule_version, c.meeting_id,
+    c.conditional, c.conflict, c.event_date, c.date_kind, c.quote, c.rule_version, c.meeting_id,
     coalesce((SELECT a.matter_id = mi.matter_id FROM public.motions m JOIN public.agenda_items a ON a.id = m.agenda_item_id
               WHERE m.id = c.motion_id), false) AS filed_under_matter
 FROM public.matter_instruments mi

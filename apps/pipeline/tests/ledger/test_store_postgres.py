@@ -55,6 +55,40 @@ def test_rebuild_is_scoped_idempotent_and_keeps_proposed_carried_and_signed_date
     assert not again["insert"] and not again["delete"] and not again["link_insert"] and again["unchanged"] == len(plan["insert"])
 
 
+def test_a_consent_and_a_contradicted_heading_are_stored_as_what_they_are_and_never_as_adoptions(database):
+    """Review of #143: motion 3146 consents to CRD Bylaw 4719; section 42150 prints FIRST READING over a motion to adopt 1596."""
+    import json
+    from ledger_pg import ROOT
+    shared = json.loads((ROOT / "shared/fixtures/legislative-decisions.json").read_text())
+    corpus = load_fixture(FIXTURE)
+    corpus["meetings"].append({"id": 9001, "meeting_date": "2015-09-08", "title": "Regular Council"})
+    corpus["sections"].append({"id": 42150, "meeting_id": 9001, "agenda_item_id": None, "document_id": 9150,
+                               "section_text": shared["records"][0]["text"]})
+    item = corpus["agenda_items"][0]
+    corpus["motions"].append({"id": 3146, "meeting_id": 9001, "agenda_item_id": item["id"], "result": "CARRIED", "disposition": None,
+                              "text_content": next(c["text"] for c in shared["claims"] if "CRD Bylaw 4719" in c["name"])})
+    for number in ("1596", "4719"):
+        corpus["matters"].append({"id": int(number), "title": f"Bylaw No. {number}", "identifier": f"Bylaw {number}", "status": "Active",
+                                  "first_seen": "2015-09-08", "last_seen": "2015-09-08", "merged_into": None, "hidden": False})
+    seed(database, corpus)
+    rebuilt(database, [9001])
+    with database.cursor() as c:
+        c.execute("SELECT matter_id, ref, kind, decided, conflict FROM matter_record_claims WHERE matter_id IN (1596, 4719) ORDER BY matter_id")
+        assert c.fetchall() == [
+            (1596, "section:42150", "adopted", False, "the heading over this motion says FIRST READING"),
+            (4719, "motion:3146", "consent", True, None),
+        ]
+        # Nothing about either bylaw reads as a decided adoption, and the numbers inside the CRD title are not instruments.
+        c.execute("SELECT count(*) FROM matter_record_claims WHERE matter_id IN (1596, 4719) AND kind = 'adopted' AND decided")
+        assert c.fetchone()[0] == 0
+        c.execute("SELECT count(*) FROM record_claim_instruments WHERE instrument IN ('Bylaw 1', 'Bylaw 5')")
+        assert c.fetchone()[0] == 0
+        # The database itself refuses a conflicted claim marked decided.
+        with pytest.raises(Exception, match="record_claims_conflict_is_not_decided"):
+            c.execute("UPDATE record_claims SET decided = true WHERE conflict IS NOT NULL")
+    database.rollback()
+
+
 def test_a_claim_turns_off_when_its_source_text_changes_and_back_on_after_a_rebuild(database):
     seed(database, load_fixture(FIXTURE))
     rebuilt(database, [152])
