@@ -33,6 +33,7 @@ import { instruments } from "./record-decisions.server";
 export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string;
   decision?: CitationQuestion["decision"];
   timeline?: CitationQuestion["timeline"];
+  omnibus?: CitationQuestion["omnibus"];
   /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
    * statement is about when its own words name none ("One step from final approval."). */
   about?: string[] };
@@ -516,7 +517,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? select(claim, ids, "initial").parts : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, property: !!input.contexts, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
   const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
@@ -586,7 +587,7 @@ ${own}` : "";
             const { parts, issue } = select(claim, ids, "research");
             if (issue) return `Selector ${issue.selector} was rejected (${issue.reason}). Use a labelled passage in this proposal, including the /number for sections.`;
             const q: CitationQuestion = { id: claim.id, claim: claim.text, subject: subjectOf(claim),
-              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision, timeline: claim.timeline };
+              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
             // A disputed step remains for an editor. A wrong-file selection,
             // by contrast, may simply point one span past the intended vote.
             if (contestedStep(q) || otherBylawHeading(q)) return;
@@ -625,7 +626,7 @@ ${own}` : "";
   const questions: CitationQuestion[] = findings.flatMap(({ finding, record, recordRef, parts }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = pending[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline,
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
       // The read tool may return the unattached section on its own. The
@@ -648,7 +649,7 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
@@ -750,7 +751,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
   const byId = new Map(claims.map(c => [c.id, c]));
   const proofs = await checkCitations(data.verdicts.flatMap(v =>
     byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline,
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }] : []), signal);
   return new Map(claims.map(c => {

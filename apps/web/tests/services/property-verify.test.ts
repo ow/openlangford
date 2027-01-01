@@ -1029,3 +1029,52 @@ it.each(["instruction","conditions","false approval","defeated","repair"])("chec
   else expect(result.coverage).toBeNull();
   expect(attempts).toBe(kind==="repair"?2:1);
 });
+
+it("reads a multi-file notice packet as a packet, without crediting the neighbor's vote to this address",async()=>{
+  const dec={...meetings.april,id:68,meeting_date:"2020-06-01"};
+  const notices=[
+    "Notice of Intent for Development Variance Permit DVP20-0007 at 1091 Irwin Road.",
+    "Notice of Intent for Development Variance Permit DVP20-0013 at 951 Walfred Road.",
+    "Notice of Intent for Development Variance Permit DVP20-0014 at 1001 Hannington Road.",
+    "Notice of Intent for Temporary Use Permit TU20-0007 at 1121 Bearspaw Plateau.",
+  ];
+  const issued="That Council issue Development Variance Permit DVP20-0007 at 1091 Irwin Road.";
+  const t=tables({
+    properties:[{id:1,slug:"1121-bearspaw-plateau",address:"1121 Bearspaw Plateau",civic_number:"1121",street:"Bearspaw Plateau",meta:{}}],
+    matters:[],property_links:[{id:1,property_id:1,agenda_item_id:285,matter_id:null,hidden:false}],
+    agenda_items:[item(285,null as any,dec,"NOTICE OF INTENT")],
+    motions:[motion(42,285,0,dec,issued)],
+    document_sections:notices.map((n,i)=>section(2099+i,{id:68,meetings:dec,meeting_id:68,category:"Agenda"},285,n,i)),
+  });
+  const db=fakeSupabase(t);
+  const path="/properties/1121-bearspaw-plateau";
+  const check=async(headline:string,refs:string[],effect:string,quote:string,verdict="states")=>{
+    setPageRenderer(async()=>new Response('<html><main><h1>1121 Bearspaw Plateau</h1><li data-review-entry="item-285">'+headline+'</li></main></html>'));
+    answer(honest({"item-285":{verdict:"supported",citations:refs,source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const response=await prior(call);
+      if(call.schemaName==="citation_entailment"){
+        const [c]=JSON.parse(call.prompt.split("CASES\n")[1]);
+        expect(c.omnibus).toMatchObject({address:"1121 Bearspaw Plateau",localSelectors:["section:2102/1"]});
+        expect(c.claim).toContain("1121 Bearspaw Plateau");
+        response.data.verdicts=[{id:c.id,verdict,proof:verdict==="states"?refs.map((selector,i)=>({
+          fact:headline,selector,quote:refs.length===4?notices[i]:quote,effect,instrument:effect==="issued"?"DVP 20-0007":null,readings:[],
+        })):[]}];
+      }
+      return response;
+    });
+    return runCheck(db,"https://openlangford.test",path);
+  };
+  const listing="Notice of Intent · Notices of intent were listed for several development variance permit applications and a temporary use application.";
+  expect((await check(listing,notices.map((_,i)=>"section:"+(2099+i)+"/1"),"proposal",notices[0])).coverage).toBeNull();
+  // Even a judge that misreads a neighboring carried issue as an actual
+  // action for Bearspaw can't use that out-of-file action to prove it.
+  expect((await check("Council issued the permit",["motion:42"],"issued",issued)).coverage).toContain("Couldn’t verify:");
+  // A generic packet description alone also cannot prove actual issuance.
+  expect((await check("Council issued the permit",["section:2102/1"],"issued",notices[3])).coverage).toContain("Couldn’t verify:");
+  // A claim that actually names a file has the same strict file gate as before.
+  const other=await check("DVP20-0013 was issued",["motion:42"],"issued",issued);
+  expect(other.coverage).toContain("Couldn’t verify:");
+  expect(json.mock.calls.some(([c])=>c.schemaName==="citation_entailment")).toBe(false);
+});

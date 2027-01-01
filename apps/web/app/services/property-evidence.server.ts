@@ -79,6 +79,31 @@ function rowSubject(text: string, records: string, itemId: number, mention?: Map
   return [shown, ...block.split("\n").filter((line, i) => i === 0 || /^\s*MOTION\b/.test(line))].join("\n");
 }
 
+/** An unnumbered standalone item can be a packet of notices or draft
+ * bylaws on multiple files, not the first motion imported under it.
+ * Keep exact file/address matches as identity metadata, not outcome proof. */
+function omnibusMention(text: string, records: string, itemId: number, index: Map<string, Passage> | undefined, address: string) {
+  const heading = withoutPassageLabels(records).split("\n", 1)[0];
+  if (!index || instruments(text).length || instruments(heading).length || / · [“"]/.test(text)) return;
+  const sections = [...index.values()].filter(p => p.ref.startsWith("section:") &&
+    p.heading.startsWith(`ITEM ${itemId} (`));
+  const files = new Set(sections.flatMap(p => instruments(p.quote)));
+  if (files.size < 2) return;
+  const wanted = tidy(address);
+  if (!wanted) return;
+  const own = [...index.values()].filter(p => {
+    const source = tidy(p.quote);
+    const at = source.indexOf(wanted);
+    return instruments(p.quote).length <= 1 && at >= 0 && (at === 0 || !/\w/.test(source[at - 1])) &&
+      !/\w/.test(source[at + wanted.length] ?? "");
+  });
+  const localFiles = [...new Set(own.flatMap(p => {
+    const named = instruments(p.quote);
+    return named.length === 1 ? named : [];
+  }))];
+  return { address, localFiles, localSelectors: own.map(p => p.selector ?? p.ref) };
+}
+
 /** Every step the motions and minutes record on a topic's own bylaws and files, one cited line each. */
 async function ruleDecisions(supabase: SupabaseClient, matterId: number, names: string[]): Promise<{ text: string; incomplete: string[] }> {
   const incomplete: string[] = [];
@@ -261,8 +286,12 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
           `${decision ? " (main vote: " + decision.ref + ")" : ""}: ${shown}` });
     } else if (item && mentions.includes(Number(item[1]))) {
       if (!covered.has(Number(item[1]))) { uncovered++; continue; }
-      claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1]), passages.get(e.key)),
-        text: `Timeline row for meeting item ${item[1]}: ${squash(e.text)}` });
+      const records = contexts.get(e.key) || "";
+      const index = passages.get(e.key);
+      const omnibus = omnibusMention(e.text, records, Number(item[1]), index, property.address);
+      claims.push({ id: e.key, key: e.key, context: e.key, ...(omnibus ? {omnibus} : {}),
+        subject: omnibus ? squash(e.text) : rowSubject(e.text, records, Number(item[1]), index),
+        text: `Timeline row for meeting item ${item[1]}${omnibus ? " on the page for " + property.address : ""}: ${squash(e.text)}` });
     }
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
