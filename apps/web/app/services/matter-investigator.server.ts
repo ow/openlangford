@@ -384,6 +384,7 @@ export async function investigateMatter(
   const headers = new Map<string, Record<string, unknown>>();
   const passages = new Map<string, Record<string, unknown>[]>();
   const records = new Map<string, Promise<Record<string, unknown>>>();
+  const shown = new Set<string>();
   try {
     await yieldIfNeeded();
     const tools = options.tools ?? (await bounded(createMatterTools(supabase, matterId)));
@@ -435,6 +436,9 @@ export async function investigateMatter(
         if (!prior && name === "read" && typeof record.ref === "string") {
           passages.set(record.ref, [...(passages.get(record.ref) ?? []), record]);
         }
+        if (shown.has(key))
+          return { cached: "Identical result already above. Follow its next cursor or choose another lead." };
+        shown.add(key);
         return record;
       } catch {
         entry.error = "Unavailable record, invalid parameters or unseen ref. Check arguments and try another lead.";
@@ -550,7 +554,7 @@ export async function investigateMatter(
           if (
             !answer ||
             (answer.verdict === "not found"
-              ? !answer.looked.trim() || !done.some((l) => l.name === "search")
+              ? !answer.looked.trim() || !done.some((l) => l.name === "search" && !l.args.filedMeetings)
               : !answer.steps.length || answer.steps.some((id) => !notes.steps.some((s) => s.id === id)))
           )
             todo.push("Answer " + key);
@@ -631,9 +635,11 @@ export async function investigateMatter(
       if (notes.steps.length + notes.leads.length > discoveries) lastProgress = turn;
       if (turn === limit && turn - lastProgress < 3 && lastProgress > 0) limit = Math.min(cap, limit + 6);
       const todo = missing(second);
-      const stop = (!delta.calls.length && delta.status === "finished") || (idle >= 2 && !todo.length);
+      const stop = (!delta.calls.length && delta.status === "finished") || idle >= 2;
       transcript += "\n" + JSON.stringify({ turn, delta, observations, rejected });
-      if (transcript.length > 550_000)
+      if (transcript.length > 550_000) {
+        // A record that fell out of the transcript can be brought back without another SELECT.
+        shown.clear();
         transcript = JSON.stringify({
           today,
           case_file: files,
@@ -643,13 +649,13 @@ export async function investigateMatter(
           observations,
           rejected,
         });
+      }
       if (!stop) continue;
       if (todo.length && !reminded) {
         reminded = true;
         transcript += "\n" + JSON.stringify({ outstanding: todo });
         continue;
       }
-      unmet.push(...todo);
       if (!second) {
         second = true;
         reminded = false;
@@ -668,6 +674,8 @@ export async function investigateMatter(
             transcript += "\n" + JSON.stringify({ TRANSCRIPT_LEADS: leads });
         }
       } else {
+        // The investigator may have resolved an earlier gap while answering QUESTIONS.
+        unmet.push(...todo);
         finished = true;
         break;
       }
@@ -699,7 +707,7 @@ export async function investigateMatter(
     if (conflicts.length !== notes.conflicts.length) unmet.push("Conflict lacks two verified records and ranking");
     const answers = notes.answers.filter((a) =>
       a.verdict === "not found"
-        ? a.looked.trim() && ledger.some((l) => l.name === "search" && !l.error)
+        ? a.looked.trim() && ledger.some((l) => l.name === "search" && !l.error && !l.args.filedMeetings)
         : a.steps.length && a.steps.every((id) => verified.has(id)),
     );
     const judge = await ask(

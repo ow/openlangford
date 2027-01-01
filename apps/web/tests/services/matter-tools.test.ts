@@ -63,6 +63,20 @@ describe("matter tools", () => {
     expect(preview.rows[0].preview.length).toBe(500);
     expect(full.rows[0].motionText).toBe(row.data[0].text_content);
   });
+  it("does not inject an entire imported PDF when a single section is very large", async () => {
+    const f = fixture(own, {
+      data: [{ id: 91, document_id: 14, section_title: "Minutes", section_text: "a".repeat(100000) }],
+      count: 2,
+    });
+    const page: any = await (await f.tools()).call("read", { ref: "document:14" });
+    expect(page.text).toHaveLength(24000);
+    expect(page).toMatchObject({
+      next: "1",
+      section_ref: "section:91",
+      incomplete: true,
+      note: expect.stringContaining("character cursors"),
+    });
+  });
   it("emits navigable document, section and timed transcript refs from real reads", async () => {
     const section = {
       data: [{ id: 91, document_id: 14, section_title: "Minutes", section_text: "Council voted." }],

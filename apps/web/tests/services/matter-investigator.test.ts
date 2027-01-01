@@ -288,7 +288,7 @@ describe("matter shadow entry point", () => {
     expect(paused.tools.call).not.toHaveBeenCalled();
   });
   it("coalesces identical reads but records every requested call in the ledger", async () => {
-    const { result, tools } = await replay([
+    const { result, tools, requests } = await replay([
       discovery,
       { ...read, calls: [...read.calls, ...read.calls] },
       close,
@@ -297,6 +297,8 @@ describe("matter shadow entry point", () => {
       { findings: [issue] },
     ]);
     expect(result.ledger.filter((c) => c.name === "read")).toHaveLength(2);
+    expect(requests[2].prompt.match(/Council April 1, 2022/g)).toHaveLength(1);
+    expect(requests[2].prompt).toContain("Identical result already above");
     expect(result.ledger.at(-1)?.cached).toBe(true);
     expect(tools.call.mock.calls.filter((c) => c[0] === "read")).toHaveLength(1);
   });

@@ -65,6 +65,27 @@ function pageText(ref: string, text: string, offset: number) {
     previous: offset ? String(Math.max(0, offset - textLimit)) : null,
   };
 }
+// A single imported section can be the entire minutes PDF. Its parent cursor
+// advances by section; the section's own stable ref pages by character.
+function sectionPage(row?: {
+  id: number;
+  document_id: number;
+  section_title: string | null;
+  section_text: string | null;
+}) {
+  const text = row ? (row.section_title || "") + "\n" + (row.section_text || "") : "";
+  return {
+    section_ref: row ? "section:" + row.id : null,
+    document_ref: row ? "document:" + row.document_id : null,
+    text: text.slice(0, textLimit),
+    ...(text.length > textLimit
+      ? {
+          incomplete: true,
+          note: "Partial section; read section_ref and follow its character cursors for the full text. The parent next cursor moves to the next section.",
+        }
+      : {}),
+  };
+}
 export function rankRecordHits(hits: RecordHit[], query: string) {
   const words = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   const score = (h: RecordHit) => {
@@ -273,7 +294,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               kind,
               date: m?.meeting_date ?? (report?.year ? String(report.year) : null),
               title: row.title ?? row.section_title ?? doc?.title ?? report?.title ?? row.result ?? kind,
-              preview: value.slice(at, at + (filed ? 240 : 500)),
+              preview: value.slice(at, at + (history ? 500 : 240)),
               ...(history && args.includeMotionText === true && kind === "motions"
                 ? { motionText: value, result: row.result }
                 : {}),
@@ -466,11 +487,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           return {
             tool: name,
             ref,
-            section_ref: r.data.length ? "section:" + r.data[0].id : null,
-            document_ref: r.data.length ? "document:" + r.data[0].document_id : null,
-            text: r.data
-              .map((s: any) => "section:" + s.id + " " + (s.section_title ?? "") + "\n" + s.section_text)
-              .join("\n"),
+            ...sectionPage(r.data[0]),
             ...meta(offset, 1, r.count ?? 0),
             unit: "sections",
           };
@@ -599,9 +616,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               tool: name,
               ref,
               ...heading,
-              section_ref: r.data.length ? "section:" + r.data[0].id : null,
-              document_ref: r.data.length ? "document:" + r.data[0].document_id : null,
-              text: r.data.map((s: any) => (s.section_title ?? "") + "\n" + s.section_text).join("\n"),
+              ...sectionPage(r.data[0]),
               ...meta(offset, 1, r.count ?? 0),
               unit: "sections",
               before: before.data[0] ? "item:" + before.data[0].id : null,
