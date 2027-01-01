@@ -55,7 +55,7 @@ uv run python -m pipeline.ledger census --inventory ../../research/data-integrit
 
 ## The stored ledger
 
-Migration `supabase/migrations/20270101020000_record_ledger.sql` adds `record_claims`, `record_claim_instruments`, `matter_instruments`, `record_link_candidates` and two views. All have row level security on and no grants to `anon` or `authenticated`, so nothing is public.
+Migration `supabase/migrations/20270101020000_record_ledger.sql` adds `record_claims`, `record_claim_instruments`, `matter_instruments`, `record_link_candidates` and three views. All have row level security on and no grants to `anon` or `authenticated`, so nothing is public.
 
 ```bash
 # Plan only: prints what would change for these meetings.
@@ -66,7 +66,11 @@ RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger rebuild --meeting 193 24
 
 A rebuild must name its meetings. There is no rebuild of everything. It replaces derived rows for that scope and never touches a link an editor accepted.
 
-**Stale claims.** Each claim stores a hash of the text it was read from. `record_claims_current.is_current` is false the moment the motion, minutes section or bylaw text changes, and `matter_record_claims` shows only current claims. A rule change bumps `RULE_VERSION`, which changes every claim key, so a rebuild replaces old rows instead of mixing versions.
+**Stale claims.** A claim is a copy, so the views check the copy against its source on every read. `record_claims_current.is_current` is false the moment any of these changes: the motion, minutes section or bylaw text; the agenda item title a motion was read under; the meeting a record belongs to or that meeting's date; a bylaw copy's number. `matter_record_claims` shows only current claims, and uses a derived Matter link only while the Matter's identifier and title are what they were, so a corrected bylaw number stops showing the old bylaw's decisions before any rebuild. A merged or hidden Matter shows nothing.
+
+A rebuild then replaces the claim. The claim key covers the source hash and the date, so an edit that keeps the same bylaw and step is replaced too. A rule change bumps `RULE_VERSION`, which changes every claim key, so a rebuild replaces old rows instead of mixing versions.
+
+**One step recorded twice.** When a heading contradicts one record of a step, the other record of it at the same meeting is contested as well. The store keeps `conflict` only on the claim whose own heading or item title caused it. `record_claims_read` works out the contest on read, so it ends when the record that caused it changes. `matter_record_claims.other_adoption_dates` lists any other date a clean adoption of the same bylaw is recorded on; while it is not empty, no row settles the date.
 
 **Conflicts.** A signed date that differs from the minutes is kept as two claims with two sources. Nothing picks a winner. A step whose heading in the minutes contradicts its motion is stored with `conflict` set and `decided` false, and the table refuses a conflicted claim marked decided. Consent to another body's bylaw is stored as kind `consent`.
 
@@ -84,6 +88,7 @@ RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger revert --id 12 --by owen
 * Accepting a `matter_instrument` candidate adds one `editor` row to `matter_instruments`. The Matter then shows that instrument's decisions through the view. No motion, item or Matter is moved or merged.
 * Accepting a `property_alias` candidate records the judgement only. The merge itself is the existing `merge_address` fix, which an editor approves on the page.
 * Every decision and revert is appended to the candidate's `journal`. `revert` removes exactly the row acceptance added.
+* `candidates --apply` brings the undecided queue in line with the census. A pending lead the census no longer proposes is marked `withdrawn` and cannot be accepted; it returns to pending if it is proposed again. A pending lead's evidence is refreshed. An accepted or rejected candidate is never changed. It writes only from the database, never from a fixture.
 * `merge_address` is unchanged from `main`. An earlier revision of this work journalled the merge and gave the fix agent an `unmerge_address` action. Both were removed: the undo matched a note such as "do not unmerge", did not tie the request to one alias, and replayed its journal in separate writes that could fail half way and still report success. An undo needs one database transaction for the merge and one for the undo, and an editor's authorization that names the alias. Until that exists a wrong merge is corrected by hand.
 
 ## The investigator

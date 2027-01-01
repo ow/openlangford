@@ -7,7 +7,7 @@
 -- which matter it belongs to; matter_instruments does, and only by an instrument the matter itself names or a link
 -- an editor accepted. A shared address never moves a decision from one matter to another.
 --
--- Safe on live data: four empty tables and two views. Nothing reads them until a flag is set, nothing fills them on
+-- Safe on live data: four empty tables and three views. Nothing reads them until a flag is set, nothing fills them on
 -- deploy, and they are not exposed to anon or authenticated (no policy, no grant).
 
 CREATE TABLE public.record_claims (
@@ -36,7 +36,9 @@ CREATE TABLE public.record_claims (
     date_kind text NOT NULL CHECK (date_kind = ANY (ARRAY['proposed', 'carried', 'defeated', 'signed', 'effective'])),
     quote text NOT NULL,                          -- the source's own words for this one claim
     source_offset integer,                        -- where the motion starts in a minutes section's text
-    source_hash text NOT NULL,                    -- md5 of the source text when the claim was derived
+    -- md5 of what the claim was derived from: a motion's text, result and agenda item title; a minutes section's
+    -- text; a bylaw copy's number and text. record_claims_current recomputes it on read.
+    source_hash text NOT NULL,
     rule_version text NOT NULL,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     CONSTRAINT record_claims_one_source CHECK (num_nonnulls(motion_id, document_section_id, bylaw_id) = 1),
@@ -68,7 +70,9 @@ CREATE TABLE public.record_link_candidates (
     instrument text,
     basis text NOT NULL,
     evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
-    status text NOT NULL DEFAULT 'pending' CHECK (status = ANY (ARRAY['pending', 'accepted', 'rejected', 'reverted'])),
+    -- 'withdrawn': the census stopped proposing it before anyone decided (the record was corrected, or the rules
+    -- changed). It cannot be accepted, and it returns to 'pending' if it is proposed again.
+    status text NOT NULL DEFAULT 'pending' CHECK (status = ANY (ARRAY['pending', 'accepted', 'rejected', 'reverted', 'withdrawn'])),
     decided_by text,
     decided_at timestamp with time zone,
     journal jsonb NOT NULL DEFAULT '[]'::jsonb,   -- every decision and what it changed, oldest first
@@ -89,44 +93,87 @@ CREATE TABLE public.matter_instruments (
     -- accepted candidate and survives a rebuild.
     basis text NOT NULL CHECK (basis = ANY (ARRAY['identifier', 'title', 'editor'])),
     candidate_id bigint REFERENCES public.record_link_candidates(id) ON DELETE CASCADE,
+    -- For a derived row: md5 of the matter's identifier and title when it was derived. matter_record_claims uses the
+    -- row only while they are unchanged, so a corrected bylaw number stops showing the old bylaw's decisions at once.
+    source_hash text,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (matter_id, instrument),
-    CONSTRAINT matter_instruments_editor_has_candidate CHECK ((basis = 'editor') = (candidate_id IS NOT NULL))
+    CONSTRAINT matter_instruments_editor_has_candidate CHECK ((basis = 'editor') = (candidate_id IS NOT NULL)),
+    CONSTRAINT matter_instruments_derived_has_hash CHECK ((basis = 'editor') = (source_hash IS NULL))
 );
 CREATE INDEX matter_instruments_by_instrument ON public.matter_instruments (instrument);
 
--- A claim is current while the text it quotes is unchanged. Computed on read, so nothing can go stale unnoticed:
--- an edited motion, a re-imported minutes section or a replaced bylaw copy turns the claim off until a rebuild.
+-- A claim is current while everything it was derived from is unchanged: the text it quotes, the agenda item title a
+-- motion was read under, the meeting it is dated by and that meeting's date, and a bylaw copy's number. Computed on
+-- read, so nothing can go stale unnoticed: an edited motion, a re-imported minutes section, a re-dated meeting or a
+-- renumbered bylaw copy turns the claim off until a rebuild. A claim whose source row is gone is not current.
 CREATE VIEW public.record_claims_current WITH (security_invoker = true) AS
 SELECT c.*,
-    c.source_hash = CASE
-        WHEN c.motion_id IS NOT NULL THEN (SELECT md5(coalesce(m.text_content, '') || '|' || coalesce(m.result, '')) FROM public.motions m WHERE m.id = c.motion_id)
-        WHEN c.document_section_id IS NOT NULL THEN (SELECT md5(coalesce(s.section_text, '')) FROM public.document_sections s WHERE s.id = c.document_section_id)
-        ELSE (SELECT md5(coalesce(b.full_text, '')) FROM public.bylaws b WHERE b.id = c.bylaw_id)
-    END AS is_current,
+    coalesce(CASE
+        WHEN c.motion_id IS NOT NULL THEN (
+            SELECT c.source_hash = md5(coalesce(m.text_content, '') || '|' || coalesce(m.result, '') || '|' || coalesce(a.title, ''))
+                AND c.meeting_id = m.meeting_id AND c.event_date = g.meeting_date::date
+            FROM public.motions m JOIN public.meetings g ON g.id = m.meeting_id
+            LEFT JOIN public.agenda_items a ON a.id = m.agenda_item_id WHERE m.id = c.motion_id)
+        WHEN c.document_section_id IS NOT NULL THEN (
+            SELECT c.source_hash = md5(coalesce(s.section_text, '')) AND c.meeting_id = d.meeting_id AND c.event_date = g.meeting_date::date
+            FROM public.document_sections s JOIN public.documents d ON d.id = s.document_id
+            JOIN public.meetings g ON g.id = d.meeting_id WHERE s.id = c.document_section_id)
+        ELSE (SELECT c.source_hash = md5(coalesce(b.bylaw_number::text, '') || '|' || coalesce(b.full_text, ''))
+              FROM public.bylaws b WHERE b.id = c.bylaw_id)
+    END, false) AS is_current,
     CASE WHEN c.motion_id IS NOT NULL THEN 'motion:' || c.motion_id
          WHEN c.document_section_id IS NOT NULL THEN 'section:' || c.document_section_id
          ELSE 'bylaw:' || c.bylaw_id END AS ref
 FROM public.record_claims c;
 
--- The current claims about each matter's instruments, with whether the claim's own motion is filed under that
--- matter. A claim filed elsewhere is evidence for an editor, not a change to the matter.
-CREATE VIEW public.matter_record_claims WITH (security_invoker = true) AS
-SELECT mi.matter_id, mi.instrument, mi.basis, c.id AS claim_id, c.ref, c.kind, c.proposes, c.stages, c.result, c.decided,
-    c.conditional, c.conflict, c.event_date, c.date_kind, c.quote, c.rule_version, c.meeting_id,
-    coalesce((SELECT a.matter_id = mi.matter_id FROM public.motions m JOIN public.agenda_items a ON a.id = m.agenda_item_id
-              WHERE m.id = c.motion_id), false) AS filed_under_matter
-FROM public.matter_instruments mi
-JOIN public.record_claim_instruments ci ON ci.instrument = mi.instrument
+-- Each current claim per instrument, as it is to be read. One step recorded twice at a meeting (a motion row and the
+-- minutes) is one decision: while a heading contradicts either record of it, the other is contested too and is not a
+-- decision. That is worked out here, on read, from the claims current at that moment, and never stored on the
+-- other claim, so it cannot outlive the record that caused it.
+CREATE VIEW public.record_claims_read WITH (security_invoker = true) AS
+SELECT ci.instrument, c.id AS claim_id, c.municipality_id, c.ref, c.kind, c.proposes, c.stages, c.result, c.conditional,
+    c.event_date, c.date_kind, c.quote, c.rule_version, c.meeting_id, c.motion_id,
+    coalesce(c.conflict, x.conflict || ' (' || x.ref || ', the same step at the same meeting)') AS conflict,
+    c.decided AND x.conflict IS NULL AS decided
+FROM public.record_claim_instruments ci
 JOIN public.record_claims_current c ON c.id = ci.claim_id AND c.is_current
-JOIN public.matters t ON t.id = mi.matter_id AND t.municipality_id = c.municipality_id;
+LEFT JOIN LATERAL (
+    SELECT o.conflict, o.ref
+    FROM public.record_claims_current o JOIN public.record_claim_instruments oi ON oi.claim_id = o.id
+    WHERE o.is_current AND o.conflict IS NOT NULL AND o.id <> c.id AND o.municipality_id = c.municipality_id
+        AND o.meeting_id = c.meeting_id AND o.kind = c.kind AND oi.instrument = ci.instrument
+    ORDER BY o.id LIMIT 1
+) x ON c.conflict IS NULL;
+
+-- The current claims about each matter's instruments, with whether the claim's own motion is filed under that
+-- matter. A claim filed elsewhere is evidence for an editor, not a change to the matter. A bylaw is adopted once:
+-- other_adoption_dates lists any other date the records show a clean adoption of it on, and while it is not empty
+-- neither row settles the date.
+CREATE VIEW public.matter_record_claims WITH (security_invoker = true) AS
+SELECT mi.matter_id, mi.instrument, mi.basis, r.claim_id, r.ref, r.kind, r.proposes, r.stages, r.result, r.decided,
+    r.conditional, r.conflict, r.event_date, r.date_kind, r.quote, r.rule_version, r.meeting_id,
+    coalesce((SELECT a.matter_id = mi.matter_id FROM public.motions m JOIN public.agenda_items a ON a.id = m.agenda_item_id
+              WHERE m.id = r.motion_id), false) AS filed_under_matter,
+    CASE WHEN r.kind = 'adopted' AND r.decided THEN ARRAY(
+        SELECT DISTINCT o.event_date FROM public.record_claims_read o
+        WHERE o.instrument = r.instrument AND o.municipality_id = r.municipality_id AND o.kind = 'adopted' AND o.decided
+            AND o.event_date <> r.event_date ORDER BY 1)
+    ELSE '{}'::date[] END AS other_adoption_dates
+FROM public.matter_instruments mi
+JOIN public.record_claims_read r ON r.instrument = mi.instrument
+JOIN public.matters t ON t.id = mi.matter_id AND t.municipality_id = r.municipality_id
+    -- A merged or hidden matter has no page, and a derived link holds only while the matter still names the instrument.
+    AND t.merged_into IS NULL AND coalesce(t.meta->>'hidden', 'false') <> 'true'
+    AND (mi.basis = 'editor' OR mi.source_hash = md5(coalesce(t.identifier, '') || '|' || coalesce(t.title, '')));
 
 ALTER TABLE public.record_claims ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.record_claim_instruments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.record_link_candidates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.matter_instruments ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.record_claims, public.record_claim_instruments, public.record_link_candidates,
-    public.matter_instruments, public.record_claims_current, public.matter_record_claims FROM PUBLIC, anon, authenticated;
+    public.matter_instruments, public.record_claims_current, public.record_claims_read, public.matter_record_claims
+    FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.record_claims, public.record_claim_instruments, public.record_link_candidates,
     public.matter_instruments TO service_role;
-GRANT SELECT ON TABLE public.record_claims_current, public.matter_record_claims TO service_role;
+GRANT SELECT ON TABLE public.record_claims_current, public.record_claims_read, public.matter_record_claims TO service_role;

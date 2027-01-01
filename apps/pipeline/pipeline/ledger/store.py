@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pipeline.ingestion.matter_matching import identifying, matter_identifiers, parse_compound_identifier
 from pipeline.ledger.census import run_census, visible
 from pipeline.ledger.corpus import load_streets
-from pipeline.ledger.rules import FAILED, PASSED, RULE_VERSION, atomic_claims, block_claims, decision_blocks, signed_claims, text_hash
+from pipeline.ledger.rules import FAILED, PASSED, RULE_VERSION, block_claims, decision_blocks, motion_claims, signed_claims, text_hash
 
 WRITE_FLAG = "RECORD_LEDGER_WRITES"
 
@@ -51,13 +51,18 @@ def desired_claims(corpus: dict, *, bylaws: bool = False) -> list[dict]:
             "result": claim["result"], "decided": claim["decided"], "conditional": claim["conditional"],
             "conflict": claim.get("conflict"), "event_date": dates[meeting_id], "date_kind": kind, "quote": claim["quote"], "source_offset": offset,
             "source_hash": source_hash, "rule_version": RULE_VERSION, "instruments": claim["instruments"],
+            # The key covers everything the row is derived from, so a rebuild replaces a claim whose text, item
+            # title or meeting date changed even when the bylaw and the step are the same.
             "claim_key": _key(RULE_VERSION, "motion" if motion_id else "section", motion_id or section_id, offset,
-                              claim["start"], claim["kind"], claim["instruments"], claim["stages"]),
+                              claim["start"], claim["kind"], claim["instruments"], claim["stages"], source_hash, dates[meeting_id]),
         })
 
+    titles = {item["id"]: item.get("title") for item in corpus.get("agenda_items", [])}
     for motion in corpus.get("motions", []):
-        digest = text_hash((motion.get("text_content") or "") + "|" + (motion.get("result") or ""))
-        for claim in atomic_claims(motion.get("text_content"), motion.get("result")):
+        # A motion row is read under its agenda item's title (the stage it prints), so the title is part of its source.
+        title = titles.get(motion.get("agenda_item_id"))
+        digest = text_hash((motion.get("text_content") or "") + "|" + (motion.get("result") or "") + "|" + (title or ""))
+        for claim in motion_claims(motion.get("text_content"), motion.get("result"), title):
             add(claim, meeting_id=motion["meeting_id"], motion_id=motion["id"], source_hash=digest)
     for section in corpus.get("sections", []):
         digest = text_hash(section.get("section_text") or "")
@@ -69,28 +74,31 @@ def desired_claims(corpus: dict, *, bylaws: bool = False) -> list[dict]:
         number = str(bylaw.get("bylaw_number") or "").strip()
         if not number:
             continue
+        # The copy's number says which bylaw its dates belong to, so it is part of the source.
+        digest = text_hash(str(bylaw.get("bylaw_number") or "") + "|" + (bylaw.get("full_text") or ""))
         for index, line in enumerate(signed_claims(bylaw.get("full_text"))):
             rows.append({
                 "municipality_id": city, "meeting_id": None, "motion_id": None, "document_section_id": None,
                 "bylaw_id": bylaw["id"], "kind": line["kind"], "proposes": None, "stages": line["stages"], "result": None,
                 "decided": line["kind"] == "signed_adoption", "conditional": False, "conflict": None, "event_date": line["date"],
                 "date_kind": "signed", "quote": line["quote"], "source_offset": None,
-                "source_hash": text_hash(bylaw.get("full_text") or ""), "rule_version": RULE_VERSION,
+                "source_hash": digest, "rule_version": RULE_VERSION,
                 "instruments": [f"Bylaw {number}"],
-                "claim_key": _key(RULE_VERSION, "bylaw", bylaw["id"], index, line["kind"], line["stages"]),
+                "claim_key": _key(RULE_VERSION, "bylaw", bylaw["id"], index, line["kind"], line["stages"], digest, line["date"]),
             })
     return rows
 
 
-def desired_matter_instruments(corpus: dict) -> list[tuple[int, str, str]]:
-    """(matter, instrument, basis) for every visible matter, from its own identifier or title."""
+def desired_matter_instruments(corpus: dict) -> list[tuple[int, str, str, str]]:
+    """(matter, instrument, basis, hash of the identifier and title it was read from) for every visible matter."""
     rows = []
     for matter in corpus.get("matters", []):
         if not visible(matter):
             continue
         from_identifier = identifying(parse_compound_identifier(matter.get("identifier")))
         for name in sorted(matter_identifiers(matter)):
-            rows.append((matter["id"], name, "identifier" if name in from_identifier else "title"))
+            rows.append((matter["id"], name, "identifier" if name in from_identifier else "title",
+                         text_hash((matter.get("identifier") or "") + "|" + (matter.get("title") or ""))))
     return rows
 
 
@@ -107,7 +115,7 @@ def plan_rebuild(cursor, corpus: dict, *, meeting_ids: list[int], bylaws: bool) 
                    (corpus["municipality_id"], list(meeting_ids), bylaws))
     stored = {row[0] for row in cursor.fetchall()}
     links = set(desired_matter_instruments(corpus))
-    cursor.execute("SELECT mi.matter_id, mi.instrument, mi.basis FROM matter_instruments mi JOIN matters m ON m.id = mi.matter_id "
+    cursor.execute("SELECT mi.matter_id, mi.instrument, mi.basis, mi.source_hash FROM matter_instruments mi JOIN matters m ON m.id = mi.matter_id "
                    "WHERE m.municipality_id = %s AND mi.basis <> 'editor'", (corpus["municipality_id"],))
     stored_links = {tuple(row) for row in cursor.fetchall()}
     cursor.execute("SELECT mi.matter_id, mi.instrument FROM matter_instruments mi JOIN matters m ON m.id = mi.matter_id "
@@ -128,11 +136,11 @@ def apply_rebuild(cursor, plan: dict) -> None:
         claim_id = cursor.fetchone()[0]
         for name in row["instruments"]:
             cursor.execute("INSERT INTO record_claim_instruments (claim_id, instrument) VALUES (%s, %s)", (claim_id, name))
-    for matter_id, name, basis in plan["link_delete"]:
+    for matter_id, name, basis, _digest in plan["link_delete"]:
         cursor.execute("DELETE FROM matter_instruments WHERE matter_id = %s AND instrument = %s AND basis = %s", (matter_id, name, basis))
-    for matter_id, name, basis in plan["link_insert"]:
-        cursor.execute("INSERT INTO matter_instruments (matter_id, instrument, basis) VALUES (%s, %s, %s) "
-                       "ON CONFLICT (matter_id, instrument) DO NOTHING", (matter_id, name, basis))
+    for matter_id, name, basis, digest in plan["link_insert"]:
+        cursor.execute("INSERT INTO matter_instruments (matter_id, instrument, basis, source_hash) VALUES (%s, %s, %s, %s) "
+                       "ON CONFLICT (matter_id, instrument) DO NOTHING", (matter_id, name, basis, digest))
 
 
 def desired_candidates(corpus: dict, streets: list[str], *, today: str | None = None) -> list[dict]:
@@ -160,16 +168,42 @@ def desired_candidates(corpus: dict, streets: list[str], *, today: str | None = 
     return rows
 
 
-def apply_candidates(cursor, rows: list[dict]) -> int:
-    added = 0
-    for row in rows:
-        cursor.execute(
-            "INSERT INTO record_link_candidates (municipality_id, candidate_key, kind, property_id, alias_of_property_id, matter_id, "
-            "instrument, basis, evidence) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (candidate_key) DO NOTHING",
-            (row["municipality_id"], row["candidate_key"], row["kind"], row["property_id"], row["alias_of_property_id"],
-             row["matter_id"], row["instrument"], row["basis"], json.dumps(row["evidence"], default=str)))
-        added += cursor.rowcount
-    return added
+def apply_candidates(cursor, rows: list[dict], municipality_id: int) -> dict:
+    """Bring the undecided part of the queue in line with what the census proposes now.
+
+    ``rows`` must come from the whole municipality. A new lead is added. A pending lead the census no longer proposes
+    (the record was corrected, or the rules changed) is withdrawn, so nobody reviews a stale one, and it returns to
+    pending if it is proposed again. A pending lead's evidence is refreshed. An accepted or rejected candidate is an
+    editor's decision and is never changed here."""
+    counts = {"added": 0, "withdrawn": 0, "restored": 0, "refreshed": 0}
+    cursor.execute("SELECT candidate_key, id, status, basis, evidence FROM record_link_candidates WHERE municipality_id = %s FOR UPDATE",
+                   (municipality_id,))
+    stored = {row[0]: row[1:] for row in cursor.fetchall()}
+    wanted = {row["candidate_key"]: row for row in rows}
+    for key, row in wanted.items():
+        evidence = json.dumps(row["evidence"], default=str)
+        if key not in stored:
+            cursor.execute(
+                "INSERT INTO record_link_candidates (municipality_id, candidate_key, kind, property_id, alias_of_property_id, matter_id, "
+                "instrument, basis, evidence) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (candidate_key) DO NOTHING",
+                (row["municipality_id"], key, row["kind"], row["property_id"], row["alias_of_property_id"],
+                 row["matter_id"], row["instrument"], row["basis"], evidence))
+            counts["added"] += cursor.rowcount
+            continue
+        candidate_id, status, basis, old = stored[key]
+        if status not in ("pending", "withdrawn") or (status == "pending" and basis == row["basis"] and old == json.loads(evidence)):
+            continue
+        cursor.execute("UPDATE record_link_candidates SET basis = %s, evidence = %s WHERE id = %s", (row["basis"], evidence, candidate_id))
+        if status == "withdrawn":
+            _journal(cursor, candidate_id, "pending", "census", {"reason": "proposed again by the census", "changed": []})
+            counts["restored"] += 1
+        else:
+            counts["refreshed"] += 1
+    for key, (candidate_id, status, _basis, _evidence) in stored.items():
+        if key not in wanted and status == "pending":
+            _journal(cursor, candidate_id, "withdrawn", "census", {"reason": "no longer proposed by the census", "changed": []})
+            counts["withdrawn"] += 1
+    return counts
 
 
 def _journal(cursor, candidate_id: int, status: str, by: str, effect: dict) -> None:
@@ -250,7 +284,9 @@ def add_commands(commands, source, load_corpus, write_report) -> None:
                           "matter_instrument": sum(r["kind"] == "matter_instrument" for r in rows)}))
         write_report(args.output, {"candidates": rows})
         if _may_write(args):
-            print(f"Added {run_write(lambda cursor: apply_candidates(cursor, rows))} new candidate(s); decided ones were left alone.")
+            if args.fixture or args.inventory:
+                raise SystemExit("Candidates are written only from the database: a partial corpus would withdraw leads it cannot see.")
+            print(json.dumps(run_write(lambda cursor: apply_candidates(cursor, rows, args.municipality_id))) + " Decided candidates were left alone.")
         return 0
 
     def decide(args) -> int:
