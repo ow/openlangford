@@ -32,7 +32,7 @@ function reviewers(cases:CitationQuestion[], proof:(q:CitationQuestion)=>ReturnT
       id:c.id,verdict:"states",proof:proof(cases.find(q=>q.id===c.id)!),
     }))}};
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
-      id:c.id,decisionState:audit(c.id),classification:"not_claimed",events:[],unsupportedActions:[],
+      id:c.id,siteState:"same_site",decisionState:audit(c.id),classification:"not_claimed",events:[],unsupportedActions:[],
     }))}};
     throw new Error("Unexpected model call");
   });
@@ -116,4 +116,102 @@ it.each(["timeout","missing","invented"])("records a failed claim-only pass as i
     {id:q.id,phase:"claim_scope",rawVerdict:null,reason:failure==="timeout"?"scope_inference_failed":"missing_or_invalid_scope"},
   ]);
   expect(json.mock.calls.every(c=>c[0].schemaName==="property_action_scope")).toBe(true);
+});
+
+it("repairs the original Champions Way result-only proof, accepting the date separately from the repaired operative words",async()=>{
+  const title="ITEM 11255 (2015-05-19): DEVELOPMENT VARIANCE PERMIT";
+  const q=question("matter-2896-stands","Where the page says the topic \"Setback variances for lots on Champions Way and Champions Place\" stands: Setback variances approved May 19, 2015.",6419,vote6419,title);
+  const date=fact(q,"recorded_fact","May 19, 2015","ITEM 11255 (2015-05-19)");
+  let attempts=0;
+  reviewers([q],c=>[
+    {...fact(c,"issued","Setback variances approved",++attempts===1?"RESULT: CARRIED":c.parts![0].quote),instrument:"DVP15-0004"},date,
+  ]);
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q],undefined,incomplete));
+  expect(value.get(q.id)).toBe("states");
+  expect(attempts).toBe(2);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.filter(e=>e.stage==="citation_attempt").map(e=>e.detail)).toMatchObject([
+    {rawVerdict:"states",reason:"action_words_missing",verdict:"malformed"},
+    {rawVerdict:"states",verdict:"states"},
+  ]);
+  expect(json.mock.calls[2][0].prompt).toContain("A printed result alone does not establish what was decided");
+});
+
+it("does not accept a wrong date, a second vote's date, or dated heading alone as proof of issuance",async()=>{
+  const title="ITEM 11255 (2015-05-19): DEVELOPMENT VARIANCE PERMIT";
+  const main=question("main","Setback variances approved 19 May 2015.",6419,vote6419,title);
+  const wrong=question("wrong-date","Setback variances approved May 4, 2015.",6419,vote6419,title);
+  const other=question("other-vote","Setback variances approved May 4, 2015.",6419,vote6419,title);
+  other.parts!.push(...question("neighbor","Notice requested",1,"That Council request notice of the variance.","ITEM 11013 (2015-05-04): VARIANCE NOTICE").parts!);
+  const lonely=question("heading-alone","Setback variances approved 2015-05-19.",6419,vote6419,title);
+  const cases=[main,wrong,other,lonely];
+  reviewers(cases,q=>{
+    const source=q.id==="other-vote"?q.parts![1]:q.parts![0];
+    const date=fact(q,"recorded_fact",q.claim.split("approved ")[1]!,source.heading.split(":")[0]);
+    date.selector=source.ref;
+    return q.id==="heading-alone"?[date]:[fact(q,"issued","Setback variances approved"),date];
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases,undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({main:"states","wrong-date":"does_not_state","other-vote":"does_not_state","heading-alone":"does_not_state"});
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["other-vote","heading-alone"]);
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([
+    {id:"main",verdict:"states"},{id:"wrong-date",reason:"record_date_mismatch"},
+    {id:"other-vote",reason:"heading_context_only"},{id:"heading-alone",reason:"heading_context_only"},
+  ]);
+});
+
+it("classifies the same claim only once across independent evidence retries",async()=>{
+  const q=question("notice","Public hearing notice for Happy Valley Road attached housing",22,"Public hearing notice for Happy Valley Road attached housing. The hearing is scheduled for October 5.");
+  q.parts![0].ref="section:22";
+  q.parts![0].quote=q.parts![0].quote.split(" | RESULT: CARRIED")[0];
+  q.parts![0].record=q.parts![0].heading+"\n"+q.parts![0].quote;
+  reviewers([q],c=>[fact(c,"recorded_fact")],()=>"not_claimed");
+  const session={actionScopes:new Map()};
+  const incomplete=vi.fn();
+  // Even if the claim-only reader called the notice a formal action,
+  // positive evidence plus the second reading of the notice is enough.
+  expect((await checkCitations([q],undefined,incomplete,session)).get(q.id)).toBe("states");
+  const reopened={...q,parts:[{...q.parts![0],ref:"section:23"}]};
+  json.mockReset().mockImplementation(async call=>{
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="citation_entailment")return {data:{verdicts:[{id:q.id,verdict:"states",proof:[fact(reopened,"recorded_fact")]}]}};
+    if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[],
+    }))}};
+    throw new Error("Scope must not be classified again on another source");
+  });
+  const {value,trace}=await withReviewTrace(()=>checkCitations([reopened],undefined,incomplete,session));
+  expect(value.get(q.id)).toBe("states");
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.find(e=>e.stage==="property_action_scope")?.detail).toMatchObject({id:q.id,reused:true,kinds:["formal_action"]});
+});
+
+it("does not mark a true vote for another property verified, separately from its actual decision",async()=>{
+  const cases=[
+    {...question("other","Council approved the campus agreement.",11,"That Council approve the development agreement for 798 Goldstream Avenue."),propertyAddress:"2739 Claude Road"},
+    {...question("applicable","Council approved the campus agreement.",12,"That Council approve the development agreement for 798 Goldstream Avenue including 2739 Claude Road."),propertyAddress:"2739 Claude Road"},
+    {...question("unknown","Council approved the campus agreement.",13,"That Council approve the campus development agreement."),propertyAddress:"2739 Claude Road"},
+  ];
+  reviewers(cases,c=>[fact(c,"other_decision")]);
+  const semanticallyCorrect=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await semanticallyCorrect(call);
+    if(call.schemaName==="property_completion"){
+      for(const f of result.data.findings)f.siteState=f.id==="other"?"other_site":f.id==="unknown"?"unresolved":"same_site";
+      expect(call.prompt).toContain('"propertyAddress":"2739 Claude Road"');
+    }
+    if(call.schemaName==="citation_entailment") expect(call.prompt).toContain('"propertyAddress":"2739 Claude Road"');
+    return result;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases,undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({other:"does_not_state",applicable:"states",unknown:"does_not_state"});
+  expect(trace.events.filter(e=>e.stage==="completion_finding").map(e=>e.detail)).toMatchObject([
+    {id:"other",siteState:"other_site",decisionState:"established",verdict:"does_not_state"},
+    {id:"applicable",siteState:"same_site",decisionState:"established",verdict:"states"},
+    {id:"unknown",siteState:"unresolved",decisionState:"established",verdict:"does_not_state"},
+  ]);
+  expect(incomplete).not.toHaveBeenCalled();
 });

@@ -21,6 +21,8 @@ export type CitationQuestion = {
   parts?: Passage[];
   /** A claim on an address page, including legacy single-record citations. */
   property?: boolean;
+  /** The actual requested address, not an address lifted out of the displayed topic. */
+  propertyAddress?: string;
   /** Linked agenda title/motion rows that can veto, never establish, the quoted step. */
   conflictRecords?: string[];
   /** The statement's own words, without a framing topic or document title. When given, the bylaw and file numbers
@@ -558,7 +560,7 @@ function contiguousProof(source: string, excerpt: string): boolean {
 type RepairIssue =
   "invalid_schema" | "missing_proof" | "missing_badge" | "missing_narrative" |
   "fact_not_displayed" | "unknown_selector" | "quote_not_contiguous" |
-  "missing_action" | "literal_result" | "badge_effect" | "heading_context_only" | "missing_completion" | "completion_classification";
+  "missing_action" | "missing_site_assessment" | "action_words_missing" | "literal_result" | "badge_effect" | "heading_context_only" | "missing_completion" | "completion_classification";
 const RepairText: Record<RepairIssue,string> = {
   invalid_schema:"Return exactly one complete answer with all required fields.",
   missing_proof:"A states answer needs exact evidence entries for every material fact.",
@@ -569,7 +571,9 @@ const RepairText: Record<RepairIssue,string> = {
   quote_not_contiguous:"Quote contiguous original words from the selected primary passage. Do not splice, paraphrase or change a number.",
   literal_result:"Quote the literal outcome printed in the selected record, not the translated timeline label or a guessed result.",
   badge_effect:"A proof of the displayed badge must use the vote_outcome effect.",
-  heading_context_only:"A heading identifies the subject, but is not primary proof. Quote the actual operative record for the narrative action; omit navigation-only facts or tie them to that record.",
+  heading_context_only:"A heading identifies the subject and meeting date, but is not primary proof of an action. Give an operative proof of the action on that same record; for a separate date proof quote the exact printed date in its heading. Omit navigation-only facts or tie them to that record.",
+  missing_site_assessment:"Assess whether this exact action or event concerns the page address; a true vote for an unrelated parcel is not proof of the claim on this page.",
+  action_words_missing:"A printed result alone does not establish what was decided. Quote the operative action words from the same vote, and its printed result.",
   missing_action:"Assess the actual stage and conditions of every claimed formal action, separately from later implementation.",
   missing_completion:"Address every asserted completed event, with an exact primary quote reporting its state.",
   completion_classification:"Return a consistent event classification: no events for not_claimed; at least one for completed_events.",
@@ -591,15 +595,28 @@ const ActionScope = z.object({ claims: z.array(z.object({
   })),
 })) });
 type Action = z.infer<typeof ActionScope>["claims"][number]["actions"][number];
+export type CitationSession = {
+  actionScopes: Map<string,Action[]>;
+  /** IDs for which the most recent attempt reached an independent source
+   * judgment (not just an invalid selector or unavailable inference). */
+  assessed?: Set<string>;
+};
 type Audit = {rawVerdict: CitationVerdict | null; phase:string; reason:string; selector?:string};
 type Explain = (reason:string, selector?:string)=>void;
 const intersects = (a:string,b:string) => contiguousProof(proofText(a),proofFact(b)) ||
   contiguousProof(proofText(b),proofFact(a));
 
 async function actionScope(questions:CitationQuestion[], signal:AbortSignal|undefined,
-    unavailable:(id:string,reason:string)=>void) {
+    unavailable:(id:string,reason:string)=>void, cache?:CitationSession["actionScopes"]) {
   const scopes = new Map<string,Action[]>();
-  let round = questions;
+  const key = (q:CitationQuestion)=>JSON.stringify([q.id,q.claim,q.timeline?.narrative]);
+  let round = questions.filter(q=>{
+    const cached = cache?.get(key(q));
+    if (!cached) return true;
+    scopes.set(q.id,cached);
+    reviewTrace("property_action_scope",{id:q.id,reused:true,kinds:cached.map(a=>a.kind)});
+    return false;
+  });
   for (let attempt=1; round.length && attempt<=2; attempt++) {
     if (signal?.aborted) { round.forEach(q=>unavailable(q.id,"aborted")); break; }
     const retry:CitationQuestion[] = [];
@@ -611,7 +628,12 @@ async function actionScope(questions:CitationQuestion[], signal:AbortSignal|unde
         prompt:`Read ONLY these displayed statements. What actions do they actually assert? Do not decide if they are true.
 For each case list every material action as an exact contiguous phrase from claim. Include separate entries for
 separate actions even when in the same sentence. Ignore topic names, navigation labels and quotations of terms
-or conditions that are not assertions by the page. Use [] for factual details with no action.
+or conditions that are not assertions by the page. Use [] for factual details with no action. A public-hearing notice, record of a report being presented,
+discussion, public input, an application being filed, or an item merely listed in an agenda is ordinary
+recorded activity. It does not assert a formal approval or the implementation of the development.
+When the page asserts only this sort of activity, use []. A statement that a hearing was held or a
+notice was published can be an ordinary factual claim; it is not a claim that Council actually passed the
+proposal or that a development/transaction was completed.
 - formal_action: a vote, approval, permit issuance, reading, adoption, award, recommendation, agreement,
 requirement, authorization or direction as such. A council decision imposing conditions is still a formal action.
 - implementation: the page says something actually happened in the world beyond a decision. E.g. the land changed
@@ -634,6 +656,7 @@ ${JSON.stringify(cases)}`,
           continue;
         }
         scopes.set(q.id,entry.data.actions);
+        cache?.set(key(q),entry.data.actions);
         reviewTrace("property_action_scope",{id:q.id,attempt,kinds:entry.data.actions.map(a=>a.kind)});
       }
     } catch (error) {
@@ -644,6 +667,31 @@ ${JSON.stringify(cases)}`,
     round=retry;
   }
   return scopes;
+}
+
+/** A meeting date is metadata supplied by the record reader, not words
+ * spoken in the motion. Recognize complete, unambiguous calendar dates,
+ * without inferring which event a date refers to. */
+function datesIn(text:string) {
+  const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const m = "(?:" + months.map(name=>name.slice(0,3)+"(?:"+name.slice(3)+")?").join("|").replace("sep(?:tember)?","sep(?:t(?:ember)?)?") + ")";
+  const normalized = new Set<string>();
+  const format = (year:string,month:number,day:string) => {
+    const d = new Date(Date.UTC(Number(year),month-1,Number(day)));
+    if (d.getUTCFullYear()===Number(year) && d.getUTCMonth()===month-1 && d.getUTCDate()===Number(day))
+      normalized.add(d.toISOString().slice(0,10));
+  };
+  const month = (name:string) => months.findIndex(n=>n.startsWith(name.slice(0,3).toLowerCase()))+1;
+  for (const hit of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) format(hit[1],Number(hit[2]),hit[3]);
+  for (const hit of text.matchAll(new RegExp("\\b("+m+")\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b","gi")))
+    format(hit[3],month(hit[1]),hit[2]);
+  for (const hit of text.matchAll(new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+("+m+")\\.?\\s+(\\d{4})\\b","gi")))
+    format(hit[3],month(hit[2]),hit[1]);
+  return [...normalized];
+}
+
+function recordDate(source:{heading?:string}) {
+  return source.heading?.match(/^(?:(?:ITEM|SECTION|MOTION) \d+|Motion at [^(]+) \((\d{4}-\d{2}-\d{2})\)/)?.[1];
 }
 
 function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefined, actions:Action[], explain:Explain, repair?: (issue:RepairIssue)=>void): CitationVerdict | "malformed" {
@@ -659,7 +707,7 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
     q.claim.match(/, (a step of the topic "[^"]+")(?= \(main vote:|: )/)?.[1],
   ].filter((v): v is string => !!v).map(proofFact) : [];
   const headingContexts = new Set<string>(), narrativeSources = new Set<string>();
-  const redundantHeadings:FactProof[] = [], grounded:FactProof[] = [];
+  const redundantHeadings:FactProof[] = [], datedHeadings:FactProof[] = [], grounded:FactProof[] = [], voteProofs:FactProof[] = [];
   const required = actions.filter(a=>a.kind==="implementation");
   const reported = new Set<Action>();
   const refuse = (reason:string,selector?:string) => { explain(reason,selector); return "does_not_state" as const; };
@@ -680,7 +728,18 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
       // from the same record. A heading is never evidence of an outcome.
       if (contiguousProof(proofText(source.heading ?? ""),quotation)) {
         if (navigationFact && p.effect==="recorded_fact") headingContexts.add(source.id);
-        else redundantHeadings.push(p);
+        else {
+          const date = recordDate(source);
+          const dates = datesIn(p.fact);
+          // This allows a separate date-only proof, or a dated description
+          // split from its action proof. Never read a title as a vote, a
+          // later report's date as the earlier action's, or a date as an
+          // actual implementation date.
+          if (date && dates.length && datesIn(p.quote).includes(date) && p.effect!=="completed_event") {
+            if (dates.some(d=>d!==date)) return refuse("record_date_mismatch",p.selector);
+            datedHeadings.push(p);
+          } else redundantHeadings.push(p);
+        }
         continue;
       }
       return malformed(resultFact ? "literal_result" : "quote_not_contiguous");
@@ -729,12 +788,13 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
         if (!matching.some(v => outcomeOf([{text_content:v.body,result:v.result}])?.label === q.timeline!.badge))
           return refuse("wrong_badge_result",p.selector);
         badgeProved = true;
-      }
+      } else voteProofs.push(p);
       continue;
     }
     // An excerpt may include the original result after a suffix of the
     // motion. Check the words against that vote's body, never its heading.
     const words = proofText(formalMotion(p.quote)?.[1] ?? p.quote);
+    if (normalizeMotionResult(statusWords(p.quote))) return malformed("action_words_missing");
     const passed = votes.filter(v => passedVote(v) && words && (contiguousProof(proofText(v.body),words) ||
         contiguousProof(words,proofText(v.body))));
     if (!passed.length) return refuse("no_matching_carried_vote",p.selector);
@@ -747,7 +807,13 @@ function validatePropertyProof(q: CitationQuestion, proofs: FactProof[] | undefi
       const ids = instruments(v.body);
       return requested.every(id=>ids.includes(id) && (!named.length || named.includes(id)));
     })) return refuse("instrument_not_in_vote",p.selector);
+    voteProofs.push(p);
   }
+  // Date metadata must annotate a proved action of the SAME primary
+  // vote, not just any selected passage. The independent semantic review
+  // then determines if the date is of the event the page actually asserts.
+  if (datedHeadings.some(h=>!voteProofs.some(p=>p.selector===h.selector &&
+      p.effect!=="vote_outcome"))) return malformed("heading_context_only");
   // A judge may give the exact dated heading and the operative quote as
   // two proofs of the same fact. Discard the heading only when the other
   // proof independently passed every check for that very fact and vote.
@@ -768,6 +834,8 @@ const CompletionEvents = z.object({
 });
 const CompletionReview = z.object({ findings: z.array(z.object({
   id: z.string(), classification: z.enum(["not_claimed", "completed_events", "uncertain"]),
+  siteState: z.enum(["same_site","other_site","unresolved","not_supplied"])
+    .describe("Separate assessment of the subject's applicability to the actual requested propertyAddress, using primary evidence, not the app's topic link."),
   decisionState: z.enum(["not_claimed", "established", "only_proposed", "different_stage", "condition_pending",
     "different_subject", "not_recorded", "conflicting_record", "uncertain"])
     .describe("Whether the actual operative vote establishes every formal action asserted, including its stage and conditions."),
@@ -805,7 +873,7 @@ function completionInput(questions: CitationQuestion[]) {
       return sources.get(key)!;
     });
     allowed.set(q.id, records);
-    return { id:q.id, claim:q.claim, ...(q.timeline ? {timeline:q.timeline} : {}),
+    return { id:q.id, claim:q.claim, ...(q.propertyAddress ? {propertyAddress:q.propertyAddress} : {}), ...(q.timeline ? {timeline:q.timeline} : {}),
       ...(q.omnibus ? {omnibus:q.omnibus} : {}), sources:records.map(r => r.id) };
   });
   return { payload: { cases, sources:[...sources.values()].map(({nonOperativeProse,...source})=>source) }, allowed };
@@ -845,6 +913,11 @@ function completionVerdict(q: CitationQuestion, finding: CompletionFinding, sour
       result = concern.verdict;
     }
   }
+  if (q.propertyAddress) {
+    if (finding.siteState==="not_supplied") return malformed("missing_site_assessment");
+    if (finding.siteState==="other_site") return refuse("other_site");
+    if (finding.siteState==="unresolved") return refuse("site_unresolved");
+  }
   if (finding.decisionState==="only_proposed" || finding.decisionState==="condition_pending") {
     explain(finding.decisionState);
     return result==="does_not_state" ? result : "only_proposes";
@@ -852,7 +925,14 @@ function completionVerdict(q: CitationQuestion, finding: CompletionFinding, sour
   if (finding.decisionState!=="established" && finding.decisionState!=="not_claimed")
     return refuse("action_"+finding.decisionState);
   if (result!=="states") return result;
-  if (formal.length && finding.decisionState==="not_claimed") return malformed("missing_action");
+  // The blinded scope reader is a safeguard against disguising completed
+  // transactions. It does not overrule both evidence-based readings about
+  // whether an ordinary reported activity (e.g. a hearing notice) is a
+  // formal decision. Require scope agreement only for structural proof
+  // of a formal act, never for a report/listing by itself.
+  if (formal.length && finding.decisionState==="not_claimed" &&
+      proofs.some(p=>LegislativeEffects.some(e=>e===p.effect)||p.effect==="direction"||p.effect==="other_decision"))
+    return malformed("missing_action");
   if (finding.classification === "not_claimed") {
     if (finding.events.length) return malformed("completion_classification");
     return declared.length ? refuse("implementation_not_established") : result;
@@ -932,7 +1012,18 @@ async function checkCompletion(questions: CitationQuestion[], scopes: Map<string
 actually happened, rather than that Council discussed, authorized, intended, proposed or agreed to it.
 Check for material inconsistencies with the numbered stage heading over the SAME vote. Optional linkedHeadings
 are negative context only. They can be for other items in the packet; never use them as positive evidence.
-First independently decide decisionState for the whole displayed statement. Read each operative motion in FULL,
+First make a separate siteState judgment. Where propertyAddress is supplied, does the vote, notice or
+other event actually concern that land? A correct statement about an unrelated property is not proof on this page.
+Read the primary excerpts and same-file identity context. A bare link to a shared topic, a generated page or
+claim label, a nearby address or another application does not prove that this action concerns this parcel.
+A numbered vote can concern several sites, a lot with multiple street frontages or part of a shared development:
+different street addresses are not enough by themselves to establish non-relevance. Look for the connection.
+Choose same_site when the primary evidence establishes the property's connection to the action; other_site
+when it positively establishes that the action concerns different land rather than this parcel; unresolved
+when that connection is not established either way, and not_supplied only when no propertyAddress is given.
+Do not propose removal of a link based on uncertainty. This judgment is independent from the accuracy of
+the description of the action itself.
+Then independently decide decisionState for the whole displayed statement. Read each operative motion in FULL,
 including its outcome, clauses and subject. Ignore list format, spelling and phrasing differences. Determine
 what the vote did, whether it reached the stage asserted, and WHICH action a condition attaches to. A decision
 imposing requirements for a separate later approval is still a decision. Distinguish that from genuinely
@@ -940,7 +1031,10 @@ deferring the claimed approval until a condition has been met. A proposal to giv
 Use established when every formal act asserted (including an approval, vote, reading, direction, agreement,
 award or recommendation as such) is established at the stated stage. Use only_proposed, different_stage,
 condition_pending, different_subject, conflicting_record, not_recorded or uncertain for a material gap.
-Use not_claimed only if the page asserts no formal action. Do not treat material quoted only as terms, titles,
+Use not_claimed if the page asserts no formal decision. Ordinary recorded activities (an agenda lists an item,
+a hearing notice, a report was presented, an application was filed, discussion or public input) need factual support,
+but a vote or resolution is not required to establish them. Do not treat those as implementation of a development,
+and do not reject a proved notice because it does not establish the hearing actually took place. Do not treat material quoted only as terms, titles,
 navigation or future conditions as positive assertions by the page. Ignore the separately checked timeline badge.
 Also look across the whole displayed claim and selected primary passages
 for any materially unsupported action, including a second action in a compound headline. Do not repeat positive
@@ -996,7 +1090,7 @@ ${serialized}`,
           else fail(q);
         } else {
           results.set(q.id, verdict);
-          if (parsed?.success) reviewTrace("completion_finding",{id:q.id, decisionState:parsed.data.decisionState, classification:parsed.data.classification, events:parsed.data.events.map(e=>({state:e.state,selector:e.source})), verdict});
+          if (parsed?.success) reviewTrace("completion_finding",{id:q.id, siteState:parsed.data.siteState, decisionState:parsed.data.decisionState, classification:parsed.data.classification, events:parsed.data.events.map(e=>({state:e.state,selector:e.source})), verdict});
         }
       }
     } catch (error) {
@@ -1018,8 +1112,11 @@ ${serialized}`,
 
 /** A string match alone is not evidence. Check each independent citation in one bounded, blind
  * call; an absent, malformed, duplicate or unreturned verdict never authorizes a correction. */
-export async function checkCitations(questions: CitationQuestion[], signal?: AbortSignal, onIncomplete?: (id: string) => void): Promise<Map<string, CitationVerdict>> {
+export async function checkCitations(questions: CitationQuestion[], signal?: AbortSignal, onIncomplete?: (id: string) => void, session?:CitationSession): Promise<Map<string, CitationVerdict>> {
   const verdicts = new Map<string, CitationVerdict>();
+  const failed = new Set<string>();
+  const notifyIncomplete = onIncomplete;
+  onIncomplete = id => { failed.add(id); notifyIncomplete?.(id); };
   const audits = new Map<string,Audit>();
   const explain = (id:string,phase:string,reason:string,selector?:string) =>
     audits.set(id,{rawVerdict:audits.get(id)?.rawVerdict ?? null,phase,reason,selector});
@@ -1052,7 +1149,7 @@ export async function checkCitations(questions: CitationQuestion[], signal?: Abo
     explain(id,"claim_scope",reason);
     onIncomplete?.(id);
     verdicts.set(id,"does_not_state");
-  });
+  },session?.actionScopes);
   const candidates = eligible.filter(q=>{
     if (!needsProof(q)) return true;
     const actions = scopes.get(q.id);
@@ -1089,7 +1186,12 @@ Do not give a main motion the outcome or vote count of a separate deferral or am
 does not establish that a single-lot decision applied to all its addresses.
 A timeline's "Passed" refers to the motion described, including a motion to recommend consideration. Quoted text
 can be a separate excerpt from its report; check its facts as well. Titles and navigation labels describe context.
-${round.some(q => q.property) ? `Separate the outcome shown by the timeline.badge from its narrative, and verify both independently.
+${round.some(q => q.property) ? `When propertyAddress is supplied it is the address whose page is being checked, regardless of what other address
+happens to be in the topic title or displayed claim. Verify that the event applies to this land. Multiple addresses
+can refer to one site or project; look for positive record evidence of that relationship. A topic database link
+does not prove applicability. If a bare numbered resolution identifies no address, require its own primary
+identity passage linking the subject to the site; another application's name or outcome is insufficient.
+Separate the outcome shown by the timeline.badge from its narrative, and verify both independently.
 Read the ENTIRE motion. It may actually direct staff, set conditions or approve one action while only
 contemplating another. Ignore punctuation, list numbering, active/passive wording and synonyms.
 A motion carried to consider, endorse in principle, propose, recommend or prepare a step is not the
@@ -1124,7 +1226,7 @@ defeat, rejection, withdrawal, postponement or passage), reading, adopted, issue
 Use a legislative effect whenever the claim asserts that step, even if it uses different words. 'Cleared
 three stages' claims readings; 'rezoned', 'now in force' and 'authorized the change' may claim actual enactment.
 instrument is the exact known numbered instrument (e.g. Bylaw 1661), or null if not numbered; readings lists
-the stages asserted by the claim. For a vote or direction give the operative action's exact words.
+the stages asserted by the claim. For a vote or direction give the operative action's exact words and its printed result. A result alone cannot prove what was approved.
 For a vote_outcome you may quote the exact printed result alone, e.g. CARRIED, RESULT: CARRIED or DEFEATED;
 the selected primary passage must establish which question that result decides. If timeline is present,
 include a separate vote_outcome proof whose fact is exactly timeline.badge, as well as proof for the narrative. A quote
@@ -1132,7 +1234,10 @@ about a proposal, precondition or report recommendation cannot prove a completed
 For completed_event give the exact words reporting actual completion, not an authorization, agreement,
 intention, condition or approval of a future action. A statement may accurately report an earlier
 completed event even if the same source discusses a future or conditional action.
-A record heading identifies the subject; it never proves a decision. Navigation-only labels such as
+A record heading identifies the subject and gives the trusted meeting date; it never proves a decision.
+A separate proof of the stated meeting date may quote that same vote's dated heading, only alongside primary
+proof of the action from that very vote. Do not date an earlier event from the meeting at which it was reported.
+Navigation-only labels such as
 "Part of [topic]" or generated "a step of the topic" framing are not extra action claims. Omit separate
 proofs of them. If you cite the exact heading for that identity alone, also prove the narrative action
 from the same primary record. For other cases or negative verdicts use proof: []. Do not invent proof or skip a material extra action
@@ -1140,7 +1245,7 @@ to make the overall verdict states.` : ""}
 ${attempt ? "The previous response omitted or malformed its evidence. Read these cases again, return all required fields, and use only exact selected source quotations." : ""}
 Return one verdict per ID, no duplicates.
 CASES
-${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports", claim: q.claim,
+${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports", claim: q.claim, ...(q.propertyAddress ? {propertyAddress:q.propertyAddress} : {}),
     ...(attempt && proofFailures.has(q.id) ? {repair:RepairText[proofFailures.get(q.id)!]} : {}),
     ...(q.timeline ? {timeline:q.timeline} : {}), ...(q.omnibus ? {omnibus:q.omnibus} : {}), ...(needsProof(q) ? {requireProof:true, ...(q.parts ? {} : {selector:"quoted_record"})} : {}),
     ...(q.parts ? { passages: q.parts.map(p => ({ heading: p.heading, ref: p.ref, ...linkedHeadings(p), ...(p.selector ? { selector: p.selector } : {}), ...(p.identity?.length ? { identity: p.identity } : {}), passage: p.quote })) }
@@ -1193,6 +1298,10 @@ ${JSON.stringify(round.map(q => ({ id: q.id, relation: q.relation ?? "supports",
   const completion = await checkCompletion(candidates.filter(q => needsProof(q) && verdicts.get(q.id) === "states"),
     scopes,primary,(id,why,selector)=>explain(id,"action_audit",why,selector),signal,onIncomplete);
   for (const [id, outcome] of completion) if (outcome !== "states") verdicts.set(id, outcome);
+  for (const q of questions) {
+    session?.assessed?.delete(q.id);
+    if (!failed.has(q.id) && audits.get(q.id)?.rawVerdict) session?.assessed?.add(q.id);
+  }
   reviewTrace("citation_entailment", questions.map(q => ({
     id: q.id, relation: q.relation ?? "supports", ...audits.get(q.id), verdict: verdicts.get(q.id),
     ...(q.parts ? { refs: q.parts.map(p => p.selector ?? p.ref) } : q.recordRef ? { refs: [q.recordRef] } : {}),

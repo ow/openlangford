@@ -24,6 +24,7 @@ import { sourceRecordLines, sourcesFor, sourcesForMatters } from "./sources.serv
  * street, and not a closed meeting held the same night, which the record never ties to an address.
  */
 export type PropertyEvidence = {
+  propertyAddress: string;
   claims: Claim[];
   propertyConflicts: PageFlag[];
   records: string;
@@ -321,14 +322,17 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
   }
   if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
   for (const claim of claims) if (claim.context && aboutOf.get(claim.context)?.length) claim.about = aboutOf.get(claim.context);
-  return { claims, propertyConflicts, records, contexts, passages, scopes, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
+  return { propertyAddress:property.address, claims, propertyConflicts, records, contexts, passages, scopes, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
 }
 
 /** Added to the verifier's instructions when the records come in contexts. */
 export const PROPERTY_VERIFY_GUIDANCE = `This page is about one address, and the RECORDS are split into CONTEXTS: each is a separate proposal (or one
 meeting item) the site links to the address. Separate applications share a lot all the time. Judge each statement
 only against the context it names: a decision in one context says nothing about another, and a quote from another
-context is not a source for it. Nothing outside these contexts is evidence: not another address, and not a closed
+context is not a source for it. The property's ADDRESS is authoritative for what land is being checked:
+a fact on a topic linked to this page is not automatically a fact about this parcel. Verify its application
+at this address, accounting for genuinely shared projects/multiple street frontages. Cite the primary passage
+that links a bare numbered vote to the same file and land. Nothing outside these contexts is evidence: not another address, and not a closed
 meeting held the same night, which the record never ties to an address.
 A shared topic can include decisions about other lots. For timeline rows check which address the decision
 affects, not only whether Council passed it. Separate amendments and deferrals are NOT the main vote. When

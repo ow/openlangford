@@ -193,7 +193,7 @@ function answer(verdicts: (prompt: string) => Row[]) {
     }
     if (call.schemaName === "property_completion") {
       const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
-      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
+      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,siteState:"same_site",decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -588,7 +588,7 @@ describe("completed property checks vs gaps in execution", () => {
     expect(result.coverage).toContain(message);
   });
 
-  it.each(["all proved", "other note", "unresolved", "final failure"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
+  it.each(["all proved", "other note", "final note", "unresolved", "final failure", "unresolved selector"])("recognizes recovery of the initial citation judge for one claim: %s", async scenario => {
     answer(honest(scenario === "other note" ? { "lead-0": missing } : {}));
     const original = json.getMockImplementation()!;
     let gate = 0;
@@ -596,19 +596,22 @@ describe("completed property checks vs gaps in execution", () => {
       const reply = await original(call);
       if (call.schemaName === "citation_entailment" && (++gate === 1 || scenario === "final failure")) {
         reply.data.verdicts = reply.data.verdicts.filter((v: Row) => v.id !== "step-6206");
+      } else if (call.schemaName === "citation_entailment" && scenario==="final note") {
+        const v=reply.data.verdicts.find((v:Row)=>v.id==="step-6206");
+        if(v)Object.assign(v,{verdict:"does_not_state",proof:[]});
       }
       return reply;
     });
     research.mockImplementation(async (...args) => {
       if (scenario !== "unresolved" && (args[1] as string).includes("Council gave the road closure bylaw three readings")) {
-        return { verdict: "supported", citations: ["motion:5101"], explanation: "Reading granted." };
+        return { verdict: "supported", citations: [scenario==="unresolved selector"?"motion:99999":"motion:5101"], explanation: "Reading granted." };
       }
       return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
     });
     const result = await check();
     expect(result.flags).toEqual([]);
     if (scenario === "all proved") expect(result.coverage).toBeNull();
-    else expect(result.coverage).toMatch(scenario === "other note" ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
+    else expect(result.coverage).toMatch(["other note","final note"].includes(scenario) ? /^Coverage notes \(1\):/ : /^Coverage incomplete: Independent citation verification did not finish/);
   });
 
   it("counts unresolved claims separately from an open contradiction", async () => {
@@ -629,14 +632,6 @@ describe("completed property checks vs gaps in execution", () => {
       }
       if (scenario === "other claim failed") (args.at(-1) as Row).onIncomplete();
       return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
-    });
-    const original=json.getMockImplementation()!;
-    json.mockImplementation(async (call:Row)=>{
-      const response=await original(call);
-      if(call.schemaName==="property_completion" && call.prompt.includes("Bylaw No. 1891 (FIRST READING)")) {
-        for(const f of response.data.findings)f.decisionState="conflicting_record";
-      }
-      return response;
     });
     readRecord.mockResolvedValue("Motion at Council (2020-06-29), agenda item 2486: Bylaw No. 1891 (ADOPTION)\n" + ADOPTION + "\nRESULT: CARRIED");
     const result = await check();
@@ -1133,12 +1128,12 @@ it.each([
     if(call.schemaName!=="property_completion")return original(call);
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     const findings=input.cases.map((c:Row)=>{
-      if(c.id!=="lead-0")return {id:c.id,decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]};
+      if(c.id!=="lead-0")return {id:c.id,siteState:"same_site",decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]};
       seen++;
       const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
       expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
       if(fixture.state==="timeout")throw new Error("completion inference timed out");
-      return {id:c.id,decisionState:"established",classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
+      return {id:c.id,siteState:"same_site",decisionState:"established",classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
         unsupportedActions:[],events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
           source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
     });
@@ -1182,7 +1177,7 @@ it("checks a rewritten property lead using freshly scoped primary passages and t
       if(call.schemaName==="property_completion"){
         const [c]=payload.cases;
         const source=payload.sources.find((p:Row)=>p.id===c.sources[0]);
-        return {data:{findings:[{id:"lead",decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{
+        return {data:{findings:[{id:"lead",siteState:"same_site",decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{
           fact:fixture.claim,state:fixture.state,source:fixture.state==="completed"?source.id:null,quote:fixture.state==="completed"?source.passage:null,
         }]}]}};
       }
@@ -1273,7 +1268,7 @@ it("accepts a separately recorded completion paragraph in minutes, not the opera
       }
       if(call.schemaName==="property_completion"){
         for(const c of payload.cases)if(c.id==="lead-0")Object.assign(response.data.findings.find((v:Row)=>v.id===c.id),
-          {decisionState:"established",classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
+          {siteState:"same_site",decisionState:"established",classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
       }
       return response;
     });
@@ -1369,4 +1364,26 @@ it("indexes the Westhills staff report and opens unlabelled same-file pages only
   const valley={civic_number:"3306",street:"Happy Valley Road"};
   expect(namesProperty("3300, 3306, 3310, 3326, 3338, 3340, & 3344 Happy Valley Rd.",valley)).toBe(true);
   expect(namesProperty("3300–3344 Happy Valley Road",valley)).toBe(false);
+});
+
+it("recovers the loose Happy Valley committee resolution even though the minutes cite servicing and zoning bylaws too",async()=>{
+  const {itemRecords}=await import("../../app/services/page-verify.server");
+  const meeting={id:670,meeting_date:"2013-01-21",title:"Regular Council"};
+  const doc={id:391,meeting_id:670,category:"Unsigned Minutes"};
+  const committee="Planning, Zoning & Affordable Housing Committee — Rezoning at 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road";
+  const minutes="## 10. Committee Resolutions\n\n### a) Planning, Zoning & Affordable Housing Committee – January 14th, 2013\n\n"+
+    "#### 1. Application to Rezone 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road from GR2 (Greenbelt Residential 2) and RS3 (Residential Small Lot 3) to RS3 (Residential Small Lot 3) and Allow Suites on Lots over 300 m2 as Part of a 50-lot Residential Subdivision (File: Z11-0030 -3300/06/10/25/28/38/40/44)\n\n"+
+    "**Moved by:** Councillor Wade\n**Seconded:** Councillor Sifert\n\nThat Council give First Reading to Bylaw No. 1384, as shown in Appendix A attached to this report, to amend the zoning designation of the properties located at 3300, 3306, 3310, 3326, 3328, 3338, 3340 and 3344 Happy Valley Road "+
+    "from GR2 (Greenbelt Residential 2) and RS3 (Residential Small Lot 3) to RS3 (Residential Small Lot 3) and to allow secondary suites on lots 300m2 or greater in area on the subject properties, subject to the following terms and conditions:\n"+
+    "That the applicant design the storm drainage system to Bylaw No. 1000 standards.\n\nCARRIED.";
+  const local=new Map();
+  const db=fakeSupabase({
+    agenda_items:[item(8427,1991,meeting,committee),item(8467,1991,meeting,"BYLAW NO. 1384 — Langford Zoning Bylaw, Amendment No. 336 (3326 Happy Valley Road), 2012 — First Reading")],
+    documents:[doc], document_sections:[section(39188,doc,null,minutes,1)],
+  });
+  const scope={civic_number:"3310",street:"Happy Valley Road",files:["Bylaw 1384","Z 11-0030"],deferred:new Map()};
+  const records=await itemRecords(db,[8427,8467],local,scope);
+  expect(records.covered).toEqual(new Set([8427,8467]));
+  expect(records.text).toContain("[cite section:39188/1]");
+  expect(local.get("section:39188/1").quote).toContain("That Council give First Reading to Bylaw No. 1384");
 });

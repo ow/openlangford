@@ -11,7 +11,7 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { carriedDecision, checkCitations, differentFile, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, differentFile, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion, type CitationSession } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -219,11 +219,13 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
           const named = instruments(flat);
           const sameFile = named.some(name=>files.has(name));
           const sameLot = namesLot && namesProperty(flat,scope);
-          // Multi-application packets must not connect an unrelated file
-          // just because a neighbouring parcel appears elsewhere in them.
+          // A real same-file report may cite parent zoning bylaws or
+          // neighboring entries in the same packet. Those mentions do not
+          // disqualify its primary excerpts. Conversely a different file
+          // with an incidental reference to our address is not enough.
           const foreignFile = named.some(name=>!files.has(name) &&
             [...files].some(own=>own.split(" ")[0]===name.split(" ")[0]));
-          if (foreignFile) continue;
+          if (foreignFile && !sameFile) continue;
           if (!sameLot || (!sameFile && !t.minutes)) {
             if (sameFile) {
               const ref = "section:" + t.id;
@@ -291,7 +293,7 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 /** The statements a page makes and the records behind them, for a topic, a meeting or an address page. Null when the
  * path is another kind of page, or names a topic, meeting or address that doesn't exist. */
 export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[];
-  contexts?: Map<string, string>; passages?: PropertyPassages; scopes?: Map<string,PropertyScope>; incomplete?: string[]; propertyConflicts?: PageFlag[] } | null> {
+  propertyAddress?: string; contexts?: Map<string, string>; passages?: PropertyPassages; scopes?: Map<string,PropertyScope>; incomplete?: string[]; propertyConflicts?: PageFlag[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   const address = path.match(/^\/properties\/([^/]+)$/)?.[1];
@@ -539,11 +541,12 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? select(claim, ids, "initial").parts : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, propertyAddress:input.propertyAddress, ...(parts ? { parts } : {}) };
   });
+  const citationSession: CitationSession = {actionScopes:new Map(),assessed:new Set()};
   const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
-  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined);
+  const initialSupport = await checkCitations(firstCited, addressSignal, address ? id => initialCitationFailures.add(id) : undefined,citationSession);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
@@ -611,7 +614,7 @@ ${own}` : "";
             const { parts, issue } = select(claim, ids, "research", reader?.index);
             if (issue) return `Selector ${issue.selector} was rejected (${issue.reason}). Use a labelled passage in this proposal, including the /number for sections.`;
             const q: CitationQuestion = { id: claim.id, claim: claim.text, subject: subjectOf(claim),
-              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
+              quote: null, record: "", parts, relation: "supports", property: true, propertyAddress:input.propertyAddress, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
             const mismatch = differentFile(q);
             if (!mismatch) return;
             const refs = parts.map(p => p.selector);
@@ -649,7 +652,7 @@ ${own}` : "";
     const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
+      quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address, propertyAddress:input.propertyAddress,
       // The read tool may return the unattached section on its own. The
       // agenda title/motion conflict still applies to that exact source.
       conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
@@ -670,15 +673,18 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, propertyAddress:input.propertyAddress, quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
   }
   const finalCitationFailures = new Set<string>();
-  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined);
-  if (finalCitationFailures.size || [...initialCitationFailures].some(id => proofs.get(id) !== "states")) {
+  const proofs = await checkCitations(questions, addressSignal, address ? id => finalCitationFailures.add(id) : undefined,citationSession);
+  // A completed second adjudication supersedes a failed first one,
+  // irrespective of whether the evidence supports the claim. A second
+  // failed call or no new finding is still an execution gap.
+  if (finalCitationFailures.size || [...initialCitationFailures].some(id => !proofs.has(id) || !citationSession.assessed?.has(id))) {
     warn("Independent citation verification did not finish.");
   }
   // A conflict can first surface in a follow-up, not just in the initial citations.
@@ -767,7 +773,7 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
  * the review stage and without the research loop. Returns the verdict and a plain reason per statement id.
  */
 export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal,
-    address?: { contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
+    address?: { propertyAddress?: string; contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
   if (!claims.length || !records) return new Map();
   const { data } = await getAiClient().json({ stage: "review",
     prompt: verifyPrompt(claims, records, address ? PROPERTY_VERIFY_GUIDANCE : ""),
@@ -783,7 +789,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
     return [{
       id:v.id, claim:claim.text, quote:v.source, record:address ? withoutPassageLabels(scope) : scope,
       subject:subjectOf(claim), decision:claim.decision, timeline:claim.timeline, omnibus:claim.omnibus,
-      property:!!address, ...(parts ? {parts} : {}),
+      property:!!address, propertyAddress:address?.propertyAddress, ...(parts ? {parts} : {}),
       relation:v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }];
   }), signal);
