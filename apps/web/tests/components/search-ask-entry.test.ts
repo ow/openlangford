@@ -116,6 +116,30 @@ describe("Ask from the ⌘K palette", () => {
     return el as HTMLElement;
   }
 
+  it("keeps the full address on Enter and makes street mentions opt-in", async () => {
+    const query = "9999 Blue Spruce Crescent";
+    const matches = [{ type: "street", id: 27, title: "Sidewalk project", href: "/meetings/council#item-27", exact: false }];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url.startsWith("/api/quick-search") ? { matches } : { results: [] },
+    })));
+    const router = await render("/");
+    await typeIntoPalette(query);
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    expect(option(/^Search everything/).getAttribute("aria-selected")).toBe("true");
+    expect(option(/Sidewalk project/).getAttribute("aria-selected")).toBe("false");
+    const input = document.querySelector('input[role="combobox"]')!;
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(router.state.location.pathname).toBe("/search");
+    expect(new URLSearchParams(router.state.location.search).get("q")).toBe(query);
+    expect(eventSources).toHaveLength(0);
+    expect(document.body.textContent).toContain("No property page found");
+    expect(document.body.textContent).not.toContain("No results found");
+    expect(document.querySelector('a[href="/meetings/council#item-27"]')).not.toBeNull();
+  });
+
   it("goes straight to the AI answer for the question, with no second click", async () => {
     const router = await render("/");
     await typeIntoPalette(QUESTION);

@@ -6,7 +6,6 @@ import { getCouncilTerms } from "../services/council-terms";
 import { getMunicipality } from "../services/municipality";
 import { createSupabaseServerClient } from "../lib/supabase.server";
 import { useState, useEffect, useRef } from "react";
-import { Link } from "react-router";
 import type { Route } from "./+types/search";
 import { useSearchParams, useNavigate, useRouteLoaderData, useRevalidator } from "react-router";
 import { NativeSelect } from "../components/ui/native-select";
@@ -14,6 +13,9 @@ import { Search as SearchIcon, X, Send, Loader2 } from "lucide-react";
 import { classifyIntent } from "../lib/intent";
 import type { AgentEvent } from "../services/rag.server";
 import type { UnifiedSearchResult } from "../services/hybrid-search.server";
+import { AddressMatches, useQuickMatches } from "../components/search/address-matches";
+import type { QuickMatch } from "../services/quick-search.server";
+import { streetLookup } from "../lib/street-lookup";
 import { SearchInput } from "../components/search/search-input";
 import { AiAnswer } from "../components/search/ai-answer";
 import { SearchResults } from "../components/search/search-results";
@@ -103,23 +105,6 @@ const QUESTION_EXAMPLES = [
   "Who voted against the budget?",
   "Why is the city taking over garbage collection?",
 ];
-
-type QuickMatch = {
-  type: "person" | "matter" | "meeting" | "bylaw" | "property";
-  id: number;
-  title: string;
-  subtitle?: string;
-  href: string;
-  exact: boolean;
-};
-
-const MATCH_LABEL: Record<QuickMatch["type"], string> = {
-  person: "Person",
-  matter: "Matter",
-  meeting: "Meeting",
-  bylaw: "Bylaw",
-  property: "Address",
-};
 
 function isTopicChange(newQuery: string, history: { question: string }[]): boolean {
   if (history.length === 0) return false;
@@ -394,8 +379,8 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
     // An exact jump-to match wins: "bylaw 2299", a councillor's name, a meeting date.
     // Questions always get the search page.
     if (classifyIntent(q) !== "question") {
-      let candidates = q === activeQuery ? matches : [];
-      if (q !== activeQuery) {
+      let candidates = q === activeQuery ? matches : suggestions.matches;
+      if (q !== activeQuery && !candidates.length) {
         try {
           const res = await fetch(`/api/quick-search?q=${encodeURIComponent(q)}`);
           if (res.ok) candidates = ((await res.json()) as { matches: QuickMatch[] }).matches || [];
@@ -459,7 +444,12 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   }
 
   const hasQuery = activeQuery.length > 0;
-  const topMatches = matches.slice(0, 4);
+  const typed = localQuery.trim();
+  const editing = typed !== recordsQuery;
+  const suggestions = useQuickMatches(editing && streetLookup(typed) ? typed : "");
+  const topMatches = editing ? suggestions.matches : matches;
+  const onlyStreetMatches = matches[0]?.type === "street" && !isLoadingResults && !searchResults.length
+    && !filters.time && !filters.types.length && !searchParams.get("term");
 
   // ---------------------------------------------------------------------------
   // Render
@@ -473,10 +463,11 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
             Search {shortName} council records
           </h1>
           <p className="mx-auto mb-8 max-w-lg text-zinc-500">
-            Jump to a councillor, matter, bylaw or meeting, search everything, or ask a question.
+            Find an address, councillor, matter, bylaw or meeting, or ask a question.
           </p>
           <div className="mx-auto mb-10 max-w-2xl">
             <SearchInput query={localQuery} onChange={setLocalQuery} onSubmit={handleSubmit} isStreaming={false} />
+            <AddressMatches query={typed} matches={suggestions.matches} />
           </div>
           <div className="mx-auto max-w-xl space-y-4">
             {aiSearchAvailable && <div>
@@ -523,28 +514,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
           </button>
         </div>
 
-        {/* Best matches: direct jumps */}
-        {topMatches.length > 0 && (
-          <section className="mt-5" aria-label="Best matches">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Best matches</p>
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {topMatches.map((m) => (
-                <li key={`${m.type}-${m.id}`}>
-                  <Link
-                    to={m.href}
-                    className={`flex h-full items-start justify-between gap-3 rounded-xl border bg-surface px-4 py-3 transition-colors hover:border-brand-300 ${m.exact ? "border-brand-300 ring-1 ring-brand-100" : "border-zinc-200"}`}
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-semibold text-zinc-900">{m.title}</span>
-                      {m.subtitle && <span className="block truncate text-xs text-zinc-500">{m.subtitle}</span>}
-                    </span>
-                    <span className="shrink-0 text-xs text-zinc-400">{MATCH_LABEL[m.type]}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        <AddressMatches query={editing ? typed : recordsQuery} matches={topMatches} />
 
         {/* AI answer: only for questions, or when asked for */}
         {showAnswer ? (
@@ -606,7 +576,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
         ) : null}
 
         {/* Results */}
-        <section className="mt-8" aria-label="Results">
+        {!onlyStreetMatches && <section className="mt-8" aria-label="Results">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
               {isLoadingResults ? "Searching records…" : `${searchResults.length} ${searchResults.length === 1 ? "record" : "records"}`}
@@ -632,7 +602,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
             results={searchResults}
           />
           <SearchResults results={searchResults} query={recordsQuery} isLoading={isLoadingResults} activeTypes={filters.types} />
-        </section>
+        </section>}
       </div>
     </div>
   );
