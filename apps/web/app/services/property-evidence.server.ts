@@ -243,7 +243,7 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
         if (!squash(vote.quote).startsWith(`${words} | RESULT: ${result} |`)) {
           incomplete.push(`the vote on item ${row.id} changed during the check`);
         } else {
-          decision = { ref: vote.ref, words, result };
+          decision = { ref: vote.ref, words, result, meetingId: vote.meetingId };
           if (badge[1] !== outcome.label && !motionClaims(words, result, row.title).some(c => c.conflict)) {
             // The badge is generated, not part of the written headline. Check the
             // headline too, without inviting a model to overrule the vote record.
@@ -254,7 +254,9 @@ export async function propertyEvidence(supabase: SupabaseClient, slug: string, p
           }
         }
       }
-      claims.push({ id: e.key, key: e.key, context, decision, subject: rowSubject(shown, contexts.get(context) || "", row.id),
+      const displayedVote = /^(Passed|Defeated|Postponed) · /.exec(shown);
+      const timeline = displayedVote ? { badge: displayedVote[1], narrative: shown.slice(displayedVote[0].length) } : undefined;
+      claims.push({ id: e.key, key: e.key, context, decision, timeline, subject: rowSubject(shown, contexts.get(context) || "", row.id),
         text: `Timeline row for item ${row.id} at ${property.address}, a step of the topic "${title}"` +
           `${decision ? " (main vote: " + decision.ref + ")" : ""}: ${shown}` });
     } else if (item && mentions.includes(Number(item[1]))) {

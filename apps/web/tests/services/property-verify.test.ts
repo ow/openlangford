@@ -168,8 +168,19 @@ function answer(verdicts: (prompt: string) => Row[]) {
     if (call.schemaName === "page_check") return { model: "test", data: { summary: "One address, two proposals.", page_issue: null, flags: [] } };
     if (call.schemaName === "page_verify") return { model: "test", data: { verdicts: verdicts(call.prompt) } };
     if (call.schemaName === "citation_entailment") {
-      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as { id: string }[];
-      return { model: "test", data: { verdicts: cases.map((c) => ({ id: c.id, verdict: "states" })) } };
+      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as Row[];
+      return { model: "test", data: { verdicts: cases.map((c) => ({
+        id: c.id, verdict: "states", proof: c.requireProof ? [{
+          fact: c.timeline?.narrative ?? c.claim, selector: c.passages?.[0]?.selector ?? c.passages?.[0]?.ref ?? "quoted_record",
+          quote: c.passages?.[0]?.passage ?? c.passage, effect: "recorded_fact", instrument: null, readings: [],
+        }, ...(!c.timeline ? [] : (() => {
+          const outcome = c.timeline.badge === "Defeated" ? /DEFEATED|NOT CARRIED/ : /CARRIED|PASSED|TABLED/;
+          const sources = c.passages ?? [{ref:"quoted_record",passage:c.passage}];
+          const source = sources.find((p:Row)=>outcome.test(p.passage));
+          return source ? [{fact:c.timeline.badge,selector:source.selector??source.ref,quote:source.passage.match(outcome)[0],
+            effect:"vote_outcome",instrument:null,readings:[]}] : [];
+        })())] : [],
+      })) } };
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -370,7 +381,7 @@ describe("checking an address page against its records", () => {
     const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
       .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
     // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
-    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION);
+    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION + " CARRIED");
     expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
     expect(result.flags).toEqual([]);
     expect(result.coverage).toBeNull();
@@ -893,7 +904,7 @@ describe("the subject of a numbered property vote", () => {
       const p = q.passages[0];
       expect(p.passage).toContain(q.id === "step-11827" ? adopt : read);
       expect(p.heading).toContain(name);
-      expect(p.identity).toContainEqual(expect.objectContaining({ selector:"section:41591/1", passage:clause }));
+      expect(p.identity).toContainEqual(expect.objectContaining({ selector:"section:41591/1", kind:"same_file", passage:clause.slice(clause.indexOf(name) - 1) }));
       expect(JSON.stringify(q)).not.toContain("1371");
     }
     expect(research).not.toHaveBeenCalled();
@@ -977,4 +988,44 @@ describe("the subject of a numbered property vote", () => {
     expect((await check("Bylaws")).coverage).toContain("Couldn’t verify:");
     expect(questions()).toEqual([]);
   });
+});
+
+it.each(["instruction","conditions","false approval","defeated","repair"])("checks the actual narrative independently of the timeline badge: %s",async kind=>{
+  const dec = {...meetings.april,id:164,meeting_date:"2025-03-03"};
+  const consider="Consider first, second and third readings to Bylaw No. 2120.";
+  const instruction="Instruct staff to bring back a revised fee schedule and engage a consultant";
+  const condition="Require that the applicant make a contribution before development begins";
+  const words = kind==="conditions"?condition:instruction;
+  const vote = "THAT Council: " + words + "\nAND " + consider;
+  const headline = kind==="false approval"?"The bylaw is now in force":kind==="conditions"?"Applicant must make a contribution before development":
+    kind==="defeated"?"Council rejected the request for revised fees":"Staff were instructed to bring back a revised fee schedule";
+  const row = {...item(2711,989,dec,"Bylaw No. 2120",[{
+    ...motion(1743,2711,989,dec,vote),result:kind==="defeated"?"DEFEATED":"CARRIED",
+  }]),headline};
+  const page = await renderLot(fakeSupabase(lot("2827 Knotty Pine Road",989,"Development fees",[row])));
+  answer(honest({"step-2711":{verdict:"supported",citations:["motion:1743"],source:null}}));
+  const original=json.getMockImplementation()!;
+  let attempts=0;
+  json.mockImplementation(async(call:Row)=>{
+    const reply=await original(call);
+    if(call.schemaName!=="citation_entailment")return reply;
+    for (const q of JSON.parse(call.prompt.split("CASES\n")[1])) {
+      if(q.id!=="step-2711")continue;
+      attempts++;
+      expect(q.timeline).toMatchObject({badge:kind==="defeated"?"Defeated":"Passed",narrative:expect.stringContaining(headline)});
+      expect(q.passages[0].passage).toContain(vote);
+      reply.data.verdicts.find((v:Row)=>v.id===q.id).proof=[{
+        fact:headline, selector:"motion:1743",
+        quote:kind==="repair"&&attempts===1?"unbacked invented wording":kind==="false approval"?consider:kind==="defeated"?"DEFEATED":words,
+        effect:kind==="false approval"?"adopted":kind==="defeated"?"vote_outcome":"direction",
+        instrument:kind==="false approval"?"Bylaw 2120":null,readings:[],
+      }, {fact:q.timeline.badge,selector:"motion:1743",quote:kind==="defeated"?"RESULT: DEFEATED":"RESULT: CARRIED",
+        effect:"vote_outcome",instrument:null,readings:[]}];
+    }
+    return reply;
+  });
+  const result=await page.check();
+  if(kind==="false approval")expect(result.coverage).toContain("Couldn’t verify:");
+  else expect(result.coverage).toBeNull();
+  expect(attempts).toBe(kind==="repair"?2:1);
 });

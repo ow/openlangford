@@ -9,7 +9,7 @@ export type Passage = {
   ref: string; selector?: string; heading: string; record: string; quote: string;
   meetingId?: number;
   /** Additional primary text identifying a short, numbered vote. Never supplies a result. */
-  identity?: { selector: string; heading: string; passage: string }[];
+  identity?: { selector: string; heading: string; passage: string; kind: "same_vote" | "same_file" }[];
   /** Actual item titles/motion rows linked to this section at its meeting.
    * Only the conflict rule uses them; they are never proof or the passage's heading. */
   conflictRecords?: string[];
@@ -89,14 +89,19 @@ function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["iden
     if (claims.length !== 1 || !claims[0].decided || claims[0].instruments.length !== 1) continue;
     if (p.meetingId === vote.meetingId && result === block.result && tidy(block.body) === tidy(words) &&
         block.heading?.bylaws.join() === name && instruments(p.quote).join() === name) {
-      headings.push({ selector: p.selector, heading: p.heading, passage: p.quote });
+      headings.push({ selector: p.selector, heading: p.heading, passage: p.quote, kind: "same_vote" });
     } else if (exactTitle && instruments(exactTitle).join() === name &&
         (!block.heading?.bylaws.length || block.heading.bylaws.includes(name)) &&
         claims[0].kind === "reading" && quotedTitle(claims[0].quote) === exactTitle &&
         p.quote.includes(claims[0].quote)) {
       // A resolution can cover multiple files. Supply only the exact operative
       // clause naming this bylaw, not a sibling clause or an omnibus heading.
-      subjects.push({ selector: p.selector, heading: p.heading, passage: claims[0].quote });
+      // The earlier vote's stage and meeting date are not subject metadata.
+      // The title and its trailing description are a verbatim fragment of
+      // this bylaw's own clause; the original selector preserves provenance.
+      const start = claims[0].quote.indexOf(exactTitle);
+      subjects.push({ selector: p.selector, heading: "Same numbered bylaw (identity only)", kind: "same_file",
+        passage: claims[0].quote.slice(start - 1) });
     }
   }
   return [...(headings.length === 1 ? headings : []), ...(subjects.length === 1 ? subjects : [])];

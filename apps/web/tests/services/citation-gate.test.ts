@@ -1,3 +1,4 @@
+import type { Passage } from "../../app/services/property-passages.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkCitations, differentFile, quoteBacked } from "../../app/services/citation-gate.server";
 import { recheckClaims, verifyAgainstRecords } from "../../app/services/page-verify.server";
@@ -227,7 +228,11 @@ it("separates recommendation prose and report terms from the carried step withou
     "SECTION 890 (2020-06-08): Unattached minutes");
   const bad = part("section:891", "Bylaw No. 1895 closes 32.8 m² on Leigh Road.");
   const question = { claim, subject: claim, relation: "supports" as const, record: "", quote: null, property: true };
-  json.mockResolvedValueOnce({ data: { verdicts: ["report", "zoning", "minutes"].map(id => ({ id, verdict: "states" })) } });
+  json.mockImplementation(async call => ({ data: { verdicts: JSON.parse(call.prompt.split("CASES\n")[1]).map((q: any) =>
+    q.id === "proposed" ? { id:q.id, verdict:"only_proposes", proof:[] } : { id:q.id, verdict:"states",
+      proof:[{fact:"gave Bylaw No. 1891 three readings", selector:q.passages[0].ref,
+        quote:"That Council give Bylaw No. 1891 first, second and third readings.",effect:"reading",instrument:"Bylaw 1891",readings:["first","second","third"]},
+        {fact:"32.8 m²",selector:q.passages.at(-1).ref,quote:"The closure contains 32.8 m².",effect:"recorded_fact",instrument:null,readings:[]}]} ) } }));
   const results = await checkCitations([
     {...question, id:"report", parts:[vote,report]},
     {...question, id:"zoning", parts:[vote,contextual]},
@@ -247,7 +252,9 @@ it("won't treat a proposed property sale, payment or closed session as completed
     id, claim, subject: claim, relation: "supports" as const, quote: null, record: "", property: true, parts:[part(quote)],
   });
   const positive = "In June 2020 Council sold 33 m² of land and received the $25,000 payment.";
-  json.mockResolvedValueOnce({data:{verdicts:[{id:"yes",verdict:"states"}]}});
+  json.mockResolvedValueOnce({data:{verdicts:[{id:"yes",verdict:"states",proof:[
+    {fact:positive, selector:"section:11654",quote:positive,effect:"recorded_fact",instrument:null,readings:[]},
+  ]}]}});
   const result = await checkCitations([
     question("sale", "In 2020 Council sold 33 m² of land for $25,000.", "That Council enter into an agreement to sell the subject lands for $25,000. CARRIED."),
     question("closed", "Council sold the lot.", "That Council close the meeting to consider the acquisition or disposition of land. CARRIED."),
@@ -296,33 +303,70 @@ it("matches the decisive motion's identity before identical wording for every re
   for (const id of ["legacy", "unbacked", "judge-rejects"]) expect(results.get(id)).toBe("does_not_state");
 });
 
-it("separates a carried direction from a proposed reading without allowing the reading", async () => {
+it("judges directions independently of headline words, clause order and formatting without treating a proposal as approval", async () => {
+  json.mockReset();
   const heading = "ITEM 2711 (2025-03-03): Development fees";
-  const direction = "THAT Council: 1. Consider first, second, and third readings to Bylaw Nos. 2120, 2121, 2122 and 2125; AND 2. Direct staff to: a) Bring forward an amended fee schedule. b) Engage a consultant. | RESULT: CARRIED";
-  const conditions = "That Council: 1. Consider first reading to Bylaw Nos. 1641 and 1642 as presented; 2. Require the applicant to enter into a contract to construct the trail. | RESULT: CARRIED";
+  const first = "Consider first, second, and third readings to Bylaw Nos. 2120, 2121, 2122 and 2125";
+  const second = "Instruct staff to bring back a revised fee schedule and engage a consultant";
+  const motion = (words: string, result = "CARRIED") => words + " | RESULT: " + result;
+  const direction = motion("THAT Council: 1. " + first + "; AND 2. " + second + ".");
+  const variants = [
+    direction, direction.replace("AND 2.", "AND    b)"), direction.replace("; AND 2.", "\nAND"),
+    motion("THAT Council: " + second + " and then " + first + "."),
+    motion("THAT Council: " + second + " — " + first + "."),
+  ];
+  const headlines = ["Council requested revised fees", "Staff were directed to revise fees",
+    "A consultant review was commissioned", "Council tasked staff with revisions",
+    "Council instructed staff to bring back a revised fee schedule"];
   const question = (id: string, headline: string, quote: string) => ({
-    id, property: true, claim: "Timeline: Passed · " + headline, subject: "Passed · " + headline, relation:"supports" as const,
-    record:"", quote:null, parts:[{ ref:"motion:1743", heading, quote, record:heading + "\n  MOTION: " + quote }],
+    id, property:true, claim:"Timeline: Passed · " + headline, subject:"Passed · " + headline,
+    timeline:{ badge:"Passed", narrative:headline }, relation:"supports" as const,
+    record:"", quote:null, parts:[{ref:"motion:1743",heading,quote,record:heading + "\n  MOTION: " + quote}] as Passage[],
   });
-  const withMinutes = (id:string, words:string, meetingId:number) => {
-    const q = question(id,"Council requested revised fees",direction);
-    const minutes = "MOVED BY: A SECONDED: B " + words.split(" |")[0] + " Motion CARRIED";
-    return {...q,parts:[{...q.parts[0],meetingId:164},
-      {ref:"section:13013",heading:"SECTION 13013 (2025-03-03): Unattached minutes",meetingId,quote:minutes,record:minutes}]};
-  };
-  json.mockReset().mockResolvedValue({data:{verdicts:["fees","conditions","same"].map(id=>({id,verdict:"states"}))}});
-  const requests = "Council requested revised permit-change fees and a consultant review";
-  const results = await checkCitations([
-    question("fees", requests, direction), question("conditions", "Council set conditions for development", conditions),
-    question("stage", requests + " and gave three readings", direction),
-    question("adopted", "Council set conditions and adopted the bylaw", conditions),
-    question("proposal", requests, direction.split(";")[0] + " | RESULT: CARRIED"),
-    question("defeated", requests, direction.replace("CARRIED", "DEFEATED")),
-    withMinutes("same",direction,164), withMinutes("other",direction,165), withMinutes("different",conditions,164),
-  ]);
-  expect(Object.fromEntries(results)).toEqual({fees:"states", conditions:"states", stage:"only_proposes", adopted:"only_proposes", proposal:"only_proposes", defeated:"only_proposes",
-    same:"states",other:"only_proposes",different:"only_proposes"});
-  expect(JSON.parse(json.mock.calls[0][0].prompt.split("CASES\n")[1]).map((q: any)=>q.id)).toEqual(["fees","conditions","same"]);
+  const positives = variants.map((quote,i)=> question("direction-"+i,headlines[i],quote));
+  const invalid = ["Council authorized Bylaw No. 2120", "The property was rezoned", "Council endorsed Bylaw No. 2120",
+    "Bylaw No. 2120 is now in force", "The bylaws cleared three stages", "Council gave all three readings"]
+    .map((text,i)=> question("invalid-"+i,text,direction));
+  const tests = [...positives, ...invalid, question("no-action",headlines[0],motion("THAT Council " + first + ".")),
+    question("defeated",headlines[0],direction.replace("CARRIED","DEFEATED")),
+    question("wrong-quote",headlines[0],direction), question("identity",headlines[0],direction)];
+  // Intentionally over-accept legislative claims and provide a real proposed
+  // clause as their proof; the structural layer must still reject those.
+  json.mockImplementation(async call => ({data:{verdicts:JSON.parse(call.prompt.split("CASES\n")[1]).map((q:any) => ({
+    id:q.id,verdict:"states",proof:[{
+      fact:q.timeline.narrative,selector:q.id==="identity"?"section:999/1":q.passages[0].ref,
+      quote:q.id.startsWith("invalid")?first:q.id==="wrong-quote"?second+" with a fabricated extra term":second,
+      effect:q.id.startsWith("invalid")?(q.id.endsWith("4")||q.id.endsWith("5")?"reading":"adopted"):"direction",
+      instrument:q.id.startsWith("invalid")?"Bylaw 2120":null,
+      readings:q.id.endsWith("4")||q.id.endsWith("5")?["first","second","third"]:[],
+    },{fact:q.timeline.badge,selector:"motion:1743",quote:q.id==="defeated"?"RESULT: DEFEATED":"RESULT: CARRIED",
+        effect:"vote_outcome",instrument:null,readings:[]}],
+  }))}}));
+  tests.at(-1)!.parts[0].identity = [{selector:"section:999/1",heading:"Same numbered bylaw (identity only)",kind:"same_file",passage:second}];
+  const incomplete = vi.fn();
+  const results = await checkCitations(tests,undefined,incomplete);
+  for (const q of positives) expect(results.get(q.id),q.id).toBe("states");
+  for (const q of invalid) expect(results.get(q.id),q.id).toBe("only_proposes");
+  for (const id of ["no-action","defeated","identity"]) expect(results.get(id),id).toBe("does_not_state");
+  expect(results.get("wrong-quote")).toBe("does_not_state");
+  const asked = JSON.parse(json.mock.calls[0][0].prompt.split("CASES\n")[1]);
+  expect(asked.find((q:any)=>q.id==="direction-2")).toMatchObject({requireProof:true,timeline:{badge:"Passed",narrative:headlines[2]}});
+  expect(asked).toHaveLength(tests.length);
+  expect(json).toHaveBeenCalledTimes(2);
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["no-action","defeated","wrong-quote","identity"]);
+});
+
+it("accepts an independently proved unfamiliar decision formulation, but not a known wrong stage", async () => {
+  const heading = "ITEM 100 (2020-06-29): Bylaw No. 1891";
+  const q = (id:string, words:string) => ({id,claim:"The bylaw was adopted.",subject:"Bylaw No. 1891 was adopted.",quote:null,record:"",
+    property:true,relation:"supports" as const,parts:[{ref:"motion:1",heading,quote:words+" | RESULT: CARRIED",record:heading+"\n  MOTION: "+words+" | RESULT: CARRIED"}]});
+  json.mockImplementation(async call=>({data:{verdicts:JSON.parse(call.prompt.split("CASES\n")[1]).map((q:any)=>({
+    id:q.id,verdict:"states",proof:[{fact:q.claim,selector:"motion:1",quote:q.passages[0].passage.split(" | ")[0],
+      effect:"adopted",instrument:"Bylaw 1891",readings:[]}],
+  }))}}));
+  const results=await checkCitations([q("unrecognized","That Council complete the legislative process on Bylaw No. 1891."),
+    q("first","That Council give Bylaw No. 1891 first reading."),q("proposed","That Council consider adopting Bylaw No. 1891.")]);
+  expect(Object.fromEntries(results)).toEqual({unrecognized:"states",first:"does_not_state",proposed:"only_proposes"});
 });
 
 it("keeps a genuine same-vote record conflict even on a heading recovered as identity context", async () => {
@@ -343,4 +387,59 @@ it("keeps a genuine same-vote record conflict even on a heading recovered as ide
     relation:"supports", quote:null, record:"", parts }]);
   expect(result.get("adoption")).toBe("does_not_state");
   expect(json).not.toHaveBeenCalled();
+});
+
+it("recognizes short printed outcomes, including a defeated or withdrawn direction, without a schema repair", async () => {
+  json.mockReset();
+  const heading = "ITEM 1 (2025-03-03): Bylaw No. 2120";
+  const make = (result:string, headline:string, badge?:string) => {
+    const quote = "That Council direct staff to prepare Bylaw No. 2120. | RESULT: " + result;
+    return {id:result,claim:headline,property:true,relation:"supports" as const,quote:null,record:"",
+      ...(badge ? {timeline:{badge,narrative:headline}} : {}),
+      parts:[{ref:"motion:1",heading,quote,record:heading+"\n  MOTION: "+quote}]};
+  };
+  const tests = [make("DEFEATED","Council rejected the proposal to prepare the bylaw","Defeated"),
+    make("WITHDRAWN","The proposal was withdrawn"),make("TABLED","Council postponed consideration","Postponed"),
+    make("CARRIED","Council agreed to prepare the bylaw","Passed"),make("NOT CARRIED","The proposal passed","Passed")];
+  json.mockImplementation(async call=>({data:{verdicts:JSON.parse(call.prompt.split("CASES\n")[1]).map((q:any)=>({
+    id:q.id,verdict:"states",proof:[{fact:q.timeline?.badge??q.claim,selector:"motion:1",
+      quote:q.id,effect:"vote_outcome",instrument:null,readings:[]},
+      ...(q.timeline?[{fact:q.timeline.narrative,selector:"motion:1",quote:q.id,effect:"vote_outcome",instrument:null,readings:[]}]:[])],
+  }))}}));
+  const result = await checkCitations(tests);
+  expect(Object.fromEntries(result)).toEqual({DEFEATED:"states",WITHDRAWN:"states",TABLED:"states",CARRIED:"states","NOT CARRIED":"does_not_state"});
+  expect(json).toHaveBeenCalledTimes(1);
+});
+
+it("repairs a missing exact proof once instead of changing a substantive finding", async () => {
+  json.mockReset();
+  const quote="The application was added to the agenda for consideration.";
+  const q=(id:string)=>({id,claim:quote,property:true,relation:"supports" as const,quote,record:quote});
+  json.mockResolvedValueOnce({data:{verdicts:[{id:"repair",verdict:"states",proof:[]},{id:"no",verdict:"does_not_state",proof:[]}]}})
+    .mockResolvedValueOnce({data:{verdicts:[{id:"repair",verdict:"states",
+      proof:[{fact:quote,selector:"quoted_record",quote,effect:"proposal",instrument:null,readings:[]}]}]}});
+  const incomplete = vi.fn();
+  expect(Object.fromEntries(await checkCitations([q("repair"),q("no")],undefined,incomplete))).toEqual({repair:"states",no:"does_not_state"});
+  expect(JSON.parse(json.mock.calls[1][0].prompt.split("CASES\n")[1]).map((c:{id:string})=>c.id)).toEqual(["repair"]);
+  expect(incomplete).not.toHaveBeenCalled();
+});
+
+it("requires proof of the badge and the narrative from the main vote, not a separate vote", async () => {
+  json.mockReset();
+  const heading="ITEM 1 (2025-03-03): Bylaw No. 2120";
+  const words="That Council direct staff to prepare Bylaw No. 2120.";
+  const part=(id:number,text:string,result:string)=>{const quote=text+" | RESULT: "+result;
+    return {ref:"motion:"+id,heading,quote,record:heading+"\n  MOTION: "+quote};};
+  const q={id:"x",claim:"Passed · Council requested preparation",timeline:{badge:"Passed",narrative:"Council requested preparation"},
+    decision:{ref:"motion:2",words,result:"CARRIED"},record:"",quote:null,property:true,relation:"supports" as const,
+    parts:[part(1,"That Council consider an unrelated scheduling change.","CARRIED"),part(2,words,"CARRIED")]};
+  const fact={fact:q.timeline.narrative,selector:"motion:2",quote:words,effect:"direction",instrument:null,readings:[]};
+  const badge={fact:q.timeline.badge,selector:"motion:2",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]};
+  for (const [proof,expected] of [
+    [[badge],"does_not_state"], [[fact],"does_not_state"],
+    [[fact,{...badge,selector:"motion:1"}],"does_not_state"], [[fact,badge],"states"],
+  ] as const) {
+    json.mockReset().mockResolvedValue({data:{verdicts:[{id:"x",verdict:"states",proof}]}});
+    expect((await checkCitations([q])).get("x")).toBe(expected);
+  }
 });
