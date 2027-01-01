@@ -377,8 +377,9 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
     const q = query.trim();
     if (q.length < 2) return;
     // An exact jump-to match wins: "bylaw 2299", a councillor's name, a meeting date.
-    // Questions always get the search page.
-    if (classifyIntent(q) !== "question") {
+    // Questions and addresses keep the full, filterable results. Clicking a
+    // suggestion or choosing an exact result in quick jump still opens it.
+    if (classifyIntent(q) !== "question" && !streetLookup(q)?.numbered && !filters.types.includes("property")) {
       let candidates = q === activeQuery ? matches : suggestions.matches;
       if (q !== activeQuery && !candidates.length) {
         try {
@@ -389,7 +390,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
         }
       }
       const exact = candidates[0]?.exact ? candidates[0] : undefined;
-      if (exact) {
+      if (exact && exact.type !== "property") {
         trackEvent("search jumped", { query: q, type: exact.type });
         navigate(exact.href);
         return;
@@ -447,9 +448,14 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
   const typed = localQuery.trim();
   const editing = typed !== recordsQuery;
   const suggestions = useQuickMatches(editing && streetLookup(typed) ? typed : "");
-  const topMatches = editing ? suggestions.matches : matches;
-  const onlyStreetMatches = matches[0]?.type === "street" && !isLoadingResults && !searchResults.length
-    && !filters.time && !filters.types.length && !searchParams.get("term");
+  // Exact property pages are already first-class results. Don't repeat
+  // them above their own filter, or show unrelated jumps on filtered pages.
+  const hasProperties = searchResults.some((result) => result.type === "property");
+  const topMatches = editing ? suggestions.matches : matches.filter((m) =>
+    m.type === "street" ? (!filters.types.length || filters.types.includes("property")) && !filters.time && !searchParams.get("term")
+      : m.type !== "property" && !(hasProperties && m.type === "matter") && !filters.types.length,
+  );
+  const onlyStreetMatches = !editing && topMatches[0]?.type === "street" && !isLoadingResults && !searchResults.length;
 
   // ---------------------------------------------------------------------------
   // Render
@@ -576,7 +582,7 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
         ) : null}
 
         {/* Results */}
-        {!onlyStreetMatches && <section className="mt-8" aria-label="Results">
+        <section className="mt-8" aria-label="Results">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
               {isLoadingResults ? "Searching records…" : `${searchResults.length} ${searchResults.length === 1 ? "record" : "records"}`}
@@ -601,8 +607,8 @@ function SearchPage({ loaderData }: Route.ComponentProps) {
             onSortChange={(v) => setParam("sort", v)}
             results={searchResults}
           />
-          <SearchResults results={searchResults} query={recordsQuery} isLoading={isLoadingResults} activeTypes={filters.types} />
-        </section>}
+          {!onlyStreetMatches && <SearchResults results={searchResults} query={recordsQuery} isLoading={isLoadingResults} activeTypes={filters.types} />}
+        </section>
       </div>
     </div>
   );

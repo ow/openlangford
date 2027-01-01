@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { documentPath, matterPath, meetingPath } from "../../lib/paths";
-import { Gavel, MessageSquare, FileText, Mic, Tag } from "lucide-react";
+import { MapPin, Gavel, MessageSquare, FileText, Mic, Tag } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { formatDate } from "../../lib/utils";
 import type { UnifiedSearchResult } from "../../services/hybrid-search.server";
@@ -43,6 +43,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 // ---------------------------------------------------------------------------
 
 const TYPE_CONFIG = {
+  property: { Icon: MapPin, label: "Property" },
   matter: { Icon: Tag, label: "Matter" },
   motion: { Icon: Gavel, label: "Motion" },
   key_statement: { Icon: MessageSquare, label: "Statement" },
@@ -55,6 +56,7 @@ const TYPE_CONFIG = {
 // ---------------------------------------------------------------------------
 
 function getResultUrl(result: UnifiedSearchResult): string {
+  if (result.type === "property") return "/properties/" + result.property_slug;
   if (result.type === "matter") {
     return matterPath({ id: result.matter_id || result.id, slug: result.matter_slug });
   }
@@ -105,7 +107,7 @@ export function ResultCard({ result, query, position }: ResultCardProps) {
   const isMatter = result.type === "matter";
   const [matterCategory] = isMatter ? (result.content || "").split(" — ") : [];
   const showTitle =
-    isMatter || (result.type === "document_section" && result.title !== "Document Section");
+    isMatter || result.type === "property" || (result.type === "document_section" && result.title !== "Document Section");
   const showStatus = isMatter && result.matter_status && result.matter_status !== "Active";
 
   return (
@@ -124,7 +126,7 @@ export function ResultCard({ result, query, position }: ResultCardProps) {
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400 group-hover:text-brand-600" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-zinc-500">
-          <span className="font-medium text-zinc-700">{label}</span>
+          <span className="font-medium text-zinc-700">{result.is_street ? "Street" : label}</span>
           {isMatter && matterCategory && (
             <>
               <span aria-hidden="true">·</span>
@@ -147,6 +149,7 @@ export function ResultCard({ result, query, position }: ResultCardProps) {
             <>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
+                {result.type === "property" && "Last mentioned "}
                 {formatDate(result.meeting_date, { month: "short", day: "numeric", year: "numeric" })}
               </span>
             </>
@@ -163,7 +166,7 @@ export function ResultCard({ result, query, position }: ResultCardProps) {
           </h4>
         )}
 
-        {!isMatter && (
+        {!isMatter && result.content && (
           <p className="text-sm leading-relaxed text-zinc-700 line-clamp-3">
             <HighlightText text={result.content} query={query} />
           </p>

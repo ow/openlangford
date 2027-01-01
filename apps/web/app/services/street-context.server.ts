@@ -13,8 +13,8 @@ export async function streetContext(lookup: StreetLookup): Promise<QuickMatch[]>
   // The tokens are validated letters, not user-supplied tsquery syntax.
   const phrase = tokens.join(" <-> ") + (suffix ? "" : ":*");
   const [pages, records] = await Promise.all([
-    db.from("properties").select("id, slug, address")
-      .eq("hidden", false).eq("civic_number", "").ilike("address", tokens.join(" ") + "%").limit(5),
+    db.from("properties").select("id, slug, address, civic_number")
+      .eq("hidden", false).is("meta->>merged_into", null).eq("civic_number", "").ilike("address", tokens.join(" ") + "%").limit(5),
     db.from("motions").select("agenda_item_id, text_content, agenda_items!inner(title, category), meetings!inner(slug, meeting_date)")
       .textSearch("text_search", phrase, { config: "english" })
       .is("agenda_items.meta->>hidden", null)
@@ -23,7 +23,7 @@ export async function streetContext(lookup: StreetLookup): Promise<QuickMatch[]>
   ]);
   const matches: QuickMatch[] = [];
   for (const p of pages.data ?? []) {
-    if (!mentionedStreet(p.address, lookup)) continue;
+    if (p.civic_number !== "" || !mentionedStreet(p.address, lookup)) continue;
     matches.push({
       type: "street", id: p.id, title: p.address, href: "/properties/" + p.slug,
       subtitle: "Street overview", exact: false, score: 80,

@@ -41,6 +41,7 @@ export const TYPE_OPTIONS: Array<{
   label: string;
 }> = [
   { value: "matter", label: "Decisions" },
+  { value: "property", label: "Properties" },
   { value: "motion", label: "Motions" },
   { value: "key_statement", label: "Key Statements" },
   { value: "document_section", label: "Documents" },
@@ -93,13 +94,7 @@ function formatDate(date: Date): string {
 // URL param parsing / serialization
 // ---------------------------------------------------------------------------
 
-const VALID_TYPES: ContentType[] = [
-  "matter",
-  "motion",
-  "key_statement",
-  "document_section",
-  "transcript_segment",
-];
+const VALID_TYPES = TYPE_OPTIONS.map(({ value }) => value);
 
 /**
  * Parse search filter state from URL search params.

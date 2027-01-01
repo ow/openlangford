@@ -51,10 +51,21 @@ it.each(["9999 Blue Spruce Crescent", "12-9999 BLUE SPRUCE CRES.", "9999 blue sp
 );
 
 it("prefers an existing lot, tolerates a short suffix, and skips the fallback entirely", async () => {
-  records.properties = [{ id: 4, civic_number: "12", address: "12 Blue Spruce Crescent", slug: "12-blue-spruce-crescent" }];
+  records.properties = [{ id: 4, civic_number: "12", address: "12 Blue Spruce Crescent", slug: "12-blue-spruce-crescent",
+    property_links: [{ matter_id: 9, matters: { last_seen: "2024-03-03" } }],
+  }];
   expect(await quickSearch("12 Blue Spruce Cres.")).toMatchObject([{ type: "property", exact: true }]);
   expect(requests.some((u) => u.pathname.endsWith("/motions"))).toBe(false);
   expect(requests.find((u) => u.pathname.endsWith("/properties"))!.searchParams.get("hidden")).toBe("eq.false");
+});
+
+it("never offers empty or public-input-only lots as quick jumps", async () => {
+  const lot = { id: 4, civic_number: "12", address: "12 Blue Spruce Crescent", slug: "12-blue-spruce-crescent" };
+  const letter = { agenda_item_id: 4, agenda_items: { title: "Correspondence", meetings: { meeting_date: "2025-05-05" } } };
+  for (const property_links of [[], [letter]]) {
+    records.properties = [{ ...lot, property_links }];
+    expect(await quickSearch(lot.address)).toMatchObject([{ type: "street", exact: false, id: 27 }]);
+  }
 });
 
 it("doesn't jump to a different street type, longer house number or speaker's address", async () => {

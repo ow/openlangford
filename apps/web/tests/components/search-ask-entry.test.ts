@@ -140,6 +140,27 @@ describe("Ask from the ⌘K palette", () => {
     expect(document.querySelector('a[href="/meetings/council#item-27"]')).not.toBeNull();
   });
 
+  it("shows property results once and keeps the Properties filter in the URL and keyword request", async () => {
+    const title = "12 Blue Spruce Crescent";
+    const slug = "12-blue-spruce-crescent";
+    const matches = [{ type: "property", title, href: "/properties/" + slug, exact: true }];
+    const results = [{ type: "property", id: 1, title, property_slug: slug, meeting_date: "2025-04-01" }];
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      requests.push(url);
+      return { ok: true, json: async () => url.startsWith("/api/quick-search") ? { matches } : { results } };
+    }));
+    const router = await render(searchUrl(title));
+    expect(document.querySelectorAll(`a[href="/properties/${slug}"]`)).toHaveLength(1);
+    const chip = () => [...document.querySelectorAll("button")].find((el) => el.textContent?.startsWith("Properties"))!;
+    expect(chip().textContent).toContain("1");
+    await act(async () => chip().click());
+    expect(chip().getAttribute("aria-pressed")).toBe("true");
+    expect(new URLSearchParams(router.state.location.search).getAll("type")).toEqual(["property"]);
+    expect(requests.some((url) => url.startsWith("/api/search?") && url.includes("type=property"))).toBe(true);
+    expect(eventSources).toHaveLength(0);
+  });
+
   it("goes straight to the AI answer for the question, with no second click", async () => {
     const router = await render("/");
     await typeIntoPalette(QUESTION);

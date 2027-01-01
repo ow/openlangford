@@ -9,6 +9,7 @@
  * search_results_cache table for shareable AI answer URLs.
  */
 
+import { searchProperties } from "./property-results.server";
 import { embedQuery } from "./ai/index.server";
 import { formatSpeakerName } from "~/lib/speaker-labels";
 import { attachSourceSlugs } from "./source-slugs.server";
@@ -23,6 +24,7 @@ import { getAiRequestContext } from "./ai/usage-sink.server";
 export interface UnifiedSearchResult {
   id: number;
   type:
+    | "property"
     | "matter"
     | "motion"
     | "key_statement"
@@ -46,6 +48,8 @@ export interface UnifiedSearchResult {
   /** Meeting title for grouping results under their meeting. */
   meeting_title?: string | null;
   meeting_slug?: string | null;
+  property_slug?: string;
+  is_street?: boolean;
   matter_id?: number;
   matter_slug?: string | null;
   matter_status?: string;
@@ -505,18 +509,21 @@ export async function hybridSearchAll(
   const dateFrom = options?.dateFrom ?? null;
   const dateTo = options?.dateTo ?? null;
 
-  // Generate embedding for hybrid search (vector + FTS)
-  const embedding = await embedQuery(query);
-
   // Build parallel search promises based on requested types
   const promises: Promise<UnifiedSearchResult[]>[] = [];
 
   const shouldSearch = (type: ContentType) => !types || types.includes(type);
 
+  if (shouldSearch("property")) {
+    promises.push(searchProperties(query, dateFrom, dateTo));
+  }
+
   if (shouldSearch("matter")) {
     promises.push(searchMatters(query, 10, dateFrom, dateTo));
   }
 
+  const embedding = shouldSearch("motion") || shouldSearch("key_statement") || shouldSearch("document_section")
+    ? await embedQuery(query) : null;
   if (shouldSearch("motion") && embedding) {
     promises.push(hybridSearchMotions(query, embedding, 15, dateFrom, dateTo));
   }

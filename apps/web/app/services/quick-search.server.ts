@@ -1,3 +1,4 @@
+import { activityDates, propertyCandidates } from "./property-results.server";
 import { isPublicInput } from "../lib/public-input";
 import { addressKey, streetLookup } from "../lib/street-lookup";
 import { streetContext } from "./street-context.server";
@@ -132,7 +133,7 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
           .limit(3),
     // Lots ("2750 leigh") and streets ("leigh road"); spelling of the street type varies, so match the start.
     q.length >= 4
-      ? supabase.from("properties").select("id, slug, address, civic_number, meta").eq("hidden", false).ilike("address", propertyPrefix + "%").limit(5)
+      ? propertyCandidates().ilike("address", propertyPrefix + "%").limit(5)
       : Promise.resolve({ data: [] as any[] }),
   ]);
 
@@ -184,7 +185,8 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
   // first sentence of the page's own summary (the pipeline's property-summaries stage), as on the page.
   for (const p of properties.data || []) {
     if (lookup?.suffix && addressKey(p.address) !== addressKey(q)) continue;
-    const summary = (p.meta as any)?.summary as string | undefined;
+    if (p.civic_number && !activityDates(p).length) continue;
+    const summary = p.summary;
     const exact = addressKey(p.address) === addressKey(q) || (properties.data || []).length === 1;
     matches.push({
       type: "property",
