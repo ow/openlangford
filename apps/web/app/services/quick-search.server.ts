@@ -1,3 +1,7 @@
+import { activityDates, propertyCandidates } from "./property-results.server";
+import { isPublicInput } from "../lib/public-input";
+import { addressKey, streetLookup } from "../lib/street-lookup";
+import { streetContext } from "./street-context.server";
 import { getSupabaseAdminClient } from "../lib/supabase.server";
 import { matterPath, meetingPath } from "../lib/paths";
 import { personPath } from "../lib/people-paths";
@@ -10,7 +14,7 @@ import { firstSentence } from "../lib/og";
  * matters (title / bylaw number / address), meetings (by date or type) and
  * bylaws. Plain indexed lookups — no AI, fast enough to run on every keystroke.
  */
-export type QuickMatchType = "person" | "matter" | "meeting" | "bylaw" | "property";
+export type QuickMatchType = "person" | "matter" | "meeting" | "bylaw" | "property" | "street";
 
 export interface QuickMatch {
   type: QuickMatchType;
@@ -72,6 +76,10 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
     q.match(/\b(?:bylaw|by-law|no\.?|number|#)\s*(\d{3,4})\b/)?.[1] ?? q.match(/^(\d{4})$/)?.[1];
   const address = !bylawNo && /^\s*#?\d+[a-z]?\s*[-–]?\s*\d*\s+[a-z]/.test(q) ? q : null;
   const date = parseMeetingDate(q);
+  const lookup = !date && !bylawNo ? streetLookup(rawQuery) : null;
+
+  const propertyPrefix = lookup?.suffix ? q.replace(/\s+[a-z]+\.?$/, "") : q;
+  const civicInTitle = lookup?.numbered ? new RegExp("\\b" + q.replace(/\./g, "\\."), "i") : null;
 
   const [people, matters, bylawMatters, addressItems, meetings, properties] = await Promise.all([
     supabase.from("people").select("id, name, slug, is_councillor").ilike("name", like).limit(10),
@@ -94,8 +102,11 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
     address
       ? supabase
           .from("agenda_items")
-          .select("matter_id, related_address, matters!inner(id, slug, title, category, last_seen, meta)")
-          .ilike("related_address", like)
+          .select("matter_id, title, category, related_address, matters!inner(id, slug, title, category, last_seen, meta)")
+          .ilike("related_address", propertyPrefix + "%")
+          .is("meta->>hidden", null)
+          .is("matters.meta->>hidden", null)
+          .is("matters.merged_into", null)
           .not("matter_id", "is", null)
           .limit(10)
       : Promise.resolve({ data: [] as any[] }),
@@ -122,7 +133,7 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
           .limit(3),
     // Lots ("2750 leigh") and streets ("leigh road"); spelling of the street type varies, so match the start.
     q.length >= 4
-      ? supabase.from("properties").select("id, slug, address, civic_number, meta").eq("hidden", false).ilike("address", `${q.replace(/[%_]/g, "").replace(/\s+(rd|road|ave|avenue|dr|drive|st|street|pl|place|pkwy|parkway|cres|crescent|way|hwy|highway)\.?$/, "")}%`).limit(5)
+      ? propertyCandidates().ilike("address", propertyPrefix + "%").limit(5)
       : Promise.resolve({ data: [] as any[] }),
   ]);
 
@@ -154,6 +165,8 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
 
   const seenMatters = new Set(matches.filter((m) => m.type === "matter").map((m) => m.id));
   for (const row of addressItems.data || []) {
+    // ILIKE also finds 123 Main inside 1123 Main. Never label that "at this address".
+    if (isPublicInput(row) || !addressKey(row.related_address || "").startsWith(addressKey(q))) continue;
     const m = (row as any).matters;
     if (!m || seenMatters.has(m.id)) continue;
     seenMatters.add(m.id);
@@ -171,8 +184,10 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
   // The address page (everything at that lot or on that street) outranks individual matters there. Its snippet is the
   // first sentence of the page's own summary (the pipeline's property-summaries stage), as on the page.
   for (const p of properties.data || []) {
-    const summary = (p.meta as any)?.summary as string | undefined;
-    const exact = p.address.toLowerCase() === q || (properties.data || []).length === 1;
+    if (lookup?.suffix && addressKey(p.address) !== addressKey(q)) continue;
+    if (p.civic_number && !activityDates(p).length) continue;
+    const summary = p.summary;
+    const exact = addressKey(p.address) === addressKey(q) || (properties.data || []).length === 1;
     matches.push({
       type: "property",
       id: p.id,
@@ -191,6 +206,7 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
 
   for (const m of matters.data || []) {
     if (seenMatters.has(m.id)) continue;
+    if (civicInTitle && !civicInTitle.test(m.title ?? "") && !civicInTitle.test(matterTitle(m))) continue;
     seenMatters.add(m.id);
     const { score, exact } = matterQuickScore(m, q);
     matches.push({
@@ -221,6 +237,7 @@ export async function quickSearch(rawQuery: string, limit = 8): Promise<QuickMat
     });
   }
 
+  if (lookup && matches.length === 0) return (await streetContext(lookup)).slice(0, limit);
   matches.sort((a, b) => b.score - a.score);
   // Only flag a single, unambiguous top hit as exact.
   if (matches.length > 1 && matches[0].score === matches[1].score) matches[0].exact = false;

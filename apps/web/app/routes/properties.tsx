@@ -1,3 +1,5 @@
+import { AddressMatches, useQuickMatches } from "../components/search/address-matches";
+import { addressKey, streetLookup } from "../lib/street-lookup";
 import { Link } from "react-router";
 import { useMemo, useState } from "react";
 import { CalendarClock, MapPin, Search, Signpost } from "lucide-react";
@@ -89,7 +91,7 @@ export default function Properties({ loaderData }: Route.ComponentProps) {
     const all = [...new Set(lots.flatMap((lot) => lot.years))].sort((a, b) => b - a);
     return { recent: all.slice(0, RECENT_YEARS), earlier: all.length > RECENT_YEARS ? all[RECENT_YEARS] : null };
   }, [lots]);
-  const query = filterText.trim().toLowerCase();
+  const query = addressKey(filterText);
 
   const pins = useMemo(
     () =>
@@ -99,8 +101,19 @@ export default function Properties({ loaderData }: Route.ComponentProps) {
         .map((lot) => ({ id: lot.slug, slug: lot.slug, title: `${lot.address} · ${mentioned(lot.mentions).toLowerCase()}`, locations: [{ ...lot.geo!, address: lot.address }] })),
     [lots, year, yearOptions],
   );
-  const matchingLots = useMemo(() => (query ? lots.filter((lot) => lot.address.toLowerCase().includes(query)) : []), [lots, query]);
-  const matchingStreets = useMemo(() => (query ? streets.filter((s) => s.address.toLowerCase().includes(query)) : streets), [streets, query]);
+  const matchingLots = useMemo(() => {
+    if (!query) return [];
+    const numbered = /^\d/.test(query);
+    return lots.filter((lot) => {
+      const key = addressKey(lot.address);
+      return numbered ? key.startsWith(query) : key.includes(query);
+    });
+  }, [lots, query]);
+  const matchingStreets = useMemo(() => (query ? streets.filter((s) => addressKey(s.address).includes(query)) : streets), [streets, query]);
+
+  // This filter was local. Don't send house numbers for the street fallback.
+  const street = !matchingLots.length && !matchingStreets.length ? streetLookup(query)?.street : "";
+  const { matches, loading } = useQuickMatches(street || "", true);
 
   return (
     <div className="min-h-screen bg-zinc-50">
@@ -124,9 +137,9 @@ export default function Properties({ loaderData }: Route.ComponentProps) {
         />
 
         <div className="space-y-12">
-          {recent.length > 0 && <RecentlyInCouncil recent={recent} />}
+          {!query && recent.length > 0 && <RecentlyInCouncil recent={recent} />}
 
-          {lots.some((lot) => lot.geo) && (
+          {!query && lots.some((lot) => lot.geo) && (
             <section>
               <div role="tablist" aria-label="Show addresses by year" className="mb-3 inline-flex max-w-full overflow-x-auto rounded-lg border border-zinc-200 bg-surface p-0.5 shadow-xs">
                 {(["all", ...yearOptions.recent, ...(yearOptions.earlier ? ["earlier" as const] : [])] as const).map((option) => (
@@ -152,10 +165,12 @@ export default function Properties({ loaderData }: Route.ComponentProps) {
             </section>
           )}
 
-          <section>
-            <SectionHeading title={query ? "Matching addresses" : "Most discussed addresses"} icon={MapPin} description={query ? undefined : "The addresses mentioned most often in council meetings. Search above to find any address."} />
+          {(!query || matchingLots.length > 0 || !matchingStreets.length) && <section>
+            <SectionHeading title={query ? (matches.length ? "On this street" : "Matching addresses") : "Most discussed addresses"} icon={MapPin} description={query ? undefined : "The addresses mentioned most often in council meetings. Search above to find an address mentioned in council records."} />
             {query && matchingLots.length === 0 ? (
-              <p className="text-sm text-zinc-500">No addresses match &ldquo;{filterText}&rdquo;.</p>
+              loading ? <p className="text-sm text-zinc-500">Checking street mentions…</p> :
+              matches.length ? <AddressMatches query={query} matches={matches} /> :
+              <p className="text-sm text-zinc-500">No property page found for &ldquo;{filterText}&rdquo;. This directory covers addresses that have come up at council.</p>
             ) : (
               <>
                 <AddressList lots={(query ? matchingLots : lots).slice(0, query ? MATCHES : TOP)} />
@@ -166,25 +181,21 @@ export default function Properties({ loaderData }: Route.ComponentProps) {
                 )}
               </>
             )}
-          </section>
+          </section>}
 
-          <section>
+          {matchingStreets.length > 0 && <section>
             <SectionHeading title="Streets" icon={Signpost} description="A street's page lists every address on it that has come up in council meetings, plus decisions about the street itself." />
-            {matchingStreets.length === 0 ? (
-              <p className="text-sm text-zinc-500">No streets match &ldquo;{filterText}&rdquo;.</p>
-            ) : (
-              <ul className="grid gap-x-6 sm:grid-cols-2 lg:grid-cols-3">
-                {matchingStreets.map((street) => (
-                  <li key={street.slug} className="flex items-baseline justify-between gap-3 border-b border-zinc-100 py-2 text-sm">
-                    <Link to={propertyPath(street)} className="font-medium text-zinc-800 hover:text-brand-700 hover:underline">
-                      {street.address}
-                    </Link>
-                    {street.lots > 0 && <span className="shrink-0 tabular-nums text-xs text-zinc-500">{plural(street.lots, "address")}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+            <ul className="grid gap-x-6 sm:grid-cols-2 lg:grid-cols-3">
+              {matchingStreets.map((street) => (
+                <li key={street.slug} className="flex items-baseline justify-between gap-3 border-b border-zinc-100 py-2 text-sm">
+                  <Link to={propertyPath(street)} className="font-medium text-zinc-800 hover:text-brand-700 hover:underline">
+                    {street.address}
+                  </Link>
+                  {street.lots > 0 && <span className="shrink-0 tabular-nums text-xs text-zinc-500">{plural(street.lots, "address")}</span>}
+                </li>
+              ))}
+            </ul>
+          </section>}
 
           {!query && unlisted.length > 0 && (
             <section>

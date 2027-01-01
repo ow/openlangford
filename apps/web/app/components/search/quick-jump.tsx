@@ -7,27 +7,14 @@ import { classifyIntent } from "../../lib/intent";
 import { askUrl, searchUrl } from "../../lib/search-ask";
 import { cn } from "../../lib/utils";
 
-type QuickMatch = {
-  type: "person" | "matter" | "meeting" | "bylaw" | "property";
-  id: number;
-  title: string;
-  subtitle?: string;
-  href: string;
-  exact: boolean;
-};
+import type { QuickMatch } from "../../services/quick-search.server";
+import { streetLookup } from "../../lib/street-lookup";
+import { MATCH_LABEL, matchHeading, useQuickMatches } from "./address-matches";
 
 type Row =
   | { kind: "match"; match: QuickMatch }
   | { kind: "ask"; query: string }
   | { kind: "search"; query: string };
-
-const TYPE_LABEL: Record<QuickMatch["type"], string> = {
-  person: "Person",
-  matter: "Matter",
-  meeting: "Meeting",
-  bylaw: "Bylaw",
-  property: "Address",
-};
 
 function isTypingTarget(el: EventTarget | null) {
   const node = el as HTMLElement | null;
@@ -46,11 +33,9 @@ export function QuickJump() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [matches, setMatches] = useState<QuickMatch[]>([]);
+  const { matches, loading } = useQuickMatches(query.trim());
   const [active, setActive] = useState(0);
-  const [loading, setLoading] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
-  const requestId = useRef(0);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -69,43 +54,21 @@ export function QuickJump() {
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setMatches([]);
       setActive(0);
     }
   }, [open]);
 
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setMatches([]);
-      return;
-    }
-    const id = ++requestId.current;
-    setLoading(true);
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/quick-search?q=${encodeURIComponent(q)}`);
-        const data = (await res.json()) as { matches: QuickMatch[] };
-        if (id === requestId.current) {
-          setMatches(data.matches || []);
-          setActive(0);
-        }
-      } catch {
-        if (id === requestId.current) setMatches([]);
-      } finally {
-        if (id === requestId.current) setLoading(false);
-      }
-    }, 120);
-    return () => clearTimeout(timer);
-  }, [query]);
+  useEffect(() => setActive(0), [query, loading]);
 
   const rows: Row[] = useMemo(() => {
     const q = query.trim();
     if (q.length < 2) return [];
-    const isQuestion = classifyIntent(q) === "question";
+    const isQuestion = !streetLookup(q)?.numbered && classifyIntent(q) === "question";
     const out: Row[] = matches.map((match) => ({ kind: "match" as const, match }));
     const search: Row = { kind: "search", query: q };
     const ask: Row = { kind: "ask", query: q };
+    // Street mentions are context, not direct hits. Enter keeps the full query.
+    if (matches[0]?.type === "street") return aiSearchAvailable ? [search, ...out, ask] : [search, ...out];
     // Questions lead with the AI answer unless there's an exact match.
     if (!aiSearchAvailable) return [...out, search];
     if (isQuestion && !matches[0]?.exact) return [ask, ...out, search];
@@ -184,11 +147,14 @@ export function QuickJump() {
             {loading && <span className="text-xs text-zinc-400">…</span>}
           </div>
 
+          {matches[0]?.type === "street" && (
+            <p className="px-5 pt-3 text-xs font-medium text-zinc-500">{matchHeading(query, matches)}</p>
+          )}
           {rows.length > 0 ? (
             <ul id="quick-jump-results" ref={listRef} role="listbox" className="max-h-[60vh] overflow-y-auto py-2">
               {rows.map((row, i) => {
                 const selected = i === active;
-                const key = row.kind === "match" ? `${row.match.type}-${row.match.id}` : row.kind;
+                const key = row.kind === "match" ? row.match.href : row.kind;
                 return (
                   <li
                     key={key}
@@ -196,7 +162,7 @@ export function QuickJump() {
                     data-index={i}
                     role="option"
                     aria-selected={selected}
-                    onMouseEnter={() => setActive(i)}
+                    onMouseMove={() => setActive(i)}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       go(row);
@@ -214,7 +180,7 @@ export function QuickJump() {
                             <span className="block truncate text-xs text-zinc-500">{row.match.subtitle}</span>
                           )}
                         </span>
-                        <span className="shrink-0 text-xs text-zinc-400">{TYPE_LABEL[row.match.type]}</span>
+                        {row.match.type !== "street" && <span className="shrink-0 text-xs text-zinc-400">{MATCH_LABEL[row.match.type]}</span>}
                       </>
                     ) : row.kind === "ask" ? (
                       <span className="text-sm text-zinc-700">

@@ -15,6 +15,7 @@ import {
 import {
   Search,
   Tag,
+  MapPin,
   Gavel,
   MessageSquare,
   FileText,
@@ -30,6 +31,7 @@ import {
 
 const TYPE_ICONS: Record<ContentType, React.ElementType> = {
   matter: Tag,
+  property: MapPin,
   motion: Gavel,
   key_statement: MessageSquare,
   document_section: FileText,
@@ -131,6 +133,7 @@ export function SearchFilters({
           <button
             key={value}
             type="button"
+            aria-pressed={isActive}
             onClick={() => handleTypeToggle(value)}
             className={cn(
               "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all border",

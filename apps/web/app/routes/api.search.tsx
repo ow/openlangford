@@ -8,7 +8,7 @@ import {
   saveSearchResultCache,
   findCachedAnswer,
 } from "../services/hybrid-search.server";
-import { getDateRange } from "../lib/search-params";
+import { getDateRange, parseSearchFilters } from "../lib/search-params";
 import { runQuestionAgent, type AgentEvent } from "../services/rag.server";
 import { getSupabaseAdminClient, createSupabaseServerClient } from "../lib/supabase.server";
 import { publicData } from "../services/public-data-cache.server";
@@ -129,15 +129,7 @@ export async function loader({ request, context: loaderContext }: Route.LoaderAr
 
   // 4. Keyword mode -> JSON response
   if (mode === "keyword") {
-    const filterTypes = url.searchParams.getAll("type") as Array<
-      | "matter"
-      | "motion"
-      | "key_statement"
-      | "document_section"
-      | "transcript_segment"
-    >;
-    const timeRange = url.searchParams.get("time") || "";
-    const sortParam = url.searchParams.get("sort") || "";
+    const { types: filterTypes, time: timeRange, sort: sortParam } = parseSearchFilters(url.searchParams);
     let { from: dateFrom, to: dateTo } = getDateRange(timeRange);
     const termId = url.searchParams.get("term");
     if (termId) {
@@ -153,7 +145,7 @@ export async function loader({ request, context: loaderContext }: Route.LoaderAr
 
     // The same search from anyone is the same result: cached across the site for ten minutes (a common word
     // otherwise costs seconds of database time per request).
-    const cacheKey = JSON.stringify(["search-v1", query.trim().replace(/\s+/g, " "), [...filterTypes].sort(), dateFrom ?? null, dateTo ?? null, sortParam || null]);
+    const cacheKey = JSON.stringify(["search-v2", query.trim().replace(/\s+/g, " "), [...filterTypes].sort(), dateFrom ?? null, dateTo ?? null, sortParam || null]);
     const results = await publicData(cacheKey, () => hybridSearchAll(query, {
       types: filterTypes.length > 0 ? filterTypes : undefined,
       limit: 30,
