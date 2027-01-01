@@ -32,6 +32,8 @@ import { instruments } from "./record-decisions.server";
  * say which application it is about, and a record about another one is never its proof (citation-gate.server.ts). */
 export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string;
   decision?: CitationQuestion["decision"];
+  timeline?: CitationQuestion["timeline"];
+  omnibus?: CitationQuestion["omnibus"];
   /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
    * statement is about when its own words name none ("One step from final approval."). */
   about?: string[] };
@@ -191,7 +193,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
       if (facts) lines.push(`  NOTES (model-extracted from report "${d.title}"): ${facts}`);
     }
     const text = sections.filter((s) => s.agenda_item_id === item.id)
-      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords, item.meeting_id)).join(" ").replace(/\s+/g, " ");
+      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords, item.meeting_id, String(s.section_text || ""))).join(" ").replace(/\s+/g, " ");
     if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
     const pattern = subjectPattern(item.title);
     const identifiers = legislativeIdentifiers(item.title ?? "");
@@ -211,7 +213,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
         // headings, NOT the item that happened to match a search. This also
         // gives the same physical passage a stable identity across contexts.
         const heading = `SECTION ${t.id} (${meeting?.meeting_date ?? "date unknown"}): Unattached ${t.minutes ? "minutes" : "report text"} of ${meeting?.title ?? "this meeting"} (may concern other items)`;
-        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords, item.meeting_id);
+        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords, item.meeting_id, t.text);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
         else { shown.set(t.id, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${labelled}`); }
       }
@@ -515,7 +517,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? select(claim, ids, "initial").parts : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), decision: claim.decision, property: !!input.contexts, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
   const initialCitationFailures = new Set<string>();
   const researchFailures = new Set<string>();
@@ -585,7 +587,7 @@ ${own}` : "";
             const { parts, issue } = select(claim, ids, "research");
             if (issue) return `Selector ${issue.selector} was rejected (${issue.reason}). Use a labelled passage in this proposal, including the /number for sections.`;
             const q: CitationQuestion = { id: claim.id, claim: claim.text, subject: subjectOf(claim),
-              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision };
+              quote: null, record: "", parts, relation: "supports", property: true, decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus };
             // A disputed step remains for an editor. A wrong-file selection,
             // by contrast, may simply point one span past the intended vote.
             if (contestedStep(q) || otherBylawHeading(q)) return;
@@ -624,7 +626,7 @@ ${own}` : "";
   const questions: CitationQuestion[] = findings.flatMap(({ finding, record, recordRef, parts }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = pending[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision,
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address,
       // The read tool may return the unattached section on its own. The
@@ -647,7 +649,7 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
@@ -743,15 +745,27 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
  * The fix agent's re-check: whether these statements (the ones a fix just wrote) hold against the records, in one call on
  * the review stage and without the research loop. Returns the verdict and a plain reason per statement id.
  */
-export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal): Promise<Map<string, { verdict: string; reason: string }>> {
+export async function recheckClaims(claims: Claim[], records: string, signal?: AbortSignal,
+    address?: { contexts: Map<string,string>; passages: PropertyPassages }): Promise<Map<string, { verdict: string; reason: string }>> {
   if (!claims.length || !records) return new Map();
-  const { data } = await getAiClient().json({ stage: "review", prompt: verifyPrompt(claims, records), schema: VerifySchema, schemaName: "page_recheck", signal });
+  const { data } = await getAiClient().json({ stage: "review",
+    prompt: verifyPrompt(claims, records, address ? PROPERTY_VERIFY_GUIDANCE : ""),
+    schema: address ? AddressSchema : VerifySchema, schemaName: "page_recheck", signal });
   const byId = new Map(claims.map(c => [c.id, c]));
-  const proofs = await checkCitations(data.verdicts.flatMap(v =>
-    byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision,
-      relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
-    }] : []), signal);
+  const proofs = await checkCitations(data.verdicts.flatMap(v => {
+    const claim = byId.get(v.id);
+    if (!claim || (v.verdict !== "supported" && v.verdict !== "contradicted")) return [];
+    const scope = address && claim.context ? address.contexts.get(claim.context) ?? "" : records;
+    const ids = (v as {citations?:string[]}).citations;
+    const parts = address && v.verdict === "supported" && ids?.length
+      ? citedPassages(address.passages,claim.context,ids) : undefined;
+    return [{
+      id:v.id, claim:claim.text, quote:v.source, record:address ? withoutPassageLabels(scope) : scope,
+      subject:subjectOf(claim), decision:claim.decision, timeline:claim.timeline, omnibus:claim.omnibus,
+      property:!!address, ...(parts ? {parts} : {}),
+      relation:v.verdict === "supported" ? "supports" as const : "contradicts" as const,
+    }];
+  }), signal);
   return new Map(claims.map(c => {
     const vs = data.verdicts.filter(v => v.id === c.id);
     const v = vs.length === 1 ? vs[0] : null;

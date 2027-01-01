@@ -168,8 +168,23 @@ function answer(verdicts: (prompt: string) => Row[]) {
     if (call.schemaName === "page_check") return { model: "test", data: { summary: "One address, two proposals.", page_issue: null, flags: [] } };
     if (call.schemaName === "page_verify") return { model: "test", data: { verdicts: verdicts(call.prompt) } };
     if (call.schemaName === "citation_entailment") {
-      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as { id: string }[];
-      return { model: "test", data: { verdicts: cases.map((c) => ({ id: c.id, verdict: "states" })) } };
+      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as Row[];
+      return { model: "test", data: { verdicts: cases.map((c) => ({
+        id: c.id, verdict: "states", proof: c.requireProof ? [{
+          fact: c.timeline?.narrative ?? c.claim, selector: c.passages?.[0]?.selector ?? c.passages?.[0]?.ref ?? "quoted_record",
+          quote: c.passages?.[0]?.passage ?? c.passage, effect: "recorded_fact", instrument: null, readings: [],
+        }, ...(!c.timeline ? [] : (() => {
+          const outcome = c.timeline.badge === "Defeated" ? /DEFEATED|NOT CARRIED/ : /CARRIED|PASSED|TABLED/;
+          const sources = c.passages ?? [{ref:"quoted_record",passage:c.passage}];
+          const source = sources.find((p:Row)=>outcome.test(p.passage));
+          return source ? [{fact:c.timeline.badge,selector:source.selector??source.ref,quote:source.passage.match(outcome)[0],
+            effect:"vote_outcome",instrument:null,readings:[]}] : [];
+        })())] : [],
+      })) } };
+    }
+    if (call.schemaName === "property_completion") {
+      const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]}))}};
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -370,7 +385,7 @@ describe("checking an address page against its records", () => {
     const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
       .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
     // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
-    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION);
+    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION + " CARRIED");
     expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
     expect(result.flags).toEqual([]);
     expect(result.coverage).toBeNull();
@@ -893,7 +908,7 @@ describe("the subject of a numbered property vote", () => {
       const p = q.passages[0];
       expect(p.passage).toContain(q.id === "step-11827" ? adopt : read);
       expect(p.heading).toContain(name);
-      expect(p.identity).toContainEqual(expect.objectContaining({ selector:"section:41591/1", passage:clause }));
+      expect(p.identity).toContainEqual(expect.objectContaining({ selector:"section:41591/1", kind:"same_file", passage:clause.slice(clause.indexOf(name) - 1) }));
       expect(JSON.stringify(q)).not.toContain("1371");
     }
     expect(research).not.toHaveBeenCalled();
@@ -977,4 +992,309 @@ describe("the subject of a numbered property vote", () => {
     expect((await check("Bylaws")).coverage).toContain("Couldn’t verify:");
     expect(questions()).toEqual([]);
   });
+});
+
+it.each(["instruction","conditions","false approval","defeated","repair"])("checks the actual narrative independently of the timeline badge: %s",async kind=>{
+  const dec = {...meetings.april,id:164,meeting_date:"2025-03-03"};
+  const consider="Consider first, second and third readings to Bylaw No. 2120.";
+  const instruction="Instruct staff to bring back a revised fee schedule and engage a consultant";
+  const condition="Require that the applicant make a contribution before development begins";
+  const words = kind==="conditions"?condition:instruction;
+  const vote = "THAT Council: " + words + "\nAND " + consider;
+  const headline = kind==="false approval"?"The bylaw is now in force":kind==="conditions"?"Applicant must make a contribution before development":
+    kind==="defeated"?"Council rejected the request for revised fees":"Staff were instructed to bring back a revised fee schedule";
+  const row = {...item(2711,989,dec,"Bylaw No. 2120",[{
+    ...motion(1743,2711,989,dec,vote),result:kind==="defeated"?"DEFEATED":"CARRIED",
+  }]),headline};
+  const page = await renderLot(fakeSupabase(lot("2827 Knotty Pine Road",989,"Development fees",[row])));
+  answer(honest({"step-2711":{verdict:"supported",citations:["motion:1743"],source:null}}));
+  const original=json.getMockImplementation()!;
+  let attempts=0;
+  json.mockImplementation(async(call:Row)=>{
+    const reply=await original(call);
+    if(call.schemaName!=="citation_entailment")return reply;
+    for (const q of JSON.parse(call.prompt.split("CASES\n")[1])) {
+      if(q.id!=="step-2711")continue;
+      attempts++;
+      expect(q.timeline).toMatchObject({badge:kind==="defeated"?"Defeated":"Passed",narrative:expect.stringContaining(headline)});
+      expect(q.passages[0].passage).toContain(vote);
+      reply.data.verdicts.find((v:Row)=>v.id===q.id).proof=[{
+        fact:headline, selector:"motion:1743",
+        quote:kind==="repair"&&attempts===1?"unbacked invented wording":kind==="false approval"?consider:kind==="defeated"?"DEFEATED":words,
+        effect:kind==="false approval"?"adopted":kind==="defeated"?"vote_outcome":"direction",
+        instrument:kind==="false approval"?"Bylaw 2120":null,readings:[],
+      }, {fact:q.timeline.badge,selector:"motion:1743",quote:kind==="defeated"?"RESULT: DEFEATED":"RESULT: CARRIED",
+        effect:"vote_outcome",instrument:null,readings:[]}];
+    }
+    return reply;
+  });
+  const result=await page.check();
+  if(kind==="false approval")expect(result.coverage).toContain("Couldn’t verify:");
+  else expect(result.coverage).toBeNull();
+  expect(attempts).toBe(kind==="repair"?2:1);
+});
+
+it("reads a multi-file notice packet as a packet, without crediting the neighbor's vote to this address",async()=>{
+  const dec={...meetings.april,id:68,meeting_date:"2020-06-01"};
+  const notices=[
+    "Notice of Intent for Development Variance Permit DVP20-0007 at 1091 Irwin Road.",
+    "Notice of Intent for Development Variance Permit DVP20-0013 at 951 Walfred Road.",
+    "Notice of Intent for Development Variance Permit DVP20-0014 at 1001 Hannington Road.",
+    "Notice of Intent for Temporary Use Permit TU20-0007 at 1121 Bearspaw Plateau.",
+  ];
+  const issued="That Council issue Development Variance Permit DVP20-0007 at 1091 Irwin Road.";
+  const t=tables({
+    properties:[{id:1,slug:"1121-bearspaw-plateau",address:"1121 Bearspaw Plateau",civic_number:"1121",street:"Bearspaw Plateau",meta:{}}],
+    matters:[],property_links:[{id:1,property_id:1,agenda_item_id:285,matter_id:null,hidden:false}],
+    agenda_items:[item(285,null as any,dec,"NOTICE OF INTENT")],
+    motions:[motion(42,285,0,dec,issued)],
+    document_sections:notices.map((n,i)=>section(2099+i,{id:68,meetings:dec,meeting_id:68,category:"Agenda"},285,n,i)),
+  });
+  const db=fakeSupabase(t);
+  const path="/properties/1121-bearspaw-plateau";
+  const check=async(headline:string,refs:string[],effect:string,quote:string,verdict="states")=>{
+    setPageRenderer(async()=>new Response('<html><main><h1>1121 Bearspaw Plateau</h1><li data-review-entry="item-285">'+headline+'</li></main></html>'));
+    answer(honest({"item-285":{verdict:"supported",citations:refs,source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const response=await prior(call);
+      if(call.schemaName==="citation_entailment"){
+        const [c]=JSON.parse(call.prompt.split("CASES\n")[1]);
+        expect(c.omnibus).toMatchObject({address:"1121 Bearspaw Plateau",localSelectors:["section:2102/1"]});
+        expect(c.claim).toContain("1121 Bearspaw Plateau");
+        response.data.verdicts=[{id:c.id,verdict,proof:verdict==="states"?refs.map((selector,i)=>({
+          fact:headline,selector,quote:refs.length===4?notices[i]:quote,effect,instrument:effect==="issued"?"DVP 20-0007":null,readings:[],
+        })):[]}];
+      }
+      return response;
+    });
+    return runCheck(db,"https://openlangford.test",path);
+  };
+  const listing="Notice of Intent · Notices of intent were listed for several development variance permit applications and a temporary use application.";
+  expect((await check(listing,notices.map((_,i)=>"section:"+(2099+i)+"/1"),"proposal",notices[0])).coverage).toBeNull();
+  // Even a judge that misreads a neighboring carried issue as an actual
+  // action for Bearspaw can't use that out-of-file action to prove it.
+  expect((await check("Council issued the permit",["motion:42"],"issued",issued)).coverage).toMatch(/^Coverage notes \(1\):/);
+  // A generic packet description alone also cannot prove actual issuance.
+  expect((await check("Council issued the permit",["section:2102/1"],"issued",notices[3])).coverage).toMatch(/^Coverage notes \(1\):/);
+  // A claim that actually names a file has the same strict file gate as before.
+  const other=await check("DVP20-0013 was issued",["motion:42"],"issued",issued);
+  expect(other.coverage).toContain("Couldn’t verify:");
+  expect(json.mock.calls.some(([c])=>c.schemaName==="citation_entailment")).toBe(false);
+});
+
+it.each([
+  {id:"registration", claim:"The transfer was registered on June 29.", record:"The transfer was registered when the registrar processed the deed on June 29.", state:"completed"},
+  {id:"conveyance", claim:"The land conveyance was recorded on June 29.", record:"Staff reported that the land registry recorded the conveyance on June 29.",state:"completed"},
+  {id:"closure",claim:"In 2020, Council sold 33 m² of closed road here for $25,000.",record:MINUTES_9A,state:"not_recorded"},
+  {id:"agreement",claim:"Council sold the strip for $25,000.",record:"That Council enter into an agreement to sell the strip at 2895 West Shore Parkway for $25,000. CARRIED.",state:"agreed"},
+  {id:"agreement-only",claim:"Council agreed to sell the strip for $25,000.",record:"That Council enter into an agreement to sell the strip at 2895 West Shore Parkway for $25,000. CARRIED.",state:"not_claimed"},
+  {id:"condition",claim:"The owner paid $25,000.",record:"If the owner paid $25,000, the City would transfer the strip of closed road.",state:"conditional"},
+  {id:"deposit",claim:"The deposit was received.",record:"A $5,000 deposit is required before the transfer.",state:"conditional"},
+  {id:"payment",claim:"The owner paid $25,000.",record:"The owner paid $25,000 when the deed was signed; the registration will occur next month.",state:"completed"},
+  {id:"timeout",claim:"The transfer was registered on June 29.",record:"The transfer was registered on June 29.",state:"timeout"},
+])("reads the exact completed event rather than assuming a 2895 West Shore sale: $id",async fixture=>{
+  const t=tables({document_sections:fixture.id==="closure"?document_sections:[...document_sections,section(99991,minutes,2486,fixture.record,4)]});
+  t.properties[0].meta.summary=fixture.claim;
+  const page=await renderLot(fakeSupabase(t));
+  const selected=fixture.id==="closure"?"section:11654/1":"section:99991/1";
+  answer(honest({"lead-0":{verdict:"supported",citations:[selected],source:null}}));
+  const original=json.getMockImplementation()!;
+  let seen=0;
+  json.mockImplementation(async(call:Row)=>{
+    if(call.schemaName!=="property_completion")return original(call);
+    const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+    const findings=input.cases.map((c:Row)=>{
+      if(c.id!=="lead-0")return {id:c.id,classification:"not_claimed",unsupportedActions:[],events:[]};
+      seen++;
+      const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
+      expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
+      if(fixture.state==="timeout")throw new Error("completion inference timed out");
+      return {id:c.id,classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
+        unsupportedActions:[],events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
+          source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
+    });
+    return {data:{findings}};
+  });
+  const result=await page.check();
+  expect(seen).toBe(["closure","agreement"].includes(fixture.id)?0:1);
+  if(["completed","not_claimed"].includes(fixture.state))expect(result.coverage).toBeNull();
+  else if(fixture.state==="timeout")expect(result.coverage).toContain("Coverage incomplete: Independent citation verification did not finish");
+  else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+  expect(result.flags).toEqual([]);
+});
+
+it("checks a rewritten property lead using freshly scoped primary passages and the same completion audit",async()=>{
+  const {recheckPropertyFix}=await import("../../app/services/property-fix.server");
+  const happened="The transfer was registered when the registrar processed the deed on June 29.";
+  const t=tables({document_sections:[...document_sections,section(99991,minutes,2486,happened,4)]});
+  const db=fakeSupabase(t);
+  for (const fixture of [
+    {claim:"The transfer was registered on June 29.",selected:"section:99991/1",state:"completed",expected:"supported"},
+    {claim:"Council sold 33 m² for $25,000.",selected:"section:11654/1",state:"not_recorded",expected:"cannot_check"},
+  ]) {
+    const claims=[{id:"lead",key:null,text:"Page lead: "+fixture.claim}];
+    json.mockReset().mockImplementation(async call=>{
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1] || "null");
+      if(call.schemaName==="page_recheck"){
+        expect(call.prompt).toContain("[cite "+fixture.selected+"]");
+        expect(call.prompt).toContain("Each passage is enclosed");
+        return {data:{verdicts:[{id:"lead",verdict:"supported",source:null,citations:[fixture.selected],reason:"claimed support",fix:null}]}};
+      }
+      if(call.schemaName==="citation_entailment"){
+        const [c]=payload;
+        expect(c.requireProof).toBe(true);
+        expect(c.passages[0].selector).toBe(fixture.selected);
+        return {data:{verdicts:[{id:"lead",verdict:"states",proof:[{
+          fact:fixture.claim,selector:fixture.selected,quote:c.passages[0].passage,
+          effect:"recorded_fact",instrument:null,readings:[],
+        }]}]}};
+      }
+      if(call.schemaName==="property_completion"){
+        const [c]=payload.cases;
+        const source=payload.sources.find((p:Row)=>p.id===c.sources[0]);
+        return {data:{findings:[{id:"lead",classification:"completed_events",unsupportedActions:[],events:[{
+          fact:fixture.claim,state:fixture.state,source:fixture.state==="completed"?source.id:null,quote:fixture.state==="completed"?source.passage:null,
+        }]}]}};
+      }
+      throw new Error("unexpected call");
+    });
+    expect((await recheckPropertyFix(db,"2895-west-shore-parkway",claims)).get("lead")?.verdict).toBe(fixture.expected);
+    if(fixture.state==="completed")expect(json.mock.calls.map(([c])=>c.schemaName)).toEqual(["page_recheck","citation_entailment","property_completion"]);
+    else expect(json.mock.calls.map(([c])=>c.schemaName)).not.toContain("property_completion");
+  }
+});
+
+it("keeps the Selwyn mixed-vote direction check complete despite exact heading as navigation context",async()=>{
+  const meeting={...meetings.april,id:136,meeting_date:"2016-06-01"};
+  const title="REPORTS b) Bylaw No. 1641 & 1642 - Application to rezone 647 and 667 Redington Avenue and 2478 and 2482 Selwyn Road";
+  const words="That Council: 1. Consider first reading to Bylaw Nos. 1641 and 1642 as presented; 2. Require the applicant to enter into a contract to construct the trail.";
+  const headline="Council set conditions for Redington and Selwyn development";
+  const t=lot("2478 Selwyn Road",811,"Redington Avenue and Selwyn Road rezoning",[
+    {...item(2176,811,meeting,title,[motion(1414,2176,811,meeting,words)]),headline},
+  ]);
+  const page=await renderLot(fakeSupabase(t));
+  answer(honest({"step-2176":{verdict:"supported",citations:["motion:1414"],source:null}}));
+  const original=json.getMockImplementation()!;
+  json.mockImplementation(async(call:Row)=>{
+    const response=await original(call);
+    if(call.schemaName==="citation_entailment"){
+      const q=JSON.parse(call.prompt.split("CASES\n")[1]).find((c:Row)=>c.id==="step-2176");
+      if(q){
+        const nav=q.timeline.narrative.match(/ · (Part of .*)$/)[1];
+        response.data.verdicts.find((v:Row)=>v.id===q.id).proof=[
+          {fact:"Passed",selector:"motion:1414",quote:"RESULT: CARRIED",effect:"vote_outcome",instrument:null,readings:[]},
+          {fact:headline+".",selector:"motion:1414",quote:"Require the applicant to enter into a contract to construct the trail.",effect:"direction",instrument:null,readings:[]},
+          {fact:nav,selector:"motion:1414",quote:q.passages[0].heading,effect:"recorded_fact",instrument:null,readings:[]},
+        ];
+      }
+    }
+    return response;
+  });
+  const result=await page.check();
+  expect(result.coverage).toBeNull();
+  expect(research).not.toHaveBeenCalled();
+  expect(json.mock.calls.filter(([c])=>c.schemaName==="citation_entailment")).toHaveLength(1);
+});
+
+it("a completed secondary negative action judgment becomes a note, not an incomplete check",async()=>{
+  const t=lot("2827 Knotty Pine Road",989,"Development fees",[
+    {...item(2711,989,meetings.april,"Bylaw No. 2120",[
+      motion(1743,2711,989,meetings.april,"That Council: 1. Consider first, second and third readings to Bylaw No. 2120; 2. Direct staff to review the fee schedule."),
+    ]),headline:"Council directed staff to review fees and adopted Bylaw No. 2120"},
+  ]);
+  const page=await renderLot(fakeSupabase(t));
+  answer(honest({"step-2711":{verdict:"supported",citations:["motion:1743"],source:null}}));
+  const original=json.getMockImplementation()!;
+  json.mockImplementation(async(call:Row)=>{
+    const response=await original(call);
+    if(call.schemaName==="property_completion"){
+      const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const c of input.cases)if(c.id==="step-2711")response.data.findings.find((v:Row)=>v.id===c.id).unsupportedActions=[{
+        fact:"adopted Bylaw No. 2120",verdict:"only_proposes",source:c.sources[0],quote:"Consider first, second and third readings to Bylaw No. 2120",
+      }];
+    }
+    return response;
+  });
+  const result=await page.check();
+  expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+  expect(result.flags).toEqual([]);
+});
+
+it("accepts a separately recorded completion paragraph in minutes, not the operative vote or heading",async()=>{
+  const factual="The transfer was registered when the registrar processed the deed on June 29.";
+  const wrongHeading="### The transfer was registered on June 29";
+  for(const realFact of [true,false]){
+    const raw=(realFact?"### Registration report\n\n"+factual:wrongHeading)+"\n\nMOVED BY: A\nSECONDED: B\n\nThat Council receive the report.\n\nCARRIED.";
+    const t=tables({document_sections:[...document_sections,section(99991,minutes,2486,raw,4)]});
+    const claim="The transfer was registered on June 29.";
+    t.properties[0].meta.summary=claim;
+    const page=await renderLot(fakeSupabase(t));
+    answer(honest({"lead-0":{verdict:"supported",citations:["section:99991/1"],source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const response=await prior(call);
+      const payload=call.prompt.includes("CASES\n")?JSON.parse(call.prompt.split("CASES\n")[1]):null;
+      if(call.schemaName==="citation_entailment"){
+        const q=payload.find((c:Row)=>c.id==="lead-0");
+        if(q)response.data.verdicts.find((v:Row)=>v.id===q.id).proof=[
+          {fact:claim,selector:"section:99991/1",quote:realFact?factual:"The transfer was registered on June 29",
+            effect:"completed_event",instrument:null,readings:[]},
+        ];
+      }
+      if(call.schemaName==="property_completion"){
+        for(const c of payload.cases)if(c.id==="lead-0")Object.assign(response.data.findings.find((v:Row)=>v.id===c.id),
+          {classification:"completed_events",events:[{fact:claim,state:"completed",source:c.sources[0],quote:factual}]});
+      }
+      return response;
+    });
+    const result=await page.check();
+    if(realFact)expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(/^Coverage notes \(1\):/);
+    expect(result.flags).toEqual([]);
+  }
+});
+
+it("recognizes a loose same-meeting notice packet by its exact leading agenda heading, not the first imported neighboring motion",async()=>{
+  const dec={...meetings.april,id:32,meeting_date:"2021-02-16"};
+  const entries=[
+    ["DVP20-0007 - 3003 Irwin Road","That Development Variance Permit No. DVP20-0007 be issued at 3003 Irwin Road."],
+    ["DVP20-0013 - 738 & 742 Walfred Road","That Development Variance Permit No. DVP20-0013 be issued at 738 and 742 Walfred Road."],
+    ["DVP20-0014 - 1995 & 2000 Hannington Road","That Development Variance Permit No. DVP20-0014 be issued at 1995 and 2000 Hannington Road."],
+    ["TU20-0007 - 1121 Bearspaw Plateau","That Temporary Use Permit No. TUP20-0007 be issued subject to the stated parking terms."],
+  ];
+  const packet=(heading:string)=>"## 9. "+heading+"\n\n"+entries.map(([title,words],i)=>
+    "### "+String.fromCharCode(97+i)+") "+title+"\n\nMOVED BY: A\nSECONDED: B\n\n"+words+"\n\nCARRIED.").join("\n\n");
+  const doc={id:32,meeting_id:32,meetings:dec,category:"Minutes"};
+  const t=tables({
+    properties:[{id:1,slug:"1121-bearspaw-plateau",address:"1121 Bearspaw Plateau",civic_number:"1121",street:"Bearspaw Plateau",meta:{}}],
+    matters:[],property_links:[{id:1,property_id:1,agenda_item_id:285,matter_id:null,hidden:false}],
+    agenda_items:[item(285,null as any,dec,"NOTICE OF INTENT")],motions:[motion(8012,285,0,dec,entries[0][1])],
+    documents:[doc],document_sections:[section(2099,doc,null,packet("NOTICE OF INTENT"),1)],
+  });
+  const db=fakeSupabase(t);
+  const path="/properties/1121-bearspaw-plateau";
+  const headline="Notice of Intent · Notices of intent were listed for several development variance permit applications and a temporary use application.";
+  const check=async(text:string,refs:string[],effect:string)=>{
+    setPageRenderer(async()=>new Response('<html><main><h1>1121 Bearspaw Plateau</h1><li data-review-entry="item-285">'+text+'</li></main></html>'));
+    answer(honest({"item-285":{verdict:"supported",citations:refs,source:null}}));
+    const prior=json.getMockImplementation()!;
+    json.mockImplementation(async(call:Row)=>{
+      const reply=await prior(call);
+      if(call.schemaName==="citation_entailment"){
+        const [c]=JSON.parse(call.prompt.split("CASES\n")[1]);
+        expect(c.omnibus).toMatchObject({address:"1121 Bearspaw Plateau",localFiles:["TUP 20-0007"],localSelectors:["section:2099/4"]});
+        reply.data.verdicts[0].proof=c.passages.map((p:Row)=>({fact:text,selector:p.selector??p.ref,
+          quote:p.passage,effect,instrument:null,readings:[]}));
+      }
+      return reply;
+    });
+    return runCheck(db,"https://openlangford.test",path);
+  };
+  expect((await check(headline,entries.map((_,i)=>"section:2099/"+(i+1)),"proposal")).coverage).toBeNull();
+  expect((await check("Council issued the permit",["motion:8012"],"issued")).coverage).toMatch(/^Coverage notes \(1\):/);
+  // A merely mentioned notice title in a different leading packet does
+  // not change the record's scope, even when nearby passages match the lot.
+  t.document_sections[0].section_text=packet("OTHER BUSINESS")+"\n\nNotice of Intent";
+  expect((await check(headline,entries.map((_,i)=>"section:2099/"+(i+1)),"proposal")).coverage).toContain("Couldn’t verify:");
 });

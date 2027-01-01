@@ -133,8 +133,19 @@ function answer(verdicts: (id: string) => Row | null) {
     if (call.schemaName === "page_check") return { model: "test", data: { summary: "Read.", page_issue: null, flags: [] } };
     if (call.schemaName === "page_verify") return { model: "test", data: { verdicts: statementIds(call.prompt).flatMap((id) => { const v = verdicts(id); return v ? [{ id, reason: "Read in the records.", fix: null, ...v }] : []; }) } };
     if (call.schemaName === "citation_entailment") {
-      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as { id: string }[];
-      return { model: "test", data: { verdicts: cases.map((c) => ({ id: c.id, verdict: "states" })) } };
+      const cases = JSON.parse(call.prompt.slice(call.prompt.indexOf("CASES\n") + 6)) as Row[];
+      return { model: "test", data: { verdicts: cases.map((c) => ({
+        id: c.id, verdict: "states", proof: c.requireProof ? [{
+          fact: c.timeline?.narrative ?? c.claim, selector: c.passages?.[0]?.selector ?? c.passages?.[0]?.ref ?? "quoted_record",
+          quote: c.passages?.[0]?.passage ?? c.passage, effect: "recorded_fact", instrument: null, readings: [],
+        }, ...(!c.timeline ? [] : (() => {
+          const outcome = c.timeline.badge === "Defeated" ? /DEFEATED|NOT CARRIED/ : /CARRIED|PASSED|TABLED/;
+          const sources = c.passages ?? [{ref:"quoted_record",passage:c.passage}];
+          const source = sources.find((p:Row)=>outcome.test(p.passage));
+          return source ? [{fact:c.timeline.badge,selector:source.selector??source.ref,quote:source.passage.match(outcome)[0],
+            effect:"vote_outcome",instrument:null,readings:[]}] : [];
+        })())] : [],
+      })) } };
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
