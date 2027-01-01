@@ -87,3 +87,34 @@ def test_shadow_failure_is_counted_and_uses_snapshot_even_after_staff_edits(monk
     saved = next(s for s in cur.execute.call_args_list if "insert into langford_inference.review_runs" in s.args[0])
     assert saved.args[1][4].adapted["kind"] == "TimeoutExpired"
     assert saved.args[1][6].adapted["findings"] == []
+
+
+def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):
+    from psycopg2.errors import ReadOnlySqlTransaction
+    from pipeline.ai import page_check as check
+
+    source, stale, fresh = MagicMock(), MagicMock(), MagicMock()
+    source.cursor.return_value.__enter__.return_value.fetchone.side_effect = [None, None]
+    first = stale.cursor.return_value.__enter__.return_value
+    first.execute.side_effect = [None, ReadOnlySqlTransaction()]
+    second = fresh.cursor.return_value.__enter__.return_value
+    second.fetchone.return_value = (1,)
+    second.rowcount = 1
+    monkeypatch.setattr(check, "connect", MagicMock(side_effect=[source, stale, fresh]))
+    data = dict.fromkeys(FIELDS)
+    data.update(digest="a" * 64, trace={}, ai_entries=1, ai_flags=[])
+    read = MagicMock(return_value=data)
+    monkeypatch.setattr(check, "read_page", read)
+    result = check.run({"id": 3, "job_type": "check_page", "locked_by": "worker",
+                        "attempt_count": 1, "args": {"path": "/properties/example"}})
+    assert result["entries"] == 1
+    read.assert_called_once()
+    for cur in (first, second):
+        assert cur.execute.call_args_list[0].args[0] == "SET TRANSACTION READ WRITE"
+        assert "for update" in cur.execute.call_args_list[1].args[0]
+    stale.rollback.assert_called_once()
+    stale.commit.assert_not_called()
+    fresh.commit.assert_called_once()
+    sql = " ".join(call.args[0].lower() for call in second.execute.call_args_list)
+    assert "insert into langford_inference.review_runs" in sql
+    assert "insert into public.page_reviews" in sql
