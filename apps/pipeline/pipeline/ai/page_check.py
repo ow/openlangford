@@ -181,6 +181,15 @@ def same_recommendation(a, b):
     return all(a.get(k) == b.get(k) for k in ("key", "problem", "excerpt", "fix")) and research(a) == research(b)
 
 
+def already_flagged(flag, flags):
+    """The reader already says this entry is another story: the investigation's records are shown with that flag
+    (the report keeps the finding), and the editor is not asked the same question twice. A flag staff said no to
+    does not count: sourced evidence is then something new."""
+    return flag.get("finding") == "different_subject" and any(
+        f.get("source") != "investigation" and f.get("problem") == "different_story" and f.get("key") == flag.get("key")
+        and not f.get("fixed") and not f.get("setAside") and f.get("verdict") != "disagree" for f in flags)
+
+
 def merge_investigation(cur, path, parent, data):
     """Add the investigation's findings to the check they belong to, and its report beside them.
 
@@ -202,6 +211,8 @@ def merge_investigation(cur, path, parent, data):
     if not stale:
         for flag in data["flags"]:
             if any(same_recommendation(flag, f) for f in flags if not f.get("fixed") and not f.get("setAside")):
+                continue
+            if already_flagged(flag, flags):
                 continue
             # Staff already said no to this exact finding on this exact text: don't ask again.
             if any(same_recommendation(flag, f) and f.get("verdict") == "disagree" for f in row[1] or []):

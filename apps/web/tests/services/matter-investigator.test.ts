@@ -7,6 +7,7 @@ import type { ProviderRequest } from "~/services/ai/providers/types";
 import { STUDIO_MODEL } from "~/services/ai/providers/studio.server";
 import { runWithAiRequestContext } from "~/services/ai/usage-sink.server";
 import {
+  belongsElsewhere,
   investigateMatter,
   investigationGaps,
   investigationReport,
@@ -1083,6 +1084,8 @@ describe("the handoff to the review toolbar", () => {
     expect(report.searched).toEqual(expect.arrayContaining(["Every record naming “Bylaw 3011”", "Recorded decisions on “Bylaw 3011”"]));
     expect(report.timeline?.map((t) => [t.date, t.ref, t.outcome])).toEqual([["2022-03-01", "item:21", "reading"], ["2022-04-19", "item:3802", "adopted"]]);
     expect(report.counts).toMatchObject({ reads: 2, turns: 4 });
+    // What it found stated, entry by entry, for the bar to show beside a flag of the check that says otherwise.
+    expect(report.confirmed).toEqual([{ key: "agenda-21", sources: [{ date: "2022-03-01", ref: "item:21", quote: third }] }]);
   });
 
   it("keeps that finding when a lead is left open, and says in plain words what was not finished", async () => {
@@ -1098,6 +1101,71 @@ describe("the handoff to the review toolbar", () => {
     expect(report.leads).toEqual([{ what: lead.what, status: "open" }]);
     // A finding for another version of the page is never handed over.
     expect(investigationToFlags(result, { ...rezoning, body: "Where it stands: adopted April 19, 2022." })).toEqual([]);
+  });
+
+  // As a real run went: both adoptions of April 19 verified, other leads still open, and the neighbouring bylaw's
+  // adoption proposed for this page twice, once on a related topic's card and once on a linked mention.
+  it("hands over this topic's own proven changes from an incomplete run, and never the bylaw adopted beside it", async () => {
+    const lots: ReadPage = { ...rezoning, entries: [...rezoning.entries,
+      { key: "mention-5078", text: "Apr 19, 2022 · Bylaws for adoption." },
+      { key: "related-1076", text: "Related topic: Rockland Road small lots (Bylaw No. 3027)" }] };
+    const beside = "That Council adopt Bylaw No. 3027. | RESULT: CARRIED";
+    const tools = library(
+      { topic: { title: "Rockland Road rezoning", identifier: "Bylaw 3011" }, rows: [{ meeting: "meeting:2", ref: "item:21", title: "Bylaw No. 3011: 410 Rockland Road (Third Reading)" }] },
+      { "item:21": "MOTION motion:21: " + third, "item:3802": "MOTION motion:3802: " + adopted, "item:3803": "MOTION motion:3803: " + beside },
+      [{ ref: "item:3802", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }, { ref: "item:3803", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }],
+    );
+    const s3 = { ...s2, id: "s3", ref: "item:3803", action: "Council adopted Bylaw No. 3027.", quote: beside };
+    const turns = () => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3011" }), call("decisions", { identifier: "Bylaw 3011" }),
+        call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:21" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "item:3802" }), call("read", { ref: "item:3803" })] },
+      { ...blank, steps: [s1, s2, s3], leads: [lead] },
+      blank,
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }, { key: "agenda-21", verdict: "stated", steps: ["s1"], looked: "" },
+        { key: "mention-5078", verdict: "stated", steps: ["s3"], looked: "" }, { key: "related-1076", verdict: "stated", steps: ["s3"], looked: "" }] },
+      blank,
+    ];
+    const timelineStep = { key: "page", kind: "missing_outcome", detail: "The timeline has no entry for the adoption of Bylaw No. 3011 on April 19, 2022.", citations: ["s1", "s2"] };
+    const neighbour = (key: string) => ({ key, kind: "missing_outcome", detail: "Council adopted Bylaw No. 3027 on April 19, 2022.", citations: ["s3"] });
+    const judge = { findings: [staleStatus.findings[0], timelineStep, neighbour("related-1076"), neighbour("mention-5078")] };
+    const { result } = await scripted(turns(), judge, tools, lots);
+    expect(result.status).toBe("incomplete");
+    expect(result.unmet).toEqual(["Follow or close: " + lead.what]);
+    expect(result.ownInstruments).toEqual(["Bylaw 3011"]);
+    // Both proposals for this page survive the open lead, each resting on the adoption in item 3802.
+    const flags = investigationToFlags(result, lots);
+    expect(flags.map((f) => [f.key, f.finding, f.research?.ref])).toEqual([[null, "stale_status", "item:3802"], [null, "missing_outcome", "item:3802"]]);
+    expect(flags[1].fix).toBe("Link item:3802 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3011.");
+    // The neighbour's adoption is true and is shown once, with its record, but it is not this page's to apply.
+    expect(JSON.stringify(flags)).not.toContain("3027");
+    const report = investigationReport(result, flags);
+    expect(report.findings!.map((f) => [f.kind, f.key, f.flagged, f.elsewhere ?? null, f.suggestion === ""])).toEqual([
+      ["stale_status", null, true, null, false], ["missing_outcome", null, true, null, false],
+      ["missing_outcome", "related-1076", false, "This is about a related topic, which has its own page.", true],
+    ]);
+    expect(report.findings![2].sources).toEqual([{ date: "2022-04-19", ref: "item:3803", quote: beside }]);
+    expect(report.timeline!.map((t) => t.ref)).toEqual(["item:21", "item:3802", "item:3803"]);
+    // Hung on the mention alone, it is still another bylaw's decision: the rules read which bylaw the record is on.
+    const again = await scripted(turns(), { findings: [neighbour("mention-5078")] }, tools, lots);
+    expect(investigationToFlags(again.result, lots)).toEqual([]);
+    expect(investigationReport(again.result, []).findings).toEqual([expect.objectContaining({
+      key: "mention-5078", flagged: false, elsewhere: "This decision is on Bylaw 3027, which nothing filed under this topic names." })]);
+  });
+
+  it("decides whose decision a record is from the bylaws the topic's own records name, and stays out of it otherwise", () => {
+    const adoption = { ...s2, action: "Council adopted Bylaw No. 3027.", quote: "That Council adopt Bylaw No. 3027. | RESULT: CARRIED" };
+    const outcome = { kind: "missing_outcome" as const, key: "page" };
+    expect(belongsElsewhere(outcome, [s1, adoption], ["Bylaw 3011"])).toContain("Bylaw 3027");
+    // A companion bylaw filed under this topic, and one motion on both bylaws, are this topic's.
+    expect(belongsElsewhere(outcome, [s1, adoption], ["Bylaw 3011", "Bylaw 3027"])).toBeNull();
+    expect(belongsElsewhere(outcome, [{ ...adoption, action: "Council adopted Bylaw No. 3011 and Bylaw No. 3027." }], ["Bylaw 3011"])).toBeNull();
+    // No bylaw or file on either side: nothing for the rules to read, so the other checks decide.
+    expect(belongsElsewhere(outcome, [s1, adoption], [])).toBeNull();
+    expect(belongsElsewhere(outcome, [{ ...adoption, action: "Council approved the grant.", quote: "That Council approve the grant. CARRIED." }], ["Bylaw 3011"])).toBeNull();
+    // An entry that is about another bylaw is exactly what "different subject" reports.
+    expect(belongsElsewhere({ kind: "different_subject", key: "agenda-12" }, [adoption], ["Bylaw 3011"])).toBeNull();
+    expect(belongsElsewhere({ kind: "different_subject", key: "related-7" }, [adoption], [])).toContain("related topic");
   });
 
   const fair: ReadPage = {

@@ -7,7 +7,7 @@ import { createMatterTools, transcriptFigureCalls } from "./matter-tools.server"
 import type { ReadPage } from "./page-check.server";
 import { recordEvidenceHref, type InvestigationReport, type PageFlag } from "../lib/page-review-types";
 import { onlyProposes, quoteBacked } from "./citation-gate.server";
-import { legislativeProof } from "./record-decisions.server";
+import { instruments, legislativeProof } from "./record-decisions.server";
 
 const note = z.string().max(500);
 const arg = z.string().max(250).nullable();
@@ -132,6 +132,8 @@ export type InvestigationResult = {
   verification: ({ id: string } & z.infer<typeof Verdict>)[];
   /** Steps the record rules proved from the record's own words. One of these can carry a finding alone. */
   ruleProved?: string[];
+  /** The bylaws and planning files this topic's own title, identifier and filed items name, by the record rules. */
+  ownInstruments?: string[];
   trace: {
     stage: string;
     model: string;
@@ -325,6 +327,28 @@ function suggestion(kind: Finding["kind"], chain: Evidence[]): string {
 }
 
 const ACTIONABLE = ["contradicted_detail", "missing_outcome", "stale_status", "superseded_detail", "different_subject"];
+/** Findings that would add a decision to this page's story. */
+const ADDS_OUTCOME = ["missing_outcome", "stale_status", "superseded_detail"];
+const listed = (names: string[]) => (names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names[0]);
+
+/**
+ * Why a proven finding is not this page's to change, or null when it is. A decision belongs to the topic whose bylaw
+ * or file it is on, so one on an instrument that nothing filed under this topic names (the bylaw adopted in the next
+ * motion, a related topic's bylaw) is never proposed here, however it was reached. Which instrument a record is on
+ * is read by the same rules that prove legislative steps, not by a model. A related topic's card is another page.
+ * Silent when the topic or the record names no bylaw or file: the other checks decide then.
+ */
+export function belongsElsewhere(f: Pick<Finding, "kind" | "key">, chain: Pick<Evidence, "action" | "quote">[], own: string[]): string | null {
+  if (f.key.startsWith("related-")) return "This is about a related topic, which has its own page.";
+  const last = chain.at(-1);
+  if (!last || !own.length || !ADDS_OUTCOME.includes(f.kind)) return null;
+  const stated = instruments(last.action);
+  const named = stated.length ? stated : instruments(last.quote);
+  return named.length && !named.some((name) => own.includes(name))
+    ? `This decision is on ${listed(named)}, which nothing filed under this topic names.`
+    : null;
+}
+const sameRecord = (a: Evidence, b: Evidence) => a.ref === b.ref && canonical(a.quote) === canonical(b.quote);
 const short = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text);
 
 /** The steps a blind or rule check accepted, whose record the investigator actually read. */
@@ -363,6 +387,7 @@ export function investigationToFlags(
     const chain = f.citations.map((id) => verified.get(id)).filter((s): s is Evidence => !!s);
     const last = chain.at(-1);
     if (!last || !supported(f, chain, result.notes.answers, result.notes.conflicts, ruleProved)) continue;
+    if (belongsElsewhere(f, chain, result.ownInstruments ?? [])) continue;
     const research = {
       verdict: f.kind === "contradicted_detail" ? ("contradicted" as const) : ("supported" as const),
       ref: last.ref,
@@ -443,7 +468,7 @@ const LOOKUPS: Record<string, (a: Record<string, unknown>) => string> = {
 export function investigationReport(
   result: InvestigationResult,
   flags: PageFlag[],
-): Pick<InvestigationReport, "version" | "status" | "digest" | "counts" | "searched" | "timeline" | "leads" | "gaps" | "findings"> {
+): Pick<InvestigationReport, "version" | "status" | "digest" | "counts" | "searched" | "timeline" | "leads" | "gaps" | "findings" | "confirmed"> {
   const verified = verifiedSteps(result);
   const done = result.ledger.filter((l) => !l.error);
   const lookups = done.filter((l) => l.name in LOOKUPS && !Number(l.args.cursor));
@@ -476,11 +501,25 @@ export function investigationReport(
       })),
     leads: result.notes.leads.slice(0, 40).map((l) => ({ what: short(l.what, 240), status: l.status })),
     gaps,
+    // What it found stated in the records, entry by entry: shown beside a flag of the check that says otherwise.
+    confirmed: result.notes.answers
+      .filter((a) => a.verdict === "stated")
+      .map((a) => ({
+        key: a.key === "page" ? null : a.key,
+        sources: a.steps.flatMap((id) => {
+          const s = verified.get(id);
+          return s && recordEvidenceHref("/", s) ? [{ date: s.date, ref: s.ref, quote: short(s.quote, 400) }] : [];
+        }).slice(0, 3),
+      }))
+      .filter((a) => a.sources.length)
+      .slice(0, 60),
     findings: result.findings.map((f) => {
       const key = f.key === "page" ? null : f.key;
+      const elsewhere = belongsElsewhere(f, f.citations.flatMap((id) => verified.get(id) ?? []), result.ownInstruments ?? []);
       return {
         kind: f.kind,
         key,
+        ...(elsewhere ? { elsewhere } : {}),
         detail: f.detail,
         suggestion: f.suggestion,
         sources: f.citations.flatMap((id) => {
@@ -724,6 +763,10 @@ export async function investigateMatter(
     }
     if (files.at(-1)?.next) unmet.push("Case file has unread pages");
     const filed = files.flatMap((f) => (Array.isArray(f.rows) ? f.rows.map(object) : []));
+    const own = object(files[0].topic);
+    result.ownInstruments = [
+      ...new Set([own.title, own.identifier, ...filed.map((r) => r.title)].flatMap((text) => instruments(text ? String(text) : ""))),
+    ];
     const meetings = new Set(filed.map((r) => String(r.meeting ?? "")).filter(Boolean));
     const entryMeetings = Object.fromEntries(
       filed.filter((r) => r.ref && r.meeting).map((r) => [String(r.ref), String(r.meeting)]),
@@ -1161,7 +1204,17 @@ export async function investigateMatter(
       const chain = citations.map((id) => verified.get(id)!);
       const valid = questions.some((q) => q.key === f.key) && supported(f, chain, answers, conflicts, ruleProved);
       if (!valid) unmet.push("Judge lacks verified support: " + f.kind + " " + f.key);
-      else result.findings.push({ ...f, suggestion: suggestion(f.kind, chain) });
+      // One decision is proposed once, whichever entries the judge hung it on.
+      else if (
+        ADDS_OUTCOME.includes(f.kind) &&
+        result.findings.some((g) => g.kind === f.kind && sameRecord(verified.get(g.citations.at(-1)!)!, chain.at(-1)!))
+      )
+        continue;
+      else
+        result.findings.push({
+          ...f,
+          suggestion: belongsElsewhere(f, chain, result.ownInstruments ?? []) ? "" : suggestion(f.kind, chain),
+        });
     }
     result.ruleProved = [...ruleProved];
     if (!unmet.length) result.status = "complete";

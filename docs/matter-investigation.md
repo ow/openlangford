@@ -24,12 +24,19 @@ Every state but queued and running also lists the lookups it made ("What it look
 
 A flag from the investigation is labelled by what it found (Missing decision, Status out of date, Superseded detail, Contradicted by the record, Different subject) and "from the records". Under it are the records it rests on, oldest first, each linked. The editor rates it, edits the instruction, previews and fixes it exactly like any other flag.
 
+Two things it finds are shown without becoming a flag of their own:
+
+* **A decision on another topic's bylaw or file.** A verified adoption of the bylaw in the next motion is true, but it is not this page's to apply. It is listed once under "About another topic or bylaw" with its record and the reason, and nothing is proposed. An editor who knows it does belong here can add it as an issue of their own.
+* **A record that bears on a flag the check raised.** When the reader already flagged an entry as another story, the investigation's record for that entry is shown under that flag, not as a second flag. When a flag of the check says a statement is unsupported or wrong and the investigation found that entry in the record, the record is shown under the flag with "read it before you agree". The flag is not rated or removed for the editor.
+
 The bar never reads "No problems flagged" or "Verified" while an investigation is queued, running, incomplete, failed or stale. **Mark reviewed** in any of those states asks for an explicit acknowledgement first, in the bar and in the API (`coverage_ack`). Nothing marks a page reviewed on its own.
 
 ## Trust boundaries
 
 * The model proposes; it never changes a page and never rates a flag. Flags from the investigation arrive with `verdict: null` and `research.verified: false`. They are not training examples, whatever the editor's rating.
 * A finding becomes a flag only when each step it cites passed a check that is separate from discovery: a rule for legislative steps (see [record-ledger.md](record-ledger.md)) or a blind check that sees only the quote. The model that found a lead does not get to approve it. A finding with no verified citation is listed in the panel with "no change is proposed", never as a flag.
+* **A decision belongs to the topic whose bylaw or file it is on.** A finding that would add a decision to this page (a missing decision, an out-of-date status, a superseded detail) is proposed only if its last cited record names a bylaw or planning file that this topic's title, identifier or filed items also name. Which instrument a record is on is read by the same rules that prove legislative steps (`instruments` in `record-decisions.server.ts`), not by the model. A finding keyed to a related topic's card is never proposed here. When neither the topic nor the record names a bylaw or file (a grant, say), this rule is silent and the other checks decide. See `belongsElsewhere`.
+* One decision is proposed once. Two findings of the same kind resting on the same record are one finding, whichever entries the model attached them to. An out-of-date status and a missing timeline step can both rest on one adoption: those are two different changes and both are kept.
 * Each finding is judged on its own citations. An investigation that runs out of time or leaves a lead open still hands over what it proved, and says what it did not finish. Unverified statements from the check stay unverified; they are not turned into flags and not hidden.
 * The result belongs to one version of the page. The worker compares the page fingerprint taken at Check with the page as it is when the investigation ends. On a mismatch, or while a fix is running, it adds nothing and reports "Page changed". A newer check of the same page supersedes an older investigation, which then writes nothing at all.
 * **Fix proves each finding again.** Before planning, Fix re-reads the page and every cited record (`unprovedFindings` in `fix-investigation.server.ts`). If the page text or a quoted record no longer matches, that finding is left for a person with "No change made" and the model is never asked to plan from it. A finding is marked resolved only by an agreed fix.
@@ -59,6 +66,20 @@ Order matters: the worker writes a column the migration adds.
 Between steps 1 and 2 an old worker keeps working: it saves checks and queues no investigation, and the bar shows no investigation panel.
 
 To roll back, check out the previous revision on the Studio and restart both workers, then revert the web change through `main`. Cancel any queued `investigate_matter` jobs. The column and the extra claim condition are harmless if left in place; reviews that already hold a report keep showing it until the next check replaces it.
+
+## Checking a page without saving anything
+
+To see what the investigation would hand the review bar for a page, with real Glimmer and the public records, and write nothing:
+
+```sh
+cd apps/web
+node_modules/.bin/esbuild scripts/gold-checks.ts --bundle --platform=node --format=esm --packages=external \
+  --outfile=node_modules/.gold-checks.mjs '--define:import.meta.env={}'
+PIPELINE_PYTHON="$PWD/../pipeline/.venv/bin/python" PYTHONPATH="$PWD/../pipeline" \
+  node node_modules/.gold-checks.mjs --arm investigator --paths /matters/<slug> --output "/tmp/investigation-$(date +%s).json"
+```
+
+It reads the page from openlangford.ca and the records through `SUPABASE_URL` with the public key from `.env` (it drops the service key before it starts), through a transport that refuses every write. It calls only the local model, never a paid one. It prints the flags that would be added with their records, what was found and not proposed, and why a run is incomplete; the output file holds the full result, including every lookup. No job is queued and no review is touched, so the review bar will not show this run. Add more paths separated by commas. `--arm quick` does the same for the ordinary check (it needs the service key for staff ratings, still read-only).
 
 ## Replaying locally
 

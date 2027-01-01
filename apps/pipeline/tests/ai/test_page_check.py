@@ -113,6 +113,20 @@ def test_investigation_does_not_repeat_a_finding_or_ask_again_after_a_no(monkeyp
     assert flags == [agreed, finding(key="agenda-9", excerpt="y", verdict="disagree")]
 
 
+def test_an_entry_the_reader_already_flagged_as_another_story_is_not_flagged_twice(monkeypatch):
+    reader = {"key": "agenda-9", "problem": "different_story", "reason": "About another society", "excerpt": "y", "verdict": None}
+    same = finding(key="agenda-9", excerpt="y", problem="different_story", finding="different_subject")
+    other = finding(key="agenda-5", problem="different_story", finding="different_subject")
+    result, updates, _ = run_investigation(monkeypatch, ([reader], None, QUEUED), investigated([same, other, finding(key="agenda-9", excerpt="y")]))
+    # The other entry, and a different kind of finding on the same entry, are still proposed.
+    assert result["added"] == 2
+    assert updates[0].args[1][0].adapted == [reader, other, finding(key="agenda-9", excerpt="y")]
+    # Once staff said the reader was wrong, or the entry's flag is settled, sourced evidence is new information.
+    for settled in ({"verdict": "disagree"}, {"fixed": True}, {"setAside": True}):
+        result, updates, _ = run_investigation(monkeypatch, ([{**reader, **settled}], None, QUEUED), investigated([same]))
+        assert result["added"] == 1 and updates[0].args[1][0].adapted == [{**reader, **settled}, same]
+
+
 @pytest.mark.parametrize("stale,status", [(True, None), (False, "fixing")])
 def test_findings_for_a_page_that_changed_or_is_being_fixed_are_reported_not_added(monkeypatch, stale, status):
     result, updates, _ = run_investigation(monkeypatch, ([], status, QUEUED), investigated([finding()], stale=stale))

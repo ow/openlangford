@@ -9,7 +9,7 @@ import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
 import { COVERAGE_LABELS, propertyFinding, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, investigationUnfinished, recordEvidenceHref, FLAG_PROBLEM_LABELS, INVESTIGATION_FINDING_LABELS, reviewTime, unresolvedFlags, type InvestigationState, type PageFlag, type PageReview } from "../../lib/page-review-types";
-import { InvestigationEvidence, InvestigationPanel } from "./investigation-panel";
+import { InvestigationBeside, InvestigationEvidence, InvestigationPanel } from "./investigation-panel";
 import { cn } from "../../lib/utils";
 import { FixChanges } from "./fix-changes";
 import { changesSummary } from "../../lib/fix-changes";
@@ -581,6 +581,7 @@ export function PageReviewBar() {
                           {recordEvidenceHref(pathname, flag.research) && <a className="mt-1 inline-block font-medium text-brand-700 underline" target="_blank" rel="noreferrer" href={recordEvidenceHref(pathname, flag.research)!}>Read record · {flag.research.ref}</a>}
                         </div>
                       )}
+                      {matter && report && <InvestigationBeside path={pathname} report={report} flag={flag} flags={flags} />}
                       {flag.setAside && <p className="mt-1.5 text-xs font-medium text-amber-800">Set aside by staff · not fixed</p>}
                       {flag.fixed && (
                         <div className={cn("mt-1.5 text-xs", flag.recheck && !flag.recheck.holds ? "text-amber-800" : "text-emerald-700")}>

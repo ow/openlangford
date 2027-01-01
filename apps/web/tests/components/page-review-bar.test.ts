@@ -374,6 +374,47 @@ it.each<Unfinished>([
   expect(byText("Acknowledge and mark Reviewed")).toBeTruthy();
 });
 
+// From a real run: the reader denied a permit the investigation had verified from the vote; the reader alone flagged
+// an unrelated request; and the investigation proved the adoption of the bylaw next door.
+it("shows what the investigation found beside the check's own flags, and a neighbour's decision apart from them", async () => {
+  const vote = { date: "2017-01-16", ref: "item:2240", quote: "That Council approve issuing the development permit. | RESULT: CARRIED" };
+  const choir = { date: "2010-02-01", ref: "item:12", quote: "That Council approve the request of the Lakeside Choir Society. | RESULT: CARRIED" };
+  const next = { date: "2022-04-19", ref: "item:3803", quote: "That Council adopt Bylaw No. 3027. | RESULT: CARRIED" };
+  const denied: PageFlag = { key: "agenda-40", problem: "unsupported", verdict: null, excerpt: "Council issued the permit.", reason: "No record shows the permit was issued." };
+  const otherStory: PageFlag = { key: "agenda-12", problem: "different_story", verdict: null, excerpt: "A grant request.", reason: "This is another society's request." };
+  const vague: PageFlag = { key: "agenda-41", problem: "generic_text", verdict: null, excerpt: "Council considered it.", reason: "Says nothing specific." };
+  const stored = investigated([denied, otherStory, vague], report({
+    status: "incomplete", added: 0, gaps: ["One lead was not followed to the end: another file"],
+    confirmed: [{ key: "agenda-40", sources: [vote] }, { key: "agenda-41", sources: [vote] }],
+    findings: [
+      // Not added as a second flag on an entry the reader already flagged: its record is shown with that flag.
+      { kind: "different_subject", key: "agenda-12", detail: "This entry's record is the choir's request.", suggestion: "Take this entry off this page.", sources: [choir], flagged: true },
+      { kind: "missing_outcome", key: "related-1076", detail: "Council adopted Bylaw No. 3027 on April 19, 2022.", suggestion: "", sources: [next], flagged: false,
+        elsewhere: "This is about a related topic, which has its own page." },
+    ],
+  }));
+  const post = await topicBar(() => ({ review: stored, investigation: "incomplete" }));
+  const beside = [...host.querySelectorAll<HTMLElement>("[data-investigation-beside]")].map((el) => el.textContent!);
+  expect(beside).toHaveLength(2);
+  // The flag that denies the permit carries the vote the investigation verified. Nothing is rated for the editor.
+  expect(beside[0]).toContain("It found this entry in the record. Read it before you agree that something here is wrong.");
+  expect(beside[0]).toContain(vote.quote);
+  // The reader's flag carries the record that backs it; a style flag gets no record it has no use for.
+  expect(beside[1]).toContain("Different subject. This entry's record is the choir's request.");
+  expect(beside[1]).toContain(choir.quote);
+  expect(host.textContent).toContain("3 of 3 flags still open");
+  expect(buttons("Yes, fix it").map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "false"]);
+  // The neighbour's adoption is true, shown with its record, and not something to approve here.
+  const text = panel()!.textContent!;
+  expect(text).toContain("It did not finish and added no flag of its own. What it did find is shown with the flag it bears on, below.");
+  expect(text).toContain("About another topic or bylaw (1)");
+  expect(text).toContain("Nothing is proposed for this page.");
+  expect(text).toContain("This is about a related topic, which has its own page.");
+  expect(text).toContain(next.quote);
+  expect(text).not.toContain("not in the flag list");
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("lists a reported finding that is not in the flag list, so a lost flag is never silent", async () => {
   const stored = investigated([], report({ status: "complete", added: 1,
     findings: [{ kind: "stale_status", key: null, detail: found.reason, suggestion: found.fix!, sources: [adoption], flagged: true }] }));
