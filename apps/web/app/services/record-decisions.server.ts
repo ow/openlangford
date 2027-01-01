@@ -455,10 +455,11 @@ function extraAssertions(claim: { outcome: string; action: string }, proofs: Ato
  * as a deadline, attached a condition, or the minutes' heading contradicts the motion), so no model is asked.
  * Null means the rules cannot read the quote (no printed result, or the bylaw is not named in it) and a model may
  * judge it. `record` is the whole record the quote is from: a heading outside the quote still counts, and so does
- * the stage in the agenda item's title at the head of an item or motion record.
+ * the stage in the agenda item's title at the head of an item or motion record. `itemTitle` is that title when the
+ * record's text does not carry it.
  * Never used for a bylaw copy or a transcript.
  */
-export function legislativeProof(quote: string, claim: { outcome: string; action: string }, record?: string): RuleProof {
+export function legislativeProof(quote: string, claim: { outcome: string; action: string }, record?: string, itemTitle?: string | null): RuleProof {
   const kinds = OUTCOMES[claim.outcome];
   const named = instruments(claim.action);
   if (!kinds || !named.length) return null;
@@ -478,6 +479,8 @@ export function legislativeProof(quote: string, claim: { outcome: string; action
     const title = RECORD_TITLE.exec(record.split("\n", 1)[0]);
     if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title[1]));
   }
+  // The same title, when a tool returns it beside the text: an item's motions read on their own, or a later page.
+  if (itemTitle) againstHeading(candidates.filter((c) => !c.conflict), headingStage(itemTitle));
   const wantDefeat = claim.outcome === "defeated";
   const stages = stagesOf(claim.action);
   const proves = (c: AtomicClaim, name: string) =>

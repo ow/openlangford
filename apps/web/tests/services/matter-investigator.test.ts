@@ -918,4 +918,26 @@ describe("decisions the verifier used to drop", () => {
     expect(result.status).toBe("incomplete");
     expect(investigationToFlags(result, page)).toEqual([]);
   });
+
+  it("refuses the same motion when the item's motions are read on their own and the title comes beside the text", async () => {
+    // read(ref, part:"motions") returns only the motion lines; the item's title is a separate field of the result.
+    const tools = {
+      call: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic") return { topic: { title: "Bylaw No. 1596", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+        if (name === "read")
+          return { ref: args.ref, title: "j) Bylaw No. 1596 (FIRST READING)", text: "MOTION motion:7188: That Council adopt Bylaw No. 1596. | RESULT: CARRIED" };
+        return { rows: [{ ref: "item:17188" }] };
+      }),
+    };
+    const claimed = { ...step, ref: "item:17188", date: "2015-10-19", outcome: "adopted", action: "Council adopted Bylaw No. 1596.", conditions: "", quote: "That Council adopt Bylaw No. 1596. | RESULT: CARRIED" };
+    const { result, requests } = await replay(
+      [outline, { ...blank, status: "continue", calls: [call("read", { ref: "item:17188", part: "motions" })] }, { ...blank, steps: [claimed] }, answer, { findings: [] }],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.verification).toEqual([
+      { id: "s1", verdict: "does_not_state", reason: expect.stringContaining("the heading over this motion says FIRST READING") },
+    ]);
+    expect(result.status).toBe("incomplete");
+  });
 });

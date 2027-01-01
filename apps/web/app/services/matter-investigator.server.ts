@@ -923,7 +923,14 @@ export async function investigateMatter(
       // "does_not_state" from the rules is final: they read the quote, and it does not record the step (a consent to
       // another body's bylaw, adoption named as a deadline, a heading that contradicts the motion).
       const ruled = /^(?:motion|section|item|minutes|document):/.test(step.ref)
-        ? legislativeProof(step.quote, { outcome: step.outcome, action: step.action }, String(passage.text ?? ""))
+        ? legislativeProof(
+            step.quote,
+            { outcome: step.outcome, action: step.action },
+            String(passage.text ?? ""),
+            // An item's title prints the stage ("(FIRST READING)"). Reading only its motions, or a later page of
+            // it, returns the title beside the text, so it is passed on its own.
+            step.ref.startsWith("item:") ? String(passage.title ?? header?.title ?? "") : null,
+          )
         : null;
       if (ruled?.verdict === "states") {
         ruleProved.add(step.id);
