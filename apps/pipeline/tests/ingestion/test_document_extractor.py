@@ -4,8 +4,10 @@ Covers: _split_markdown_into_sections, _enforce_size_limit,
         _normalize_item_number, _resolve_agenda_item, extract_and_store_documents
 """
 
+import fitz
 import pytest
-from unittest.mock import patch, MagicMock, call
+
+from unittest.mock import patch, MagicMock
 
 from pipeline.ingestion.document_extractor import (
     _split_markdown_into_sections,
@@ -146,12 +148,13 @@ class TestResolveAgendaItem:
         result = _resolve_agenda_item("6.1a", 42, mock_supabase)
         assert result == 101
 
-    def test_containment_match(self, mock_supabase):
+    def test_partial_item_number_is_not_identity(self, mock_supabase):
         mock_supabase.table.return_value.execute.return_value = MagicMock(
             data=[{"id": 101, "item_order": "6.1"}]
         )
-        result = _resolve_agenda_item("6.1a", 42, mock_supabase)
-        assert result == 101
+        assert _resolve_agenda_item("6.1a", 42, mock_supabase) is None
+        mock_supabase.table.return_value.execute.return_value.data = [{"id": 4666, "item_order": "1"}]
+        assert _resolve_agenda_item("8.1.2", 42, mock_supabase) is None
 
     def test_no_match(self, mock_supabase):
         mock_supabase.table.return_value.execute.return_value = MagicMock(
@@ -182,77 +185,53 @@ class TestResolveAgendaItem:
 # --- extract_and_store_documents ---
 
 
-class TestExtractAndStoreDocuments:
-    @patch("pipeline.ingestion.pdf_extractor.extract_content")
-    @patch("pipeline.ingestion.pdf_extractor.detect_boundaries")
-    def test_no_boundaries_returns_early(self, mock_detect, mock_extract, mock_supabase):
-        mock_detect.return_value = []
-        stats = extract_and_store_documents(
-            "/tmp/test.pdf", 1, 100, mock_supabase
-        )
-        assert stats["boundaries_found"] == 0
-        assert stats["sections_created"] == 0
-        mock_extract.assert_not_called()
+@pytest.mark.parametrize("failure", ["no_boundary", "bad_end", "provider", "empty", "success"])
+def test_scan_cannot_fall_back_to_summary(tmp_path, failure, mock_supabase, caplog):
+    file = tmp_path / "scan.pdf"
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(file)
+    boundary = dict(page_start=1, page_end=2 if failure == "bad_end" else 1, type="staff_report",
+                    title="Test", summary="Never substitute me for the source")
+    with patch("pipeline.ingestion.pdf_store.already_extracted", return_value=False), \
+         patch("pipeline.ingestion.pdf_store.publish", return_value=True) as publish, \
+         patch("pipeline.ingestion.pdf_extractor.detect_boundaries", return_value=(
+             [] if failure == "no_boundary" else [boundary])), \
+         patch("pipeline.ingestion.pdf_extractor.extract_content") as extract:
+        extract.return_value = "" if failure == "empty" else "## Report\n\nPublic source."
+        if failure == "provider":
+            extract.side_effect = RuntimeError("provider error")
+        if failure == "success":
+            result = extract_and_store_documents(file, 1, 100, mock_supabase)
+            assert result["sections_created"] == result["documents_extracted"] == 1
+            assert result["visual_review_pages"] == [(1, "empty")]
+            assert publish.called
+        else:
+            with pytest.raises(RuntimeError):
+                extract_and_store_documents(file, 1, 100, mock_supabase)
+            assert not publish.called
+        assert "visual/empty" in caplog.text
 
-    @patch("pipeline.ingestion.pdf_extractor.extract_content")
-    @patch("pipeline.ingestion.pdf_extractor.detect_boundaries")
-    def test_with_boundaries_creates_documents(self, mock_detect, mock_extract, mock_supabase):
-        mock_detect.return_value = [
-            {
-                "title": "Staff Report",
-                "type": "report",
-                "page_start": 1,
-                "page_end": 3,
-                "summary": "A staff report",
-                "key_facts": None,
-                "agenda_item": None,
-            }
-        ]
-        mock_extract.return_value = "## Background\n\nReport content here."
 
-        # Mock DB insertions
-        mock_supabase.table.return_value.execute.return_value = MagicMock(
-            data=[{"id": 50}]
-        )
-
-        stats = extract_and_store_documents(
-            "/tmp/test.pdf", 1, 100, mock_supabase
-        )
-        assert stats["boundaries_found"] == 1
-        assert stats["documents_extracted"] >= 1
-
-    @patch("pipeline.ingestion.pdf_extractor.detect_boundaries")
-    def test_provider_failure_raises(self, mock_detect, mock_supabase):
-        mock_detect.side_effect = Exception("Provider API Error")
-        with pytest.raises(Exception, match="Provider API Error"):
-            extract_and_store_documents("/tmp/test.pdf", 1, 100, mock_supabase)
-
-    @patch("pipeline.ingestion.pdf_extractor.extract_content")
-    @patch("pipeline.ingestion.pdf_extractor.detect_boundaries")
-    def test_summary_fallback_when_no_markdown(self, mock_detect, mock_extract, mock_supabase):
-        """When content extraction fails, a section is created from the summary."""
-        mock_detect.return_value = [
-            {
-                "title": "Brief Report",
-                "type": "report",
-                "page_start": 1,
-                "page_end": 1,
-                "summary": "This is a brief report summary.",
-                "key_facts": None,
-                "agenda_item": None,
-            }
-        ]
-        mock_extract.side_effect = Exception("Content extraction failed")
-
-        # Mock DB insertions
-        mock_supabase.table.return_value.execute.return_value = MagicMock(
-            data=[{"id": 50}]
-        )
-
-        stats = extract_and_store_documents(
-            "/tmp/test.pdf", 1, 100, mock_supabase
-        )
-        assert stats["boundaries_found"] == 1
-        assert stats["documents_extracted"] >= 1
-        # Section should be created from summary fallback
-        assert stats["sections_created"] >= 1
+def test_split_keeps_toc_once_and_short_final_chunk(tmp_path):
+    from pathlib import Path
+    from pipeline.ingestion.pdf_extractor import _split_large_pdf, _merge_chunk_boundaries
+    from pipeline.ingestion.pdf_validation import validate_partition
+    path = tmp_path / "package.pdf"
+    with fitz.open() as pdf:
+        for _ in range(10):
+            pdf.new_page()
+        pdf.save(path)
+    chunks = _split_large_pdf(str(path), max_pages=9)
+    try:
+        results = []
+        for chunk, offset in chunks:
+            with fitz.open(chunk) as pdf:
+                results.append(([dict(title="TOC", page_start=1, page_end=4),
+                                 dict(title="Report", page_start=5, page_end=len(pdf))], offset))
+        assert len(results) == 2
+        validate_partition(_merge_chunk_boundaries(results), 1, 10)
+    finally:
+        for chunk, _ in chunks:
+            if Path(chunk) != path:
+                Path(chunk).unlink()

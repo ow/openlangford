@@ -589,10 +589,6 @@ def run_job(supabase, job: dict):
                         {"video_url": source["video_url"]}
                     ).eq("id", ingested_meeting_id).execute()
                     print("  [+] Attached source video URL to public meeting.")
-                if not mark_source_meeting_ingested(
-                    supabase, int(ingested_meeting_id), source_meeting_id
-                ):
-                    print("  [i] Meeting has no content yet; leaving source status unchanged.")
             else:
                 print(
                     "  [i] No public meeting row was created; leaving source status unchanged."
@@ -605,11 +601,12 @@ def run_job(supabase, job: dict):
             extraction_result = archiver.extract_documents_for_meeting(
                 int(ingested_meeting_id),
                 force=bool(args.get("force_extract", False)),
+                include_minutes=ingestion_result is None and "Minutes" in expected_categories,
             )
-            if source_meeting_id and not extraction_result.get("incomplete_attachment_extraction"):
-                mark_source_meeting_ingested(
-                    supabase, int(ingested_meeting_id), source_meeting_id
-                )
+        if ingested_meeting_id and source_meeting_id:
+            # Do not acknowledge a cached meeting before validating its PDF
+            # extraction. HTML metadata and source-only refreshes are distinct.
+            mark_source_meeting_ingested(supabase, int(ingested_meeting_id), source_meeting_id)
 
         if not source_only_refresh:
             print("  [Stage] Generating embeddings for newly ingested content.")

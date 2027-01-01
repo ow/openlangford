@@ -176,7 +176,7 @@ def _split_large_pdf(pdf_path: str, max_pages: int = 500) -> list[tuple[str, int
         pages_to_take = min(max_pages - overlap_pages, total_pages - chunk_start)
         chunk_path = None
 
-        while pages_to_take >= 5:
+        while pages_to_take >= 1:
             chunk_end = chunk_start + pages_to_take
 
             new_doc = fitz.open()
@@ -218,12 +218,10 @@ def _split_large_pdf(pdf_path: str, max_pages: int = 500) -> list[tuple[str, int
             chunks.append((chunk_path, chunk_start))
             chunk_start += pages_to_take
         else:
-            # Could not create a small enough chunk — skip these pages
-            logger.warning(
-                "  Skipping pages %d-%d: cannot reduce below 50MB",
-                chunk_start + 1, chunk_start + pages_to_take,
-            )
-            chunk_start += pages_to_take
+            for tmp_path, _ in chunks:
+                os.unlink(tmp_path)
+            doc.close()
+            raise ai.AIResponseError(f"Cannot fit PDF page {chunk_start + 1} in a provider request")
 
     doc.close()
     logger.info("Split into %d chunks", len(chunks))
@@ -279,7 +277,7 @@ def _merge_chunk_boundaries(
             original_start = entry.get("page_start", 0)
             original_end = entry.get("page_end", 0)
 
-            if page_offset > 0 and original_start <= overlap_pages:
+            if page_offset > overlap_pages and original_start <= overlap_pages:
                 # This is a duplicate from the overlap — skip
                 continue
 
@@ -355,7 +353,10 @@ def _dedup_overlapping_boundaries(boundaries: list[dict]) -> list[dict]:
 
 def _pdf_boundaries(pdf_path: str) -> list[dict]:
     result = ai.pdf(pdf_path, BOUNDARY_PROMPT, stage="document", schema=DocumentBoundaries)
-    return boundaries_from_result(result)
+    bounds = boundaries_from_result(result)
+    if len(bounds) != len(result.documents):
+        raise ai.AIResponseError("Invalid boundary in provider PDF")
+    return bounds
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -385,7 +386,13 @@ def detect_boundaries(pdf_path: str) -> list[dict]:
         all_results = []
         try:
             for chunk_path, page_offset in chunks:
-                all_results.append((_pdf_boundaries(chunk_path), page_offset))
+                import fitz
+                from pipeline.ingestion.pdf_validation import validate_partition
+                with fitz.open(chunk_path) as chunk:
+                    size = len(chunk)
+                bounds = _dedup_overlapping_boundaries(sorted(_pdf_boundaries(chunk_path), key=lambda b: b["page_start"]))
+                validate_partition(bounds, 1, size)
+                all_results.append((bounds, page_offset))
         finally:
             for chunk_path, _ in chunks:
                 if chunk_path != pdf_path:

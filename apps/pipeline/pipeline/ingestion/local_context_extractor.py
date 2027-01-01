@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 
 from pipeline import ai
+from pipeline.ingestion.pdf_validation import IncompletePDF, validate_partition
 from pipeline.ingestion.pdf_extractor import (
     CONTENT_WITH_IMAGES_PROMPT,
     DocumentBoundaries,
@@ -46,7 +47,7 @@ Identify every distinct document in this PDF and return one entry in `documents`
 Rules:
 - type must be one of agenda, minutes, staff_report, delegation, correspondence, appendix, bylaw, presentation, form, other.
 - agenda_item is the agenda item number this document relates to, or null.
-- Page ranges must be precise and must not overlap.
+- Cover every shown page exactly once, including scans and blank pages. Do not overlap ranges.
 - Prefer granular child documents over one parent that spans many attachments.
 - If the PDF is a standalone agenda, minutes, or cover page, return one boundary covering the whole PDF.
 - Use quality flags to avoid over-trusting weak OCR-like pages, but still return best-effort ranges.
@@ -80,8 +81,8 @@ LOCAL PAGE/IMAGE CONTEXT:
 
 
 WINDOW_NOTE = """This PDF has {page_count} pages; you are shown pages {page_start}-{page_end} of it. Return only
-documents that start within these pages. If a document clearly runs past page {page_end}, give its true page_end
-when the text shows it; otherwise end it at page {page_end}.
+documents for this window. Cover every page exactly once, including blank pages and scans. End at page
+{page_end} even if a document continues. Do not infer the contents of unseen pages.
 
 """
 
@@ -114,23 +115,21 @@ def detect_boundaries_from_package(
         package_text = package_for_prompt(
             package, page_start=start, page_end=end, max_page_chars=max_page_chars, max_total_chars=max_total_chars,
         )
+        if "\n--- OMITTED ---\n" in package_text:
+            raise IncompletePDF(f"window {start}-{end} exceeds the prompt budget")
         if windows > 1 or end < n:
             package_text = WINDOW_NOTE.format(page_count=n, page_start=start, page_end=end) + package_text
         prompt = LOCAL_BOUNDARY_PROMPT.format(package_text=package_text)
         try:
             result = ai.json(prompt, stage="document", schema=DocumentBoundaries)
         except ai.AIError as exc:
-            if not found_all:
-                logger.warning("Local boundary detection failed (falling back to PDF read): %s", exc)
-                return []
-            logger.warning("Local boundary detection stopped at page %d of %d: %s", start - 1, n, exc)
-            break
-        found = sorted(
-            (b for b in boundaries_from_result(result) if start <= b["page_start"] <= end),
-            key=lambda b: b["page_start"],
-        )
-        for b in found:
-            b["page_end"] = min(b["page_end"], n)
+            # Never return a prefix or turn a failed text request into a paid PDF request.
+            raise IncompletePDF(f"boundary request failed on pages {start}-{end} of {n}") from exc
+        candidates = boundaries_from_result(result)
+        if len(candidates) != len(result.documents):
+            raise IncompletePDF(f"invalid boundary in window {start}-{end}")
+        found = _dedup_overlapping_boundaries(sorted(candidates, key=lambda b: b["page_start"]))
+        validate_partition(found, start, end)
         if end >= n:
             found_all.extend(found)
             break
@@ -146,7 +145,8 @@ def detect_boundaries_from_package(
         start = next_start
     if windows > 1:
         logger.info("Boundary detection took %d windows for %d pages of %s", windows, n, package.file_name)
-    return _dedup_overlapping_boundaries(found_all)
+    validate_partition(found_all, 1, n)
+    return found_all
 
 
 def extract_content_from_package(

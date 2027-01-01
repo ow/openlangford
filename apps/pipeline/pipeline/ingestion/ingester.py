@@ -974,13 +974,12 @@ class MeetingIngester:
                 if dry_run:
                     print(f"  [Dry Run] Document: {rel_path} ({category}, {page_count} pages)")
                 else:
-                    try:
-                        self.supabase.table("documents").upsert(
-                            doc_data, on_conflict="meeting_id,file_path"
-                        ).execute()
-                        doc_count += 1
-                    except Exception as e:
-                        print(f"  [!] Error ingesting document {rel_path}: {e}")
+                    # A changed PDF under the same path cannot inherit old
+                    # citations. Never overwrite a prior reviewed source here.
+                    self.supabase.table("documents").upsert(
+                        doc_data, on_conflict="meeting_id,file_path", ignore_duplicates=not is_html
+                    ).execute()
+                    doc_count += 1
 
         if doc_count > 0:
             print(f"  [+] Ingested {doc_count} documents")
@@ -988,73 +987,26 @@ class MeetingIngester:
         return doc_count
 
     def _ingest_document_sections(self, meeting_id, folder_path):
-        """Extract documents from PDFs using the AI + PyMuPDF pipeline.
-
-        For each document with a file_path (agenda PDFs), runs:
-        1. AI boundary detection (document boundaries, types, agenda links)
-        2. AI content extraction (markdown per document)
-        3. PyMuPDF image extraction + R2 upload
-        4. Section splitting and insertion
-
-        Falls back to PyMuPDF font-analysis chunker if AI extraction fails.
-        Skips documents that already have extracted_documents (idempotency).
-        """
+        """The extractor validates existing coverage too. Propagate failures to the worker."""
         from pipeline.ingestion.document_extractor import extract_and_store_documents
+        from pipeline.ingestion.pdf_validation import IncompletePDF
+        from pipeline.postgrest import paginate
 
-        # Fetch documents for this meeting
-        try:
-            docs_result = (
-                self.supabase.table("documents")
-                .select("id, title, file_path")
-                .eq("meeting_id", meeting_id)
-                .execute()
-            )
-        except Exception as e:
-            print(f"  [!] Error fetching documents for extraction: {e}")
-            return
-
-        if not docs_result.data:
-            return
-
-        for doc in docs_result.data:
-            if not doc.get("file_path"):
+        docs = paginate(lambda: self.supabase.table("documents").select("id,file_path")
+                        .eq("meeting_id", meeting_id).order("id"))
+        errors = []
+        for doc in docs:
+            path = doc.get("file_path") or ""
+            # Attachments have their own manifest, explicit item match and exclusions.
+            if not path.lower().endswith(".pdf") or path.split("/")[0] not in ("Agenda", "Minutes"):
                 continue
-            if not doc["file_path"].lower().endswith(".pdf"):
-                # HTML is an official decision source, not a PDF attachment packet.
-                continue
-
-            doc_id = doc["id"]
-            doc_title = doc.get("title") or "Untitled"
-
-            # Check idempotency: skip if extracted_documents already exist
             try:
-                existing = (
-                    self.supabase.table("extracted_documents")
-                    .select("id", count="exact")
-                    .eq("document_id", doc_id)
-                    .execute()
-                )
-                if existing.count and existing.count > 0:
-                    continue
-            except Exception:
-                pass  # Table might not exist yet; proceed anyway
-
-            # Resolve full PDF path
-            pdf_path = os.path.join(folder_path, doc["file_path"])
-            if not os.path.exists(pdf_path):
-                continue
-
-            # Extract documents using the AI pipeline (with fallback)
-            try:
-                stats = extract_and_store_documents(
-                    pdf_path, doc_id, meeting_id, self.supabase, self.municipality_id
-                )
-                print(
-                    f"  [+] Extracted {doc_title}: {stats['boundaries_found']} boundaries, "
-                    f"{stats['sections_created']} sections, {stats['images_extracted']} images"
-                )
-            except Exception as e:
-                print(f"  [!] Error extracting {doc_title}: {e}")
+                extract_and_store_documents(os.path.join(folder_path, path), doc["id"],
+                                            meeting_id, self.supabase, self.municipality_id)
+            except Exception as exc:
+                errors.append(f"PDF {doc['id']}: {exc}")
+        if errors:
+            raise IncompletePDF("; ".join(errors))
 
     def _speaker_alias_candidate_inventory(self, meeting_id, proposals):
         """Collect every spelling/candidate; no alias grants a named identity."""
@@ -1698,10 +1650,6 @@ class MeetingIngester:
 
         # 2b. Ingest PDF documents into documents table after the meeting is public-ready.
         self._ingest_documents(meeting_id, folder_path, dry_run)
-
-        # 2c. Chunk documents into sections (after documents are ingested)
-        if not dry_run:
-            self._ingest_document_sections(meeting_id, folder_path)
 
         # Initialize attendance modes
         self.local_attendance_modes = {}
@@ -2737,6 +2685,11 @@ class MeetingIngester:
         if not dry_run and not is_planned_meeting:
             from .matter_lifecycle import refresh_meeting_matter_lifecycles
             refresh_meeting_matter_lifecycles(self.supabase, meeting_id)
+
+        # Resolve document item numbers only once agenda rows exist. A
+        # ballot-only source refresh must not start new inference jobs.
+        if not dry_run and not canonical_cached_refresh:
+            self._ingest_document_sections(meeting_id, folder_path)
 
         # 7. Geocode agenda items with related_address but no geo data
         if refined.get("items") and not dry_run and not canonical_cached_refresh:

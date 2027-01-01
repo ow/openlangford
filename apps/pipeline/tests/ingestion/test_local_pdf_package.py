@@ -127,3 +127,35 @@ def test_boundary_detection_walks_a_long_package_in_windows(tmp_path, monkeypatc
     assert starts == sorted(starts) and len(starts) == len(set(starts))
     for a, b in zip(found, found[1:]):
         assert b["page_start"] > a["page_end"]  # no overlaps across windows
+
+
+@pytest.mark.parametrize("fault", ["error", "empty", "gap", "overlap", "overrun", "truncated", "invalid"])
+def test_late_window_is_all_or_nothing(tmp_path, monkeypatch, fault):
+    import re
+    from pipeline.ingestion.pdf_validation import IncompletePDF
+
+    package = _long_package(tmp_path, pages=30)
+    windows = []
+
+    def fake(prompt, *, stage, schema):
+        pages = [int(i) for i in re.findall(r"--- PAGE (\d+) ", prompt)]
+        lo, hi = min(pages), max(pages)
+        windows.append((lo, hi))
+        spans = [(lo, hi)]
+        if len(windows) == 2:
+            if fault == "error":
+                raise local_context_extractor.ai.AIError("late failure")
+            spans = {
+                "empty": [], "gap": [(lo, lo), (lo + 2, hi)],
+                "overlap": [(lo, lo + 1), (lo + 1, hi)],
+                "overrun": [(lo, package.page_count)], "truncated": [(lo, hi - 1)],
+                "invalid": [(lo, hi), (0, 0)],
+            }[fault]
+        return schema.model_validate({"documents": [dict(
+            page_start=a, page_end=b, title="test", type="agenda", agenda_item=None, summary="", key_facts=[]
+        ) for a,b in spans]})
+
+    monkeypatch.setattr(local_context_extractor.ai, "json", fake)
+    with pytest.raises(IncompletePDF):
+        local_context_extractor.detect_boundaries_from_package(package, max_page_chars=400, max_total_chars=1800)
+    assert len(windows) == 2

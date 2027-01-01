@@ -282,7 +282,7 @@ class TestBackfillProgress:
             progress = archiver._load_backfill_progress()
         assert len(progress["processed_meeting_ids"]) == 3
 
-    def test_force_clears_progress(self, mock_orchestrator_deps, tmp_path):
+    def test_force_ignores_but_preserves_progress(self, mock_orchestrator_deps, tmp_path):
         from pipeline.orchestrator import Archiver
         archiver = Archiver(municipality=_make_municipality())
 
@@ -297,7 +297,7 @@ class TestBackfillProgress:
         with patch("pipeline.orchestrator.BACKFILL_PROGRESS_FILE", str(progress_file)):
             progress = archiver._load_backfill_progress(force=True)
         assert progress["processed_meeting_ids"] == []
-        assert not progress_file.exists()
+        assert json.loads(progress_file.read_text())["processed_meeting_ids"] == [1, 2, 3]
 
     def test_save_and_reload_progress(self, mock_orchestrator_deps, tmp_path):
         from pipeline.orchestrator import Archiver
