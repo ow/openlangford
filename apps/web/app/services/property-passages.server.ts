@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { decisionBlocks } from "./record-decisions.server";
+import { blockClaims, decisionBlocks, instruments, motionClaims, recordTitle, tidy } from "./record-decisions.server";
 
 export const PropertyCitations = z.array(z.string()).describe(
   "Exact IDs from [cite ID] labels for all primary passages that together establish a supported statement; otherwise [].",
@@ -7,30 +7,35 @@ export const PropertyCitations = z.array(z.string()).describe(
 
 export type Passage = {
   ref: string; selector?: string; heading: string; record: string; quote: string;
+  meetingId?: number;
+  /** Additional primary text identifying a short, numbered vote. Never supplies a result. */
+  identity?: { selector: string; heading: string; passage: string }[];
   /** Actual item titles/motion rows linked to this section at its meeting.
    * Only the conflict rule uses them; they are never proof or the passage's heading. */
   conflictRecords?: string[];
 };
 export type PropertyPassages = Map<string, Map<string, Passage>>;
 
-export const withoutPassageLabels = (text: string) => text.replace(/\[cite (?:motion|section):\d+(?:\/\d+)?\]/g, "");
+export const withoutPassageLabels = (text: string) => text.replace(/\[(?:cite|end) (?:motion|section):\d+(?:\/\d+)?\]/g, "");
 
 /** Give the verifier a handle on an actual primary passage, not on its own transcription.
  * Keep the motion with its printed result. In minutes put a break AFTER each outcome so
  * a vote from the next motion cannot supply the result. All of the text still goes to the
  * verifier; selection is by the model, not keyword matching or a list of preferred votes. */
-export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = []): string {
+export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = [], meetingId?: number): string {
   if (!index || !text) return text;
   const motion = ref.startsWith("motion:");
   const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
   const add = (id: string, quote: string) => {
     const previous = index.get(id);
-    const same = previous?.ref === ref && previous.heading === heading && previous.record === record && previous.quote === quote;
+    const same = previous?.ref === ref && previous.meetingId === meetingId && previous.heading === heading && previous.record === record && previous.quote === quote;
     const linked = [...new Set([...(same ? previous.conflictRecords ?? [] : []), ...conflictRecords])];
-    index.set(id, { ref, selector: id, heading, record, quote, ...(linked.length ? { conflictRecords: linked } : {}) });
-    return `[cite ${id}]`;
+    index.set(id, { ref, selector: id, heading, record, quote, meetingId, ...(linked.length ? { conflictRecords: linked } : {}) });
+    // The id used to follow a motion but precede a section. In consecutive
+    // votes that made the *next* selector look like the previous vote's ID.
+    return `[cite ${id}] ${motion ? "MOTION: " : ""}${quote} [end ${id}]`;
   };
-  if (motion) return text + " " + add(ref, text);
+  if (motion) return add(ref, text);
   const parts: string[] = [];
   let start = 0;
   for (const block of decisionBlocks(text)) {
@@ -50,40 +55,123 @@ export function markPassages(index: Map<string, Passage> | undefined, ref: strin
     parts.push(...chunks);
   } else if (tail.length) parts.push(tail);
   return parts.map((span, i) => span.trim().length < 10 ? span :
-    add(ref + "/" + (i + 1), span.trim()) + " " + span).join(" ");
+    add(ref + "/" + (i + 1), span.trim())).join(" ");
 }
+
+/** A bare "adopt Bylaw No. 1661" is a decision, but the subject is missing.
+ * Keep the selected vote intact. Add only identifying words from that proposal:
+ * its own unambiguous minutes heading over the identical motion and result, or
+ * a carried clause naming the identical numbered, quoted bylaw title. Never
+ * infer subject from a nearby vote, reused address or the topic's name. */
+function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["identity"] {
+  if (!vote.ref.startsWith("motion:") || !vote.meetingId) return;
+  const [words, rest] = vote.quote.split(" | RESULT: ");
+  const result = rest?.split(" | ")[0];
+  const title = recordTitle(vote.heading);
+  const names = instruments(words);
+  const name = names[0];
+  if (!title || !result || names.length !== 1 || !name.startsWith("Bylaw ") ||
+      instruments(title).join() !== name || !motionClaims(words, result, title)
+        .some(c => c.decided && (c.kind === "adopted" || c.kind === "reading"))) return;
+  const quotedTitle = (text: string) => text.match(/["“]([^"”]{20,})["”]/)?.[1];
+  const exactTitle = quotedTitle(title);
+  const headings: NonNullable<Passage["identity"]> = [];
+  const subjects: NonNullable<Passage["identity"]> = [];
+  for (const p of own.values()) {
+    if (!p.selector || !p.meetingId || !/^SECTION \d+ \([^)]+\): Unattached minutes /.test(p.heading) ||
+        !p.quote.includes(name.slice("Bylaw ".length))) continue;
+    const blocks = decisionBlocks(p.quote);
+    if (blocks.length !== 1 || !blocks[0].body) continue;
+    const block = blocks[0];
+    // Multiple occurrences of the same motion, different files, or a
+    // conflicting heading are not an unambiguous identity match.
+    const claims = blockClaims(block).filter(c => c.instruments.includes(name));
+    if (claims.length !== 1 || !claims[0].decided || claims[0].instruments.length !== 1) continue;
+    if (p.meetingId === vote.meetingId && result === block.result && tidy(block.body) === tidy(words) &&
+        block.heading?.bylaws.join() === name && instruments(p.quote).join() === name) {
+      headings.push({ selector: p.selector, heading: p.heading, passage: p.quote });
+    } else if (exactTitle && instruments(exactTitle).join() === name &&
+        (!block.heading?.bylaws.length || block.heading.bylaws.includes(name)) &&
+        claims[0].kind === "reading" && quotedTitle(claims[0].quote) === exactTitle &&
+        p.quote.includes(claims[0].quote)) {
+      // A resolution can cover multiple files. Supply only the exact operative
+      // clause naming this bylaw, not a sibling clause or an omnibus heading.
+      subjects.push({ selector: p.selector, heading: p.heading, passage: claims[0].quote });
+    }
+  }
+  return [...(headings.length === 1 ? headings : []), ...(subjects.length === 1 ? subjects : [])];
+}
+
+export type SelectionIssue = { selector: string; reason: "unknown" | "out_of_scope" | "ambiguous" | "invalid_format" };
 
 /** A named passage must come from one of the claim's own records. Do not salvage half
  * of a compound citation when any part is unknown, ambiguous or out of scope. */
-export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[]): Passage[] {
+export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[], reject?: (issue: SelectionIssue) => void): Passage[] {
   const result: Passage[] = [];
-  for (const id of new Set(ids.map(id => id.trim().replace(/^\[cite ([^\]]+)\]$/, "$1")))) {
+  // Some responses pack multiple labelled selectors into one array element.
+  // Split only explicit lists. Stray prose or an unknown ID rejects the entire set.
+  const selectors = ids.flatMap(splitSelectors);
+  for (const id of new Set(selectors)) {
     const hits = [...index].flatMap(([key, values]) => {
       const found = values.get(id);
       return found ? [{ key, found }] : [];
     });
     // The same source can appear in several proposal contexts: its primary
     // text/provenance (not the enclosing context) determines identity.
-    const identity = (p: Passage) => JSON.stringify([p.ref, p.quote, p.heading, p.record]);
+    const identity = (p: Passage) => JSON.stringify([p.ref, p.meetingId, p.quote, p.heading, p.record]);
     const unique = new Map(hits.filter(h => !context || h.key === context).map(({found}) => [identity(found), found]));
-    if (unique.size !== 1) return [];
+    if (unique.size !== 1) {
+      const identifier = /^(?:section|item|motion|source|bylaw):\d{1,12}(?:\/\d{1,8})?$/.test(id);
+      reject?.({ selector: identifier ? id : "(malformed)", reason: !identifier ? "invalid_format" :
+        unique.size ? "ambiguous" : hits.length ? "out_of_scope" : "unknown" });
+      return [];
+    }
     const [key, passage] = [...unique.entries()][0];
     // A copy in another context still describes the same physical section.
     // Keep its genuine same-meeting conflicts as vetoes, never as evidence
     // for the selected context. A clean alias cannot hide the disputed vote.
-    const conflictRecords = [...new Set(hits.filter(h => identity(h.found) === key)
-      .flatMap(h => h.found.conflictRecords ?? []))];
-    result.push({ ...passage, ...(conflictRecords.length ? { conflictRecords } : {}) });
+    const conflictRecords = new Set(hits.filter(h => identity(h.found) === key)
+      .flatMap(h => h.found.conflictRecords ?? []));
+    const owners = hits.filter(h => (!context || h.key === context) && identity(h.found) === key);
+    const own = owners.length === 1 ? index.get(owners[0].key) : undefined;
+    const details = own && motionIdentity(passage, own);
+    // A matching minutes heading used for context is still subject to
+    // the record-conflict rule, including its aliases in other proposals.
+    for (const detail of details ?? []) {
+      const source = own!.get(detail.selector)!;
+      conflictRecords.add(source.record);
+      for (const scope of index.values()) {
+        const copy = scope.get(detail.selector);
+        if (copy && identity(copy) === identity(source))
+          for (const record of copy.conflictRecords ?? []) conflictRecords.add(record);
+      }
+    }
+    result.push({ ...passage, ...(details?.length ? { identity: details } : {}),
+      ...(conflictRecords.size ? { conflictRecords: [...conflictRecords] } : {}) });
   }
   return result;
+}
+
+function splitSelectors(value: string): string[] {
+  return value.trim().replace(/\[cite ([^\]]+)\]/g, "$1").split(/[,;\s]+/);
 }
 
 /** During research some models put [cite ...] labels in the single-record ref
  * instead. Accept only an explicit list of selectors. Never mine an explanation,
  * silently drop unknown IDs, or turn ordinary record refs into made-up spans. */
-export function researchSelectors(finding: { citations?: string[]; ref: string | null }): string[] | undefined {
-  if (finding.citations?.length) return finding.citations;
+export function researchSelectors(finding: { citations?: string[]; ref: string | null; quote?: string | null }): string[] | undefined {
   const ref = finding.ref?.trim();
+  if (finding.citations?.length) {
+    const selectors = finding.citations.flatMap(splitSelectors);
+    // A redundant parent section is unambiguous when the exact child is
+    // present. Never let a citations array hide a second, conflicting ref.
+    if (ref) for (const extra of splitSelectors(ref)) {
+      if (/^section:\d+$/.test(extra) && selectors.some(s => s.startsWith(extra + "/"))) continue;
+      selectors.push(extra);
+    }
+    return selectors;
+  }
+  if (!finding.quote && ref && /^motion:\d+$/.test(ref)) return [ref];
   if (!ref || !(/\bcite\s|section:\d+\//.test(ref) || /^motion:\d+[,;\s]+motion:/.test(ref))) return;
-  return ref.replace(/\[cite ([^\]]+)\]/g, "$1").split(/[;,\s]+/).filter(id => id !== "cite");
+  return splitSelectors(ref.replace(/^cite\s+/, ""));
 }

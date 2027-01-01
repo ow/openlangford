@@ -10,6 +10,11 @@ import type { Suggestion } from "./page-links.server";
  * keeps) or a 👎.
  */
 
+/** Visible words in a timeline quotation. The renderer strips image annotations
+ * and Markdown table/heading marks; use the same projection to locate its source. */
+export const excerptText = (text: string) =>
+  text.replace(/\[Image[^\]]*\]/gi, " ").replace(/[#|*]/g, " ").replace(/\s+/g, " ").trim();
+
 const TYPE_FORMS: Record<string, string[]> = {
   highway: ["highway", "hwy"], road: ["road", "rd"], avenue: ["avenue", "ave"], drive: ["drive", "dr"], street: ["street", "st"],
   place: ["place", "pl"], crescent: ["crescent", "cres"], court: ["court", "crt", "ct"], parkway: ["parkway", "pkwy"],

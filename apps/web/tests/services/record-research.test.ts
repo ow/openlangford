@@ -161,3 +161,18 @@ it.each(["disabled", "embedding failed", "no vector", "empty", "RPC error", "RPC
     expect(errors).toBe(["disabled", "empty"].includes(scenario) ? 0 : ["embedding failed", "no vector"].includes(scenario) ? 1 : 2);
   } finally { setAiClientForTesting(null); }
 });
+
+it.each(["fixed", "still wrong", "out of turns"])("allows one in-budget property selector repair: %s", async scenario => {
+  const db = createClient("https://test.supabase.co", "key", {global:{fetch:async()=>Response.json([])}});
+  const prompts: string[] = [];
+  const answer = await runWithAiRequestContext({ staffStudio: { local: async ({prompt}: any) => {
+    prompts.push(prompt);
+    const citations = prompts.length === 2 && scenario === "fixed" ? ["section:9191/3"] : ["section:9191/4"];
+    const finding = { verdict:"supported", citations, quote:null, ref:null, explanation:"A vote." };
+    return {text:JSON.stringify({thought:"",actions:[],finding}),inputTokens:1,outputTokens:1};
+  }}}, () => research(db,"Is this correct?", "", scenario === "out of turns" ? 0 : 6, undefined, undefined, undefined,
+    {labelledPassages:true, selectionError:() => "Wrong file."}));
+  expect(prompts).toHaveLength(scenario === "out of turns" ? 1 : 2);
+  if (prompts.length === 2) expect(prompts[1]).toContain("CITATION CHECK: Wrong file.");
+  expect(answer.citations).toEqual([scenario === "fixed" ? "section:9191/3" : "section:9191/4"]);
+});

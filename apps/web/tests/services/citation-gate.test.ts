@@ -295,3 +295,52 @@ it("matches the decisive motion's identity before identical wording for every re
   }
   for (const id of ["legacy", "unbacked", "judge-rejects"]) expect(results.get(id)).toBe("does_not_state");
 });
+
+it("separates a carried direction from a proposed reading without allowing the reading", async () => {
+  const heading = "ITEM 2711 (2025-03-03): Development fees";
+  const direction = "THAT Council: 1. Consider first, second, and third readings to Bylaw Nos. 2120, 2121, 2122 and 2125; AND 2. Direct staff to: a) Bring forward an amended fee schedule. b) Engage a consultant. | RESULT: CARRIED";
+  const conditions = "That Council: 1. Consider first reading to Bylaw Nos. 1641 and 1642 as presented; 2. Require the applicant to enter into a contract to construct the trail. | RESULT: CARRIED";
+  const question = (id: string, headline: string, quote: string) => ({
+    id, property: true, claim: "Timeline: Passed · " + headline, subject: "Passed · " + headline, relation:"supports" as const,
+    record:"", quote:null, parts:[{ ref:"motion:1743", heading, quote, record:heading + "\n  MOTION: " + quote }],
+  });
+  const withMinutes = (id:string, words:string, meetingId:number) => {
+    const q = question(id,"Council requested revised fees",direction);
+    const minutes = "MOVED BY: A SECONDED: B " + words.split(" |")[0] + " Motion CARRIED";
+    return {...q,parts:[{...q.parts[0],meetingId:164},
+      {ref:"section:13013",heading:"SECTION 13013 (2025-03-03): Unattached minutes",meetingId,quote:minutes,record:minutes}]};
+  };
+  json.mockReset().mockResolvedValue({data:{verdicts:["fees","conditions","same"].map(id=>({id,verdict:"states"}))}});
+  const requests = "Council requested revised permit-change fees and a consultant review";
+  const results = await checkCitations([
+    question("fees", requests, direction), question("conditions", "Council set conditions for development", conditions),
+    question("stage", requests + " and gave three readings", direction),
+    question("adopted", "Council set conditions and adopted the bylaw", conditions),
+    question("proposal", requests, direction.split(";")[0] + " | RESULT: CARRIED"),
+    question("defeated", requests, direction.replace("CARRIED", "DEFEATED")),
+    withMinutes("same",direction,164), withMinutes("other",direction,165), withMinutes("different",conditions,164),
+  ]);
+  expect(Object.fromEntries(results)).toEqual({fees:"states", conditions:"states", stage:"only_proposes", adopted:"only_proposes", proposal:"only_proposes", defeated:"only_proposes",
+    same:"states",other:"only_proposes",different:"only_proposes"});
+  expect(JSON.parse(json.mock.calls[0][0].prompt.split("CASES\n")[1]).map((q: any)=>q.id)).toEqual(["fees","conditions","same"]);
+});
+
+it("keeps a genuine same-vote record conflict even on a heading recovered as identity context", async () => {
+  const { markPassages, citedPassages } = await import("../../app/services/property-passages.server");
+  const scope = new Map(), alias = new Map();
+  const index = new Map([["one", scope], ["two", alias]]);
+  const vote = "That Council adopt Bylaw No. 1661.";
+  const heading = "SECTION 9191 (2016-12-05): Unattached minutes of Regular Council";
+  const minutes = "BYLAW NO. 1661 (ADOPTION) MOVED BY: A SECONDED: B " + vote + " CARRIED";
+  markPassages(scope,"motion:1277","ITEM 2006 (2016-12-05): Bylaw No. 1661",vote + " | RESULT: CARRIED",[],127);
+  markPassages(scope,"section:9191",heading,minutes,[],127);
+  const disputed = "ITEM 2007 (2016-12-05): Bylaw No. 1661 (FIRST READING)\n  MOTION: " + vote + " | RESULT: CARRIED";
+  markPassages(alias,"section:9191",heading,minutes,[disputed],127);
+  const parts = citedPassages(index,"one",["motion:1277"]);
+  expect(parts[0].identity?.[0].selector).toBe("section:9191/1");
+  json.mockReset().mockResolvedValue({ data: {verdicts:[{id:"adoption",verdict:"states"}]} });
+  const result = await checkCitations([{ id:"adoption", claim:"Council adopted Bylaw No. 1661.", property:true,
+    relation:"supports", quote:null, record:"", parts }]);
+  expect(result.get("adoption")).toBe("does_not_state");
+  expect(json).not.toHaveBeenCalled();
+});
