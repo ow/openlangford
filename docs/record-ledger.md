@@ -2,7 +2,7 @@
 
 A bylaw's adoption can sit in minutes filed under no agenda item, or under another Matter, and the site then says a project is undecided. The ledger reads every decision from the record with rules, no model, and ties it to a bylaw or permit number. A Matter shows a decision only when it names that number. A shared address is a lead for a person, never a transfer.
 
-The census is read-only and makes no model call. Nothing here writes to the database, publishes or edits a page.
+Nothing here is on by default. The census is read-only. Writes need two switches. No command publishes or edits a page.
 
 ## Run the census
 
@@ -45,7 +45,7 @@ uv run python -m pipeline.ledger census --whole-minutes --inventory ../../resear
 
 * One motion becomes one claim per clause: proposed, reading, adopted, rescinded, repealed, issued, renewed, or a condition.
 * A claim is `decided` only when the motion carried, the clause is not a proposal ("consider adopting", "be brought forward") and no condition is attached. A condition is its own claim and cites its own words.
-* Dates keep their kind: `proposed`, `carried`, `defeated`, or `signed` (a date printed on the bylaw copy). No rule derives an `effective` date: the record rarely states it, so it stays empty until a source does.
+* Dates keep their kind: `proposed`, `carried`, `defeated`, or `signed` (a date printed on the bylaw copy). `effective` exists in the schema and no rule derives it: the record rarely states it, so it stays empty until a source does.
 * City-wide bylaws a motion amends (the Zoning Bylaw, the OCP) are never the instrument.
 * An amending bylaw's title names its parent first ("Elections Bylaw No. 1819, Amendment No. 2, Bylaw No. 2267"). Only the amending bylaw is the instrument. A bylaw number under three digits is a series or amendment number and is never one.
 * Consent to another body's bylaw ("consent to the CRD Board adopting Bylaw No. 4719") is kind `consent`. It is never an adoption by Council.
@@ -57,10 +57,75 @@ uv run python -m pipeline.ledger census --whole-minutes --inventory ../../resear
 * An outcome is recognised by how it is printed: upper case (`CARRIED.`), mixed case after "Motion", mixed case in bold (`**Carried.**`, the Markdown minutes of 2013 to 2016), or mixed case alone on its line. The same word inside a sentence is never an outcome.
 * Rules never infer an outcome from a later step, never pick between two Matters, and never read an address as identity.
 
+## The stored ledger
+
+Migration `supabase/migrations/20270101020000_record_ledger.sql` adds `record_claims`, `record_claim_instruments`, `matter_instruments`, `record_link_candidates`, four views and the function `record_rule_version()`. The tables have row level security on and no policy. Nothing is granted to `anon` or `authenticated`, and the views run as the reader, so a mistaken grant still returns no rows. Nothing is public and no page reads any of it.
+
+```bash
+# Read only: what is stored, how much of it counts now and why not, and which meetings to rebuild.
+uv run python -m pipeline.ledger status
+# Plan only: prints what would change for these meetings.
+uv run python -m pipeline.ledger rebuild --meeting 193 248 --bylaws
+# Write it.
+RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger rebuild --meeting 193 248 --bylaws --apply
+```
+
+A rebuild must name its meetings. There is no rebuild of everything. It replaces derived rows for that scope, changes nothing outside it, changes nothing when run twice, and never touches a link an editor accepted. Claims are written only from the database, never from a fixture or an inventory.
+
+**A stored claim is a copy, checked on every read.** Nothing waits for a rebuild, a trigger or a job. `record_claims_current` gives each claim a `stale_reason`, and only a claim without one counts:
+
+| `stale_reason` | What changed since the claim was derived |
+| --- | --- |
+| `source_changed` | The motion, minutes section or bylaw text; the agenda item title a motion was read under; a bylaw copy's number |
+| `meeting_changed` | The meeting the motion or minutes are filed under |
+| `meeting_date_changed` | That meeting's date |
+| `not_minutes` | The document holding the section is no longer minutes |
+| `source_missing` | The minutes section's document is gone. A claim whose own motion, section or bylaw row is deleted is deleted with it |
+| `rule_version` | The rules. The claim was derived by rules other than the ones the database trusts |
+
+A Matter's link to a bylaw or permit is checked the same way in `matter_instruments_current`:
+
+| `stale_reason` | Meaning |
+| --- | --- |
+| `matter_text_changed` | The Matter's identifier or title is not what the link was made from. This holds for a link an editor accepted too: it is pinned to the Matter as it read at acceptance |
+| `matter_merged`, `matter_hidden` | The Matter was merged away or hidden |
+| `decision_not_in_force` | An editor's row whose candidate is not `accepted` now |
+
+`matter_record_claims` joins only current links to current claims. So a corrected meeting date, a renumbered bylaw copy, an edited motion, or a Matter given another bylaw number stops showing the old evidence at once. A rebuild of the meetings `status` lists then stores the corrected reading.
+
+**A title's parent bylaw is not the Matter's bylaw.** "Road Regulation Bylaw No. 2021, Amendment No. 1, Bylaw No. 2025" links the Matter to Bylaw 2025 only. An identifier is taken as written.
+
+**Older rules are not trusted.** `record_rule_version()` names the one rule version whose claims count (`legislative-decisions-v4`). A claim stored under another version is `rule_version` stale. A checkout whose rules differ from the database may plan and is refused on `--apply`. Changing the rules therefore ships as a new migration that replaces the function, and every stored claim stops counting until its meeting is rebuilt. A test fails when the function and `RULE_VERSION` in the code disagree.
+
+**The stored view is the census, stored.** Tests compare `record_claims_read` with the census row for row on the review cases: section 42125 (Bylaw 1561 stands under its own heading; the heading for Bylaw 1576 over the same motion proves nothing for 1576), motions 8283 and 8288 filed under one item (each supports only the bylaw it names), Bylaw 1891 adopted only in unattached section 11654, and 988 McCallum Road, where the notice for TUP26-0007 and the issuance of TUP20-0006 stay apart inside one Matter.
+
+**One step recorded twice.** When a heading contradicts one record of a step, the other record of it at the same meeting is contested as well. The store keeps `conflict` only on the claim whose own heading or item title caused it. `record_claims_read` works out the contest on read, so it ends when the record that caused it changes. `matter_record_claims.other_adoption_dates` lists any other date a clean adoption of the same bylaw is recorded on; while it is not empty, no row settles the date.
+
+**Conflicts.** A signed date that differs from the minutes is kept as two claims with two sources. Nothing picks a winner. A step whose heading in the minutes contradicts its motion is stored with `conflict` set and `decided` false, and the table refuses a conflicted claim marked decided. Consent to another body's bylaw is stored as kind `consent`.
+
+**Cost.** Measured on a local Postgres 17 with synthetic rows at about production size (756 meetings, 9,072 motions, 7,560 sections, 2,792 Matters, 21,824 claims, 10 MB for the ledger tables): one Matter's claims 3 to 8 ms, one bylaw's claims under 1 ms, every Matter's claims 216 ms, `status` about 0.7 s, planning every meeting 5 s. The staleness check hashes each source row a query touches, so a reader should ask by Matter or by bylaw, as the investigator tools do, and not scan the whole view per request. These numbers are from synthetic text; production sections are longer and the hash cost grows with their length.
+
+**Held.** This migration is not to be merged until a hand check of a production census sample holds (see Rollout order). It adds tables, views and one function, and changes no existing table. If `main` gains a migration with a later timestamp first, give this file a new timestamp before merging: the migrations check fails the pull request until then, and the tests find the file by name.
+
 ## Aliases and links are proposals
 
-* The census lists address aliases (`properties.suffix_pairs`, with a `proposed_alias` only where the City's street list has one type for that street name) and Matter-to-bylaw links (`continuation_candidates.proposed`). They are leads. Nothing acts on them.
-* An alias is merged by the existing `merge_address` fix, which an editor approves on the page. Merging two address rows never merges their Matters.
+```bash
+uv run python -m pipeline.ledger candidates --output /tmp/candidates.json          # plan
+RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger candidates --apply        # queue them
+# Accepting names the evidence you read: the candidate's premise_hash, 12 characters or more.
+RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger decide --id 12 --accept --premise 3f9c1a7be210 --by owen --apply
+RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger decide --id 13 --reject --by owen --apply
+RECORD_LEDGER_WRITES=1 uv run python -m pipeline.ledger revert --id 12 --by owen --apply
+```
+
+* Each candidate stores its premise in `evidence.premise`: for a link, the Matter's identifier and title, the bylaw, the Matter that owns it, how the sites match and the bylaw's first decision; for an alias, both address rows and the street list's types. `premise_hash` is its fingerprint. A Matter's last-seen date and the other Matters on the lot are shown to the reviewer and are not part of the premise.
+* Accepting is refused unless the premise is the one the reviewer read and the one the record supports now. `decide --accept` runs the census again at that moment. If the census no longer proposes the candidate, or proposes it on another premise, nothing is written, whether or not `candidates --apply` ran in between. An old fingerprint cannot be replayed after the queue is refreshed.
+* Accepting a `matter_instrument` candidate adds one `editor` row to `matter_instruments`, pinned to the Matter's identifier and title. The Matter then shows that instrument's decisions through the view. No motion, item or Matter is moved or merged.
+* Accepting a `property_alias` candidate records the judgement only. The merge itself is the existing `merge_address` fix, which an editor approves on the page.
+* `candidates --apply` brings the queue in line with the census. A pending lead the census no longer proposes is `withdrawn` and cannot be accepted; it returns to pending if it is proposed again. A pending lead's evidence and premise are refreshed.
+* An accepted lead stands while the census still derives the premise it was accepted on. When the premise changes or the lead is no longer proposed, the run sets the acceptance aside: the link is removed, the journal keeps the acceptance and records `set_aside` with the premise accepted and the premise now, and the lead returns to pending or is withdrawn. It is never accepted again without an editor, also when the correction is taken back. Before that run, the view already ignores the link when the Matter's text changed, and the re-dated or edited claims when the bylaw's record changed.
+* A rejected lead is never changed.
+* Every decision, set-aside and revert is appended to the candidate's `journal`. `revert` removes exactly the row acceptance added and returns the lead to pending.
 * `merge_address` is unchanged from `main`. An earlier revision of this work journalled the merge and gave the fix agent an `unmerge_address` action. Both were removed: the undo matched a note such as "do not unmerge", did not tie the request to one alias, and replayed its journal in separate writes that could fail half way and still report success. An undo needs one database transaction for the merge and one for the undo, and an editor's authorization that names the alias. Until that exists a wrong merge is corrected by hand.
 
 ## The investigator
@@ -71,7 +136,7 @@ uv run python -m pipeline.ledger census --whole-minutes --inventory ../../resear
 * A finding keeps the citations that were verified. One failed citation leaves the run incomplete; it no longer discards an adoption proved on its own (2148/2150 Millstream, Bylaw 1719).
 * A condition the quote does not prove is stripped from the claim, kept as an open lead, and the run is marked incomplete. The adoption itself stands on its own quote.
 * Two tools were added. `decisions(identifier)` returns every rule-read decision on a bylaw or permit across all minutes, including sections filed under no item. `site(topic)` returns other Matters at the same lot or at the same number on a street of another type, labelled as leads. The investigator is still free to search and read anything else.
-* Both tools read the source text each time, so they need no stored table or backfill and cannot be stale.
+* Both tools read the source text each time, so they need neither the migration nor a backfill and cannot be stale.
 
 ## Address pages in the quick check
 
@@ -120,8 +185,10 @@ Minutes that name two items of one meeting are printed once and pointed to from 
 ## Rollout order
 
 1. Run the census on production and send back `.summary`, `.unattached_minutes.totals` and `.review_sample`. Hand-check the samples.
-2. Only if the samples hold: store the claims in Postgres and queue the candidates for review. That is a separate change with its own migration, held back until step 1.
-3. Only then consider a reader on the site or in the toolbar. None exists yet.
+2. If the samples hold, merge the migration (it applies on merge to `main`; it adds tables, views and one function). `apps/web/app/lib/database.types.ts` is generated from production, so it gains these tables only after the migration applies; the types workflow then opens that change. No web code reads them, so nothing fails to compile in between.
+3. Rebuild a handful of named meetings with the flag, starting with the known cases, compare `matter_record_claims` with the pages, and run `status`.
+4. Queue candidates, decide them by hand.
+5. Only then consider a reader on the site or in the toolbar. None exists yet.
 
 ### Where step 1 stands
 
@@ -209,7 +276,7 @@ SELECT count(*) FILTER (WHERE full_text ~* '\madopted\M'), count(*) FILTER (WHER
 
 ## Not built
 
-* Claims are not stored, so no page or toolbar reads them. Per-finding context in the toolbar depends on steps 1 and 2.
-* No queue for alias and link candidates; they are rows in the census report.
+* No page or toolbar reads the stored claims yet. Per-finding context in the toolbar depends on step 1 to 3.
+* No web queue for candidates; review is the command line above.
 * Permits issued by staff under delegation, and effective dates, have no rule.
 * No web news or discovery. `sources` and `source_links` are untouched apart from moving with an address merge, as before.

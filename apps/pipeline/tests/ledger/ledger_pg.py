@@ -14,6 +14,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 MIGRATIONS = ROOT / "supabase/migrations"
+# Found by name, so giving the file a later timestamp before it merges needs no other change.
+LEDGER_MIGRATION = next(MIGRATIONS.glob("*_record_ledger.sql"))
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/ledger/pre_correction_corpus.json"
 TABLES = ("municipalities", "meetings", "agenda_items", "motions", "documents", "document_sections", "matters", "bylaws",
           "properties", "property_links")
