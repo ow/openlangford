@@ -5,7 +5,8 @@
     uv run python -m pipeline.ledger census --inventory ../../research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json
 
 ``census`` opens a read-only transaction on DATABASE_URL and writes nothing to the database.
-See docs/record-ledger.md.
+``rebuild``, ``candidates``, ``decide`` and ``revert`` are documented in docs/record-ledger.md; they
+only plan unless both --apply and RECORD_LEDGER_WRITES=1 are given.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ def _corpus(args) -> dict:
     from pipeline.db import connect
     connection = connect()
     try:
-        return load_database(connection, args.municipality_id)
+        return load_database(connection, args.municipality_id, meeting_ids=getattr(args, "meeting", None))
     finally:
         connection.close()
 
@@ -65,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("--seed", type=int, default=20270101, help="Seed for the hand-check samples")
     sub.add_argument("--sample", type=int, default=40)
     sub.set_defaults(run=census)
+
+    from pipeline.ledger import store
+    store.add_commands(commands, source, _corpus, _write)
 
     args = parser.parse_args(argv)
     return args.run(args)
