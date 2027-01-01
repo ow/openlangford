@@ -19,7 +19,10 @@ The same command reads the fixture or the parser inventory without a database:
 ```bash
 uv run python -m pipeline.ledger census --fixture tests/fixtures/ledger/pre_correction_corpus.json --today 2027-01-01
 uv run python -m pipeline.ledger census --inventory ../../research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json
+uv run python -m pipeline.ledger census --whole-minutes --inventory ../../research/data-integrity/2026-10-18/canonical-official-motion-inventory-v2.json
 ```
+
+`--whole-minutes` joins each document's blocks in the inventory, which puts every heading back over its motion. Use it to see the heading lists on the repository's own text.
 
 ### What the report separates
 
@@ -29,6 +32,7 @@ uv run python -m pipeline.ledger census --inventory ../../research/data-integrit
 | `ambiguous_owner` | Two or more live Matters name the adopted bylaw. | An editor decides which Matter owns it. |
 | `guarded` | Wording a careless reader takes for adoption and the rules did not count: a carried motion to *consider* adopting, a conditional adoption, a defeated one, and Council's consent to another body's bylaw. | Sample it to find false positives in older fixes. |
 | `record_conflicts` | The record disagrees with itself: a heading that prints one stage over a carried motion for another (`heading_disagrees_with_motion`), or one bylaw adopted at two meetings (`adopted_at_more_than_one_meeting`). A conflicted step is never counted as a decision. | An editor settles each one from the signed bylaw. |
+| `headings_naming_another_bylaw` | An adoption or reading whose minutes heading, or agenda item title, names only a different bylaw ("a) BYLAW NO. 1784 … (ADOPTION)" over "That Council adopt Bylaw No. 1794"). Each row prints the heading, the motion, the next heading, refs and date, and what the record holds on both numbers. `assessment` is `possible_text_loss` when the next heading skips a letter or number, `heading_and_motion_adjacent` when it follows directly, `undetermined` when there is nothing to compare. `signed_copy_supports` says `heading` or `motion` only when one number's bylaw copy prints this step on this date and the other's does not. | Read each one. Nothing is reassigned: the census still counts the motion as a decision on the number it prints, and it is not a conflict. Only `signed_copy_supports` is proof of a misprint; an adjacent heading is a strong lead, and a gap usually means lost text. |
 | `missing_evidence` | The site or a signed bylaw asserts something no decision was found for: status Adopted with no decision, a signed adoption date with no minutes decision, a signed date that differs from the minutes, third reading with nothing after 12 months. | Missing evidence is not proof of the opposite. Find the source. |
 | `unattached_minutes` | Minutes sections with no agenda item, how many hold decisions, by year, and outcomes whose motion text the reader could not find. | Measures how widespread the Strandlund pattern is, and the reader's own blind spots. |
 | `properties` | Visible numbered properties linking several Matters; address pairs that differ only in street type, checked against the City's street list. Matching coordinates are reported as support, not proof. | Alias candidates. |
@@ -149,9 +153,27 @@ The three real ones are May 2, 2016: "(ADOPTION)" over carried motions that give
 
 Nineteen motions that rescind a reading under a stage heading, and fifteen stored motions that give a reading "as amended" or a "new" reading, raise no conflict. Sixteen stored titles print the stage on a later line; the quick Check prints a title's first line only, so those are not compared.
 
-Seven native motions sit under a heading that names only another bylaw. Three follow a gap in the lettering, so text was lost. Four look like a misprinted number in the minutes: on April 1, 2019 "a) BYLAW NO. 1784 … (ADOPTION)" is followed by "That Council adopt Bylaw No. 1794" and then "b) BYLAW NO. 1785"; the others are Bylaws 1848 under 1876 (November 18, 2019), 1855 under 1885 (August 17, 2020) and 1672 under 1682 (April 3, 2017). The rules still read those as decisions on the number the motion prints. They are not marked as conflicts, because the text cannot tell a misprint from a gap, and three of the seven would be false.
+Seven native motions sit under a heading that names only another bylaw. The rules cannot tell a misprint from lost text, and three of the seven are lost text, so these are not conflicts and no decision is moved. The census lists them for a person instead (`headings_naming_another_bylaw`, `record-census-v4`):
 
-Before step 2, rerun the census with v4. Expect a few fewer heading conflicts and no other change.
+| Meeting | Heading names | Motion names | What the numbering shows |
+| --- | --- | --- | --- |
+| 2016-11-07 (118) | Bylaw 1591 | Bylaw 1625 | Possible text loss: heading a), next heading c) |
+| 2017-01-16 (138) | Bylaw 1580 | Bylaw 1664 | Possible text loss: heading a), next heading d) |
+| 2023-08-21 (253) | Bylaw 2138 | Bylaw 2139 | Possible text loss: heading 12.3, next heading 12.5 |
+| 2019-04-01 (120) | Bylaw 1784 | Bylaw 1794 | Heading and motion adjacent: a) then b) |
+| 2019-11-18 (133) | Bylaw 1876 | Bylaw 1848 | Heading and motion adjacent: c) then d), page break between |
+| 2020-08-17 (345) | Bylaw 1885 | Bylaw 1855 | Heading and motion adjacent: c) then d), page break between |
+| 2017-04-03 (53) | Bylaw 1682 | Bylaw 1672 | Undetermined: last bylaw of the section |
+
+The inventory has no bylaw copies, so none of the seven is settled by a signed copy here. On production the list also reads stored motion rows under their item titles (motion 1385 is one: title Bylaw 1876, motion Bylaw 1848), and compares both numbers with the signed copies.
+
+Before step 2, rerun the census with v4. Expect a few fewer heading conflicts, the new list, and no other change:
+
+```bash
+jq '.census_version, .rule_version, .summary.record_conflicts, .summary.headings_naming_another_bylaw' /tmp/record-census.json
+jq '.headings_naming_another_bylaw | map({ref, date, assessment, signed_copy_supports, heading_names, motion_names, heading_source, heading, motion, next_heading})' /tmp/record-census.json
+jq '.headings_naming_another_bylaw | map(select(.signed_copy_supports != null)) | map({ref, date, signed_copy_supports, heading_bylaws_in_the_record, motion_bylaws_in_the_record})' /tmp/record-census.json
+```
 
 `MATTER_INVESTIGATOR_SHADOW` stays off. See [matter-investigation.md](matter-investigation.md).
 

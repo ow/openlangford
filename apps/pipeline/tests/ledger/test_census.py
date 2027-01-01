@@ -287,3 +287,77 @@ def test_stage_headings_over_the_inventory_conflict_only_where_the_minutes_do():
         (133, ["Bylaw 1876"], ["Bylaw 1848"]), (138, ["Bylaw 1580"], ["Bylaw 1664"]), (253, ["Bylaw 2138"], ["Bylaw 2139"]),
         (345, ["Bylaw 1885"], ["Bylaw 1855"])]
     assert all(decided for *_, decided in other_bylaw)
+
+
+def test_headings_that_name_another_bylaw_are_listed_for_review_and_nothing_is_moved():
+    """The inventory's minutes joined whole, so each heading sits over its motion. Seven adoptions or readings
+    sit under a heading for another bylaw. They are listed with what the numbering shows; none is reassigned."""
+    found = run_census(load_inventory(INVENTORY, whole_minutes=True), load_streets(), today="2027-01-01")
+    rows = {row["meeting_id"]: row for row in found["headings_naming_another_bylaw"]}
+    assert {m: (r["heading_names"], r["motion_names"], r["assessment"]) for m, r in rows.items()} == {
+        # The next heading skips a letter or a number: a heading and a motion are missing in between.
+        118: (["Bylaw 1591"], ["Bylaw 1625"], "possible_text_loss"),
+        138: (["Bylaw 1580"], ["Bylaw 1664"], "possible_text_loss"),
+        253: (["Bylaw 2138"], ["Bylaw 2139"], "possible_text_loss"),
+        # The next heading follows directly: the motion is under its own heading and prints another number.
+        120: (["Bylaw 1784"], ["Bylaw 1794"], "heading_and_motion_adjacent"),
+        133: (["Bylaw 1876"], ["Bylaw 1848"], "heading_and_motion_adjacent"),
+        345: (["Bylaw 1885"], ["Bylaw 1855"], "heading_and_motion_adjacent"),
+        # The last bylaw of the section: nothing after it to compare.
+        53: (["Bylaw 1682"], ["Bylaw 1672"], "undetermined"),
+    }
+    april = rows[120]
+    assert april["heading"] == ('11. BYLAWS a) BYLAW NO. 1784 "Langford Official Community Plan Bylaw,Amendment No. 28, (734 Latoria Rd), 2019". (ADOPTION) '
+                                "MOVED BY: COUNCILLOR SEATON SECONDED: COUNCILLOR SZPAK")
+    assert april["motion"] == "That Council adopt Bylaw No. 1794." and april["result"] == "CARRIED" and april["heading_stage"] == "ADOPTION"
+    assert april["next_heading"].startswith("b) BYLAW NO. 1785") and april["heading_source"] == "minutes_heading"
+    assert rows[253]["sequence"] == {"heading": ("number", 12, 3), "next_heading": ("number", 12, 5), "next_follows_directly": False}
+    # Nothing is proved without a signed copy, and the inventory has none.
+    assert found["summary"]["headings_naming_another_bylaw"] == {
+        "total": 7, "possible_text_loss": 3, "heading_and_motion_adjacent": 3, "undetermined": 1, "signed_copy_settles": 0}
+    assert all(r["signed_copy_supports"] is None for r in rows.values())
+    # Each motion is still read as a decision on the number it prints, and is not a conflict.
+    assert all(r["read_by_the_census_as"] == {"instruments": r["motion_names"], "decided": True, "conflict": None} for r in rows.values())
+    # The real conflicts are a separate list: the same bylaw under two stages on May 2, 2016.
+    assert [(c["instruments"], c["conflict"]) for c in found["record_conflicts"]["heading_disagrees_with_motion"]] == [
+        ([f"Bylaw {n}"], "the heading over this motion says ADOPTION") for n in (1628, 1629, 1630)]
+
+
+def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
+    """Synthetic, in the layout of April 1, 2019. Where the bylaw copy of one number prints the step on the meeting's
+    date, the list says which number the copy supports. The decision itself is still not moved."""
+    minutes = ('11. BYLAWS\n\na) BYLAW NO. 1784\n"Langford Official Community Plan Bylaw, Amendment No. 28, (734 Latoria Rd), 2019". (ADOPTION)\n\n'
+               "MOVED BY: COUNCILLOR SZPAK\nSECONDED: COUNCILLOR WADE\n\nThat Council adopt Bylaw No. 1794.\n\nCARRIED.\n\n"
+               'b) BYLAW NO. 1785\n"Langford Zoning Bylaw, Amendment No. 537, (734 Latoria Rd), 2019". (ADOPTION)\n\n'
+               "MOVED BY: COUNCILLOR SZPAK\nSECONDED: COUNCILLOR WADE\n\nThat Council adopt Bylaw No. 1785.\n\nCARRIED.")
+    corpus = {
+        "municipality_id": 1,
+        "meetings": [{"id": 120, "meeting_date": "2019-04-01", "title": "Regular Council"}, {"id": 133, "meeting_date": "2019-11-18", "title": "Regular Council"}],
+        "agenda_items": [{"id": 900, "meeting_id": 133, "matter_id": None,
+                          "title": 'BYLAW NO. 1876 "City of Langford Development Procedures, Amendment Bylaw No. 20, Bylaw No. 1876, 2019" (FIRST, SECOND AND THIRD READINGS)'}],
+        # Motion 1385 as stored: its item's title names Bylaw 1876 and the motion Bylaw 1848.
+        "motions": [{"id": 1385, "meeting_id": 133, "agenda_item_id": 900, "result": "CARRIED",
+                     "text_content": "That Council give Bylaw No. 1848 first, second and third readings."}],
+        "sections": [{"id": 5, "document_id": 1, "meeting_id": 120, "agenda_item_id": None, "section_text": minutes}],
+        "matters": [{"id": 70, "title": "OCP amendment, 734 Latoria Rd", "identifier": "Bylaw 1784", "status": "Active"},
+                    {"id": 71, "title": "Another bylaw", "identifier": "Bylaw 1794", "status": "Active"}],
+        "bylaws": [{"id": 1, "bylaw_number": "1784", "full_text": "READ A FIRST TIME this 4th day of February, 2019. ADOPTED this 1st day of April, 2019."},
+                   {"id": 2, "bylaw_number": "1794", "full_text": "READ A FIRST TIME this 6th day of May, 2019."}],
+    }
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    minutes_row, item_row = found["headings_naming_another_bylaw"]
+    assert (minutes_row["ref"], minutes_row["date"], minutes_row["assessment"], minutes_row["signed_copy_supports"]) == ("section:5", "2019-04-01", "heading_and_motion_adjacent", "heading")
+    assert minutes_row["heading_bylaws_in_the_record"] == [{"instrument": "Bylaw 1784", "matter_ids": [70], "signed_copy_dates": {"first": "2019-02-04", "adopted": "2019-04-01"},
+                                                            "signed_copy_prints_this_step_on_this_date": True, "same_step_decided_at_other_meetings": []}]
+    assert minutes_row["motion_bylaws_in_the_record"][0]["signed_copy_prints_this_step_on_this_date"] is False
+    # An agenda item's title has no numbering to compare, and no copy speaks for either number.
+    assert (item_row["ref"], item_row["date"], item_row["heading_source"], item_row["assessment"], item_row["signed_copy_supports"]) == (
+        "motion:1385", "2019-11-18", "agenda_item_title", "undetermined", None)
+    assert item_row["heading_names"] == ["Bylaw 1876"] and item_row["motion_names"] == ["Bylaw 1848"]
+    # The adoption stays where the motion's words put it. Bylaw 1784's matter gains nothing; 1794's adoption is
+    # reported as before, with the signed copy's disagreement shown in its own list.
+    assert [(r["instrument"], r["matter_id"]) for r in found["unlinked_adoptions"]] == [("Bylaw 1794", 71)]
+    assert found["summary"]["signed_bylaws"]["signed_without_decision"] == 1  # Bylaw 1784: signed that day, no decision read for it
+    assert found["summary"]["record_conflicts"]["heading_disagrees_with_motion"] == 0
+    # Bylaw 1785, whose heading and motion agree, is not listed.
+    assert len(found["headings_naming_another_bylaw"]) == 2
