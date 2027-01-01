@@ -2,7 +2,7 @@ import { PropertyCitations } from "./property-passages.server";
 import { getAiRequestContext } from "./ai/usage-sink.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "./matter-tools.server";
+import { createMatterTools, InvalidSearchArguments, rankRecordHits, transcriptFigureCalls } from "./matter-tools.server";
 import { reviewTrace } from "./review-trace.server";
 import { embedQuery, getAiClient } from "./ai/index.server";
 import { fetchAll } from "./page-verify.server";
@@ -49,8 +49,8 @@ export async function searchRecords(supabase: SupabaseClient, query: string, onI
     supabase.from("transcript_segments").select("meeting_id, start_time, speaker_name, text_content, meetings(meeting_date)")
       .textSearch("text_search", query, ts).limit(PER_KIND),
     supabase.from("public_report_pages").select("report_id, page, content, public_reports(year, title)").textSearch("text_search", query, ts).limit(PER_KIND),
-    searchBylaws(supabase, query).catch(() => { onIncomplete?.(); return []; }),
-    searchSources(supabase, query).catch(() => { onIncomplete?.(); return []; }),
+    searchBylaws(supabase, query, onIncomplete).catch(() => { onIncomplete?.(); return []; }),
+    searchSources(supabase, query, onIncomplete).catch(() => { onIncomplete?.(); return []; }),
   ]);
   if (onIncomplete && [sections, motions, items, segments, pages].some(r => r.error)) onIncomplete();
   const hits: RecordHit[] = [];
@@ -150,13 +150,13 @@ export async function readRecord(supabase: SupabaseClient, ref: string, onIncomp
       `\n${await transcriptText(supabase, id, start, end)}`;
   }
   if (kind === "bylaw" && Number.isSafeInteger(id)) {
-    return (await readBylaw(supabase, id)) ?? `No record ${ref}.`;
+    return (await readBylaw(supabase, id, onIncomplete)) ?? `No record ${ref}.`;
   }
   if (kind === "source" && Number.isSafeInteger(id)) {
     const {data,error}=await supabase.from("sources").select("id").eq("id",id).eq("hidden",false).maybeSingle();
     if(error)throw error;
     if(!data)return `No record ${ref}.`;
-    return (await readSource(supabase, id)) ?? `No record ${ref}.`;
+    return (await readSource(supabase, id, onIncomplete)) ?? `No record ${ref}.`;
   }
   if (kind === "report" && Number.isSafeInteger(id)) {
     const { data, error } = await supabase.from("public_report_pages").select("content, public_reports(year, title)")
@@ -349,6 +349,7 @@ export async function research(supabase: SupabaseClient, question: string, conte
     return null;
   });
   if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
+  let rejectedSearch = false;
   for (let turn = 1; turn <= maxTurns + 1; turn++) {
     if(signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) break;
     const last = turn > maxTurns || used > RESEARCH_BUDGET || (deadline !== undefined && Date.now() > deadline - FINISH_MARGIN_MS);
@@ -373,19 +374,22 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
     const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1, anchor?.labelledPassages);
     reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
     if (data.finding || !data.actions.length || last) {
-      if (!data.finding) onIncomplete?.();
+      if (!data.finding || rejectedSearch) onIncomplete?.();
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };
       return { ...f, steps: turn };
     }
+    let invalidSearch = false, validSearch = false;
     const observations = await Promise.all(data.actions.slice(0, deadline===undefined?6:4).map(async (act) => {
       try {
         if (act.type === "search" && act.query) {
           if(tools){
             const result=await tools.call("search",{query:act.query});
+            validSearch = true;
             reviewTrace("research-search",{turn,tool:"search",refs:(result as any).rows?.map((r:any)=>r.ref),totals:(result as any).totals,incomplete:(result as any).incomplete});
             return "SEARCH: "+JSON.stringify(result);
           }
           const hits = await searchRecords(supabase, act.query, onIncomplete);
+          validSearch = true;
           return `SEARCH "${act.query}":\n` + (hits.length
             ? hits.map((h) => `- ${h.ref} [${h.kind}, ${h.date ?? "date unknown"}] ${h.title}: ${h.preview}`).join("\n")
             : "No records matched. Try other words (fewer, or a number or address).");
@@ -400,10 +404,14 @@ ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not sear
         }
         return "That action needs a query (search) or a ref (read).";
       } catch (error) {
-        onIncomplete?.();
+        if (error instanceof InvalidSearchArguments) invalidSearch = true;
+        else onIncomplete?.();
         return `${act.type} failed: ${error instanceof Error ? error.message : String(error)}`;
       }
     }));
+    // A rejected query can be harmless if the model corrects it. No database work
+    // occurred for that invalid query; actual request failures still count separately.
+    if (invalidSearch || validSearch) rejectedSearch = invalidSearch && !validSearch;
     used += observations.reduce((n, o) => n + o.length, 0);
     log.push(`Turn ${turn} (${data.thought}):\n${observations.join("\n\n")}`);
   }

@@ -284,11 +284,12 @@ export function sourceRecordLines(sources: Source[]): string {
 export type SourceHit = Source & { preview: string };
 
 /** Sources whose text, headline or quote mentions the query's words, for the research step's search. */
-export async function searchSources(supabase: SupabaseClient, query: string): Promise<SourceHit[]> {
+export async function searchSources(supabase: SupabaseClient, query: string, onIncomplete?: () => void): Promise<SourceHit[]> {
   const words = query.toLowerCase().split(/[^a-z0-9$.-]+/i).filter((w) => w.length > 3).slice(0, 4);
   if (!words.length) return [];
   const filters = words.flatMap((w) => [`headline.ilike.%${w}%`, `quote.ilike.%${w}%`, `content_text.ilike.%${w}%`]);
-  const { data } = await supabase.from("sources").select(`${FIELDS}, content_text`).eq("hidden", false).or(filters.join(",")).limit(6);
+  const { data, error } = await supabase.from("sources").select(`${FIELDS}, content_text`).eq("hidden", false).or(filters.join(",")).limit(6);
+  if (error) onIncomplete?.();
   return ((data || []) as any[]).map((s) => {
     const text: string = s.content_text || "";
     const at = words.map((w) => text.toLowerCase().indexOf(w)).filter((i) => i >= 0).sort((a, b) => a - b)[0] ?? -1;
@@ -299,8 +300,9 @@ export async function searchSources(supabase: SupabaseClient, query: string): Pr
 }
 
 /** A source's page text as a record to read: who said it, when, the approved line, then the page's words. */
-export async function readSource(supabase: SupabaseClient, id: number): Promise<string | null> {
-  const { data } = await supabase.from("sources").select(`${FIELDS}, content_text, content_fetched_at`).eq("id", id).maybeSingle();
+export async function readSource(supabase: SupabaseClient, id: number, onIncomplete?: () => void): Promise<string | null> {
+  const { data, error } = await supabase.from("sources").select(`${FIELDS}, content_text, content_fetched_at`).eq("id", id).maybeSingle();
+  if (error) onIncomplete?.();
   if (!data) return null;
   const s = data as any;
   const who = s.origin === "city" ? "the City of Langford's own publication" : `reported by ${s.publisher}`;

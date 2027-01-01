@@ -85,3 +85,53 @@ it("tells an address check when a record read fails, not when a reference simply
   }
   expect(failures).toEqual([1]);
 });
+
+it.each(["bylaws", "sources"])("distinguishes failed %s queries from empty search results", async table => {
+  const { searchRecords } = await import("../../app/services/record-research.server");
+  let failed = true;
+  const db = createClient("https://test.supabase.co", "key", { global: { fetch: async input => {
+    const path = new URL(String(input)).pathname;
+    if (failed && path.endsWith("/" + table)) return Response.json({ message: "denied" }, { status: 403 });
+    return Response.json([]);
+  } } });
+  let errors = 0;
+  const onIncomplete = () => errors++;
+  expect(await searchRecords(db, "Bylaw 1891", onIncomplete)).toEqual([]);
+  expect(errors).toBe(1);
+  failed = false;
+  expect(await searchRecords(db, "Bylaw 1891", onIncomplete)).toEqual([]);
+  expect(errors).toBe(1);
+});
+
+it.each(["bylaw", "source"])("reports failed %s record reads instead of silently treating them as absent", async kind => {
+  let denied = true;
+  const db = createClient("https://test.supabase.co", "key", { global: { fetch: async input => {
+    const url = new URL(String(input));
+    if (kind === "source" && url.searchParams.get("select") === "id") return Response.json([{ id: 1 }]);
+    return denied ? Response.json({ message: "read denied" }, { status: 403 }) : Response.json([]);
+  } } });
+  let errors = 0;
+  const incomplete = () => errors++;
+  expect(await readRecord(db, kind + ":1", incomplete)).toBe("No record " + kind + ":1.");
+  expect(errors).toBe(1);
+  denied = false;
+  expect(await readRecord(db, kind + ":1", incomplete)).toBe("No record " + kind + ":1.");
+  expect(errors).toBe(1);
+});
+
+it.each(["retry", "no retry", "failed retry"])("distinguishes invalid query arguments from incomplete scoped research: %s", async scenario => {
+  const db = createClient("https://test.supabase.co", "key", { global: { fetch: async input => {
+    if (new URL(String(input)).pathname.endsWith("/matters")) return Response.json([{ id: 1, municipality_id: 1 }]);
+    return scenario === "failed retry" ? Response.json({ message: "denied" }, { status: 403 }) : Response.json([]);
+  } } });
+  let errors = 0, turns = 0;
+  const finding = await runWithAiRequestContext({ staffStudio: { local: async () => {
+    turns++;
+    const search = (query: string) => ({ thought: "Search", actions: [{ type: "search", query, ref: null }], finding: null });
+    const final = { thought: "No matching records", actions: [], finding: { verdict: "not_found", quote: null, ref: null, explanation: "No matching record." } };
+    const reply = turns === 1 ? search("x".repeat(251)) : turns === 2 && scenario !== "no retry" ? search("road closure") : final;
+    return { text: JSON.stringify(reply), inputTokens: 100, outputTokens: 10 };
+  } } }, () => research(db, "Did this happen?", "", 3, undefined, undefined, undefined, { matterId: 1, onIncomplete: () => errors++ }));
+  expect(finding.verdict).toBe("not_found");
+  expect(errors).toBe(scenario === "retry" ? 0 : scenario === "failed retry" ? 2 : 1);
+});

@@ -2,6 +2,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { readRecord, type RecordHit } from "./record-research.server";
 import { decisionsIn, instruments, motionClaims, type AtomicClaim } from "./record-decisions.server";
 
+/** A tool rejected the model's arguments before querying any records. */
+export class InvalidSearchArguments extends Error {}
+
 const SIZE = 25;
 const textLimit = 24000;
 /** A spoken figure often sits under a different agenda heading. Only search meetings
@@ -196,7 +199,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
   }
   async function search(args: Record<string, unknown>, history = false) {
     const raw = String((history ? args.identifier : args.query) ?? "").trim();
-    if (!raw || raw.length > 250) throw new Error("Use a specific search of 1–250 characters");
+    if (!raw || raw.length > 250) throw new InvalidSearchArguments("Use a specific search of 1–250 characters");
     const q = history ? raw.replace(/^(bylaw|file|address|name)\s+(?:no\.?\s*)?/i, "") : raw;
     const subset =
       Array.isArray(args.kinds) && args.kinds.length
@@ -205,7 +208,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           ? ["minutes", "motions", "items", "bylaws"]
           : kinds.map((k) => k[0]);
     if (!/[\p{L}\p{N}]/u.test(q) || !subset.every((s) => kinds.some((k) => s === k[0])))
-      throw new Error("Unknown search kind or missing keywords");
+      throw new InvalidSearchArguments("Unknown search kind or missing keywords");
     // Internal prefetch only, not an arbitrary meeting selector in the model schema.
     const filed = args.filedMeetings;
     if (

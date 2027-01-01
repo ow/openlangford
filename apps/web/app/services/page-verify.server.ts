@@ -508,7 +508,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       subject: subjectOf(claim), property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
   const citationFailed = address ? () => warn("Independent citation verification did not finish.") : undefined;
-  const researchFailed = address ? () => warn("A follow-up search or record read did not finish.") : undefined;
+  const researchFailures = new Set<string>();
   const initialSupport = await checkCitations(firstCited, addressSignal, citationFailed);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
@@ -531,6 +531,8 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const findings = await mapLimit(pending, 4, async (v) => {
     if (expired()) return { finding: null, record: "" };
     attempted.add(v.id);
+    // A recovered lookup must not taint a different claim's completed research.
+    const researchFailed = address ? () => { researchFailures.add(v.id); } : undefined;
     const claim = byId.get(v.id)!;
     const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item|step)-(\d+)$/)?.[1]) || undefined;
     const entry = shown?.entries.find(e => e.key === claim.key)?.text;
@@ -641,6 +643,9 @@ ${own}` : "";
     }];
   });
   const unverified = pending.filter(v => proofs.get(v.id) !== "states").length;
+  // A later, independently established fact resolves earlier failed retrieval on that claim.
+  // Another claim's failure is still incomplete, as is any missing independent citation verdict.
+  if ([...researchFailures].some(id => proofs.get(id) !== "states")) warn("A follow-up search or record read did not finish.");
   // Say why, when a statement stays unverified because its record disagrees with itself: a count alone reads as
   // "not looked at", and this one needs a person to read the minutes.
   // Capture execution gaps before adding editorial findings to the same human-readable detail.

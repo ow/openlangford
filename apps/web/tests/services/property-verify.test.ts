@@ -557,6 +557,24 @@ describe("completed property checks vs gaps in execution", () => {
     expect(result.coverage).toMatch(/^Coverage notes \(2\): .*1 contradicted by the records/);
   });
 
+  it.each(["all proved", "other claim unresolved", "other claim failed"])("keeps recovered retrieval local to its proved claim: %s", async scenario => {
+    answer(honest({ "matter-886-stands": missing, ...(scenario === "all proved" ? {} : { "lead-0": missing }) }));
+    research.mockImplementation(async (...args) => {
+      if ((args[1] as string).includes("One step from final approval")) {
+        (args.at(-1) as Row).onIncomplete();
+        return { verdict: "contradicted", quote: ADOPTION, ref: "section:11654", explanation: "Adopted in June." };
+      }
+      if (scenario === "other claim failed") (args.at(-1) as Row).onIncomplete();
+      return { verdict: "not_found", quote: null, ref: null, explanation: "No support." };
+    });
+    readRecord.mockResolvedValue("Motion at Council (2020-06-29), agenda item 2486: Bylaw No. 1891 (ADOPTION)\n" + ADOPTION + "\nRESULT: CARRIED");
+    const result = await check();
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags[0].research?.verified).toBe(true);
+    if (scenario === "all proved") expect(result.coverage).toBeNull();
+    else expect(result.coverage).toMatch(scenario === "other claim failed" ? /^Coverage incomplete:/ : /^Coverage notes \(1\):/);
+  });
+
   it("keeps a record conflict for the editor even if only the follow-up found it", async () => {
     const db = fakeSupabase(tables());
     answer(honest({ "matter-886-stands": missing }));
