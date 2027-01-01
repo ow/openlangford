@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
+import { bylawNumbers, instruments } from "./record-decisions.server";
 import { reviewTrace } from "./review-trace.server";
 
 /** A citation must exist in a primary record AND actually establish the claim it is offered for.
@@ -11,6 +12,9 @@ export type CitationQuestion = {
   record: string;
   relation?: "supports" | "contradicts" | "correction";
   heading?: string;
+  /** The statement's own words, without a framing topic or document title. When given, the bylaw and file numbers
+   * in it say which application the statement is about, and a passage about another one cannot be its proof. */
+  subject?: string;
 };
 
 const Verdicts = z.object({ verdicts: z.array(z.object({
@@ -43,7 +47,7 @@ export function quoteBacked(quote: string | null | undefined, record: string): b
  * ambiguous; the same ITEM and RECORD item:n are not two independent sources. */
 function citationHeadings(q: CitationQuestion): string[] {
   if (q.heading) return [q.heading];
-  const chunks = q.record.split(/(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |DATED BYLAW |BYLAW COPY \(|SOURCE ))/m);
+  const chunks = q.record.split(SPLIT);
   const hits: { ref: string; container: string; heading: string }[] = [];
   for (const chunk of chunks) {
     if (!quoteBacked(q.quote, chunk)) continue;
@@ -59,7 +63,7 @@ function citationHeadings(q: CitationQuestion): string[] {
     // labelled matching subrecord; an unrelated quote elsewhere in the item is not an alias.
     const subrefs = new Set<string>();
     if (container.startsWith("item:")) {
-      const parts = chunk.split(/(?=^\s*(?:MOTION(?::| motion:)|MINUTES OR REPORT TEXT|NOTES |DOCUMENT(?: TEXT| )|VIDEO TRANSCRIPT))/m);
+      const parts = chunk.split(PARTS);
       for (const part of parts) {
         if (!quoteBacked(q.quote, part)) continue;
         const motionId = part.match(/^\s*MOTION motion:(\d+):/)?.[1] ??
@@ -81,6 +85,55 @@ function citationHeadings(q: CitationQuestion): string[] {
   return [...headings.values()];
 }
 
+const SPLIT = /(?=^(?:(?:ITEM|MOTION|SECTION) \d+ \(|REPORT(?: ENTRY)? |RECORD [a-z]+:|SIGNED BYLAW |DATED BYLAW |BYLAW COPY \(|SOURCE ))/m;
+const PARTS = /(?=^\s*(?:MOTION(?::| motion:)|MINUTES OR REPORT TEXT|NOTES |DOCUMENT(?: TEXT| )|VIDEO TRANSCRIPT))/m;
+// Z, RZ and REZ all number rezoning files.
+const family = (prefix: string) => (prefix === "RZ" || prefix === "REZ" ? "Z" : prefix);
+
+/** Bylaw numbers and planning files by kind. `printed` also keeps a parent or city-wide bylaw a passage names. */
+function filesIn(text: string, printed = false): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const add = (kind: string, id: string) => out.set(kind, (out.get(kind) ?? new Set()).add(id));
+  for (const name of instruments(text)) {
+    const [prefix, id] = name.split(" ");
+    add(family(prefix), id);
+  }
+  if (printed) for (const number of bylawNumbers(text).numbers) add("Bylaw", number);
+  return out;
+}
+
+/**
+ * Why a passage cannot be proof of a statement: the statement is about one permit or bylaw and the passage is about
+ * another of the same kind. One topic often holds several (a 2020 permit and its 2026 successor), so being filed
+ * together is not being the same decision. The passage's own words decide first, then the motion or text it sits
+ * in, then the rest of its record; a record's title is read last, so a mislabelled report cannot move a decision
+ * from the file its text names to the file its title names. Null when the two agree or either names no number.
+ */
+export function differentFile(q: CitationQuestion): string | null {
+  if (!q.subject || !q.quote) return null;
+  const wanted = filesIn(q.subject);
+  if (!wanted.size) return null;
+  const chunks = q.heading ? [q.record] : q.record.split(SPLIT).filter((chunk) => quoteBacked(q.quote, chunk));
+  let reason: string | null = null;
+  for (const chunk of chunks.length ? chunks : [q.record]) {
+    const [title, ...rest] = chunk.split("\n");
+    const body = rest.join("\n");
+    // The passage, the motion or text block it sits in, the rest of the record, and last the record's title.
+    const within = body.split(PARTS).filter((part) => quoteBacked(q.quote, part)).join("\n");
+    const tiers = [q.quote, within === body ? "" : within, body, title].map((t) => filesIn(t, true));
+    let differs: string | null = null;
+    for (const [kind, ids] of wanted) {
+      const named = tiers.find((tier) => tier.has(kind))?.get(kind);
+      if (named && ![...ids].some((id) => named.has(id)))
+        differs = `the statement is about ${kind === "Bylaw" ? "Bylaw " : kind + " "}${[...ids].join(", ")} and the passage is about ${[...named].join(", ")}`;
+    }
+    // The same source can appear twice (an item and the record it holds). One view that agrees is enough.
+    if (!differs) return null;
+    reason = differs;
+  }
+  return reason;
+}
+
 /** A carried motion to consider or recommend adoption is not adoption. This guard is deliberately
  * limited to clear procedural wording; the blind judge handles all other stage distinctions. */
 export function onlyProposes(quote: string, claim: string) {
@@ -96,6 +149,8 @@ export async function checkCitations(questions: CitationQuestion[], signal?: Abo
   const verdicts = new Map<string, CitationVerdict>();
   const candidates = questions.filter(q => {
     if (!quoteBacked(q.quote, q.record) || citationHeadings(q).length !== 1) { verdicts.set(q.id, "does_not_state"); return false; }
+    // Decided by rule, for every relation: a passage about another permit neither supports nor contradicts this one.
+    if (differentFile(q)) { verdicts.set(q.id, "does_not_state"); return false; }
     if ((q.relation ?? "supports") === "supports" && onlyProposes(q.quote!, q.claim)) {
       verdicts.set(q.id, "only_proposes"); return false;
     }
@@ -123,6 +178,6 @@ ${JSON.stringify(candidates.map(q => ({ id: q.id, relation: q.relation ?? "suppo
       for (const q of candidates) verdicts.set(q.id, "does_not_state");
     }
   }
-  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id) })));
+  reviewTrace("citation_entailment", questions.map(q => ({ id: q.id, relation: q.relation ?? "supports", verdict: verdicts.get(q.id), ...(differentFile(q) ? { different_file: differentFile(q) } : {}) })));
   return verdicts;
 }

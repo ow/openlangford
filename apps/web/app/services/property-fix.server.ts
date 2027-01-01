@@ -9,7 +9,7 @@ import { logStaffAction } from "./staff.server";
 import { splitLead, withClosing } from "../lib/property-lead";
 import { rewriteSummaries } from "./topic-summaries.server";
 import { sourcesFor, sourcesForMatters, sourceRecordLines } from "./sources.server";
-import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, MERGE_ADDRESS_FIELDS, MERGE_ADDRESS_PROMPT, UNLINK_ADDRESS_FIELDS, UNMERGE_ADDRESS_PROMPT, mergeAddress, mergedSpellings, unmergeAddress, type AddressRef, capital, checkFollowed, editSourceOnPage, heldByHandLine, loadSources, quoteInRecords, saveEditorNotes, squash, summaryInstruction, unfollowedLine, writeEntryText } from "./fix-ops.server";
+import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, MERGE_ADDRESS_FIELDS, MERGE_ADDRESS_PROMPT, UNLINK_ADDRESS_FIELDS, mergeAddress, type AddressRef, capital, checkFollowed, editSourceOnPage, heldByHandLine, loadSources, quoteInRecords, saveEditorNotes, squash, summaryInstruction, unfollowedLine, writeEntryText } from "./fix-ops.server";
 import type { Source } from "../lib/sources";
 import { getMatterReportMentions, type ReportMention } from "./matters";
 import type { StaffRole } from "../lib/auth.server";
@@ -31,7 +31,7 @@ export const PROPERTY_FIX_BUDGET_MS = 90_000;
 const LEAD_MAX = 650;
 
 const Action = z.object({
-  action: z.enum(["unlink_entry", "hide_step", "rewrite_lead", "edit_source", "rewrite_entry", "rewrite_summary", "merge_address", "unmerge_address", "no_change", "cannot_fix"]),
+  action: z.enum(["unlink_entry", "hide_step", "rewrite_lead", "edit_source", "rewrite_entry", "rewrite_summary", "merge_address", "no_change", "cannot_fix"]),
   key: z.string().nullable().describe("The key of the flag this answers (matter-<id>, step-<id>, item-<id> or source-<id>), or null for the whole page or the note. unlink_entry: the entry to take off (matter-<id> or item-<id>). hide_step: the exact approved step-<id>."),
   entry_key: z.string().nullable().describe("rewrite_entry: the row whose line changes, as RECORDS keys it: step-<id> (a step of a topic), item-<id> (a meeting item linked to this address) or report-<id> (an annual report row). Otherwise null."),
   ...EDIT_SOURCE_FIELDS,
@@ -106,7 +106,6 @@ ${EDIT_SOURCE_PROMPT}
 ${MERGE_ADDRESS_PROMPT}
   This page is address-${property.id}; the other spellings of its civic number are listed under OTHER SPELLINGS below.
   Either way round works: merge this page into the right spelling, or a wrong spelling into this page.
-${UNMERGE_ADDRESS_PROMPT}
 - rewrite_entry: one row's line is repetitive, vague or says more than the record does. entry_key is the row (step-<id>,
   item-<id> or report-<id> in RECORDS), key is the flag it answers. Write one plain sentence (under 140 characters) of what the
   record shows happened at this address; when the record is silent on the detail, say so ("Staff updated the
@@ -123,9 +122,6 @@ Work only from the records below. Never invent an outcome, a number or a date.
 RECORDS:
 ${records}`;
 }
-
-/** Staff's words that ask for a merge to be undone ("unmerge 2844 Millstream Avenue", "undo that merge"). Exported for tests. */
-export const UNMERGE_ASKED = /\bunmerg|\bundo\b[^.]*\bmerge|\bmerge[dr]?\b[^.]*\b(?:undo|undone|reverse[d]?)\b/i;
 
 /** Other lots with this one's civic number on a street of the same name (another spelling of the same address),
  * with the titles of the items that name each, for the planner. Exported for tests. */
@@ -284,8 +280,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     const researchText = [investigations.map(investigationLine).filter(Boolean).join("\n"), await investigatedRecords(supabase, investigations)].filter(Boolean).join("\n\n");
     // The same civic number on a street of the same name ("245 Atkins Road" beside "245 Atkins Avenue"): merge_address.
     const others = await otherSpellings(supabase, property as Property);
-    const merged = await mergedSpellings(supabase, property.id);
-    const records = [propertyRecords(property as Property, lead, topics, items, steps, sources, reports), others.text, merged.text, researchText].filter(Boolean).join("\n\n");
+    const records = [propertyRecords(property as Property, lead, topics, items, steps, sources, reports), others.text, researchText].filter(Boolean).join("\n\n");
 
     progress("Planning the fix…");
     const result = await getAiClient().json({
@@ -350,20 +345,6 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
         if (key) fixedKeys.add(key); else pageFixed = true;
         done.push(`Merged ${from!.address} into ${into!.address}; ${from!.id === property.id ? "this page now redirects there" : "its page now redirects here"}: ${step.reason}`);
         await log("agent:merge_address", { from: String(from!.id), into: String(into!.id), reason: step.reason.slice(0, 300) });
-        continue;
-      }
-      if (step.action === "unmerge_address") {
-        const alias = merged.list.find((m) => m.id === step.property_id);
-        // An undo is staff's own call, checked in their own words and not left to the planner's reading of them.
-        // A flag's reason can be the checker's wording, so only notes a person typed count.
-        const typed = [row?.note, ...agreed.filter((f) => !f.key).map((f) => f.note)];
-        const why = !typed.some((note) => UNMERGE_ASKED.test(note || "")) ? "staff's note on this page has to ask for the merge to be undone"
-          : !alias ? "that isn't a spelling merged into this address"
-          : await unmergeAddress(supabase, alias.id, requester.id);
-        if (why) { left.push(`${step.reason} (${why}, so nothing changed)`); continue; }
-        pageFixed = true;
-        done.push(`Undid the merge of ${alias!.address} into this address; it has its own page again: ${step.reason}`);
-        await log("agent:unmerge_address", { from: String(alias!.id), into: String(property.id), reason: step.reason.slice(0, 300) });
         continue;
       }
       if (step.action === "edit_source") {

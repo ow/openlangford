@@ -1,0 +1,213 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { splitLead } from "../lib/property-lead";
+import type { PageEntry, ReadPage } from "./page-check.server";
+import { bylawRecords } from "./bylaw-records.server";
+import { createMatterTools } from "./matter-tools.server";
+import { fetchAll, itemRecords, mapLimit, sentences, type Claim } from "./page-verify.server";
+import { isHiddenPropertyStep } from "./property-timeline-edits.server";
+import { instruments } from "./record-decisions.server";
+import { sourceRecordLines, sourcesFor, sourcesForMatters } from "./sources.server";
+
+/**
+ * The records behind an address page, kept apart by proposal. A lot usually carries several unrelated applications
+ * (a road closure bylaw, a variance permit years earlier), so the page is not one story: each topic linked to the
+ * address is its own CONTEXT, and so is each meeting item linked to it directly. A statement on the page belongs to
+ * one context and can only be proved from that context's records.
+ *
+ * What goes in a context is what the site itself links, plus every step Council took on the topic's own bylaw or
+ * file, read by rule from motions and minutes wherever they are filed (an adoption under the minutes' Bylaws heading
+ * has no motion row of its own). Nothing is gathered by location: not the lots next door, not other numbers on the
+ * street, and not a closed meeting held the same night, which the record never ties to an address.
+ */
+export type PropertyEvidence = {
+  claims: Claim[];
+  records: string;
+  /** Each context's own records, by context key ("matter-886", "item-7277"). */
+  contexts: Map<string, string>;
+  /** Why the retrieval is known to be partial, in words an editor can act on. Empty when nothing is known missing. */
+  incomplete: string[];
+  meetingIds: number[];
+};
+
+const MAX_TOPICS = 12;
+const MAX_MENTIONS = 40;
+const MAX_INSTRUMENTS = 4;
+const MAX_DECISIONS = 100;
+
+const squash = (s: string | null | undefined) => String(s || "").replace(/\s+/g, " ").trim();
+const tidy = (s: string | null | undefined) => squash(s).replace(/\s+([.,;:!?])/g, "$1").toLowerCase();
+
+/** Whether a record ref ("section:11654", "motion:12", "item:6206", "source:31") is one of a context's own records. */
+export function refInContext(ref: string, context: string): boolean {
+  const [kind, id] = ref.split(":");
+  if (!/^\d+$/.test(id || "")) return false;
+  if (kind === "item") return context.includes(`ITEM ${id} (`);
+  if (kind === "motion") return new RegExp(`MOTION ID: ${id}\\b|\\bmotion:${id}\\b`).test(context);
+  if (kind === "section" || kind === "source") return new RegExp(`\\b${kind}:${id}\\b`).test(context);
+  return false;
+}
+
+/**
+ * What one timeline row is about: the row's own words and, when they name no permit or bylaw, its meeting item's
+ * title and motions. A topic can hold several permits over the years (a 2020 permit issued in 2023, its successor
+ * noticed in 2026), so the topic's title and the rest of its records do not say which one a row means. Report and
+ * minutes text is left out: a report's title can be wrong, and minutes text may concern other items.
+ */
+function rowSubject(text: string, records: string, itemId: number): string {
+  const shown = squash(text);
+  if (instruments(shown).length) return shown;
+  const block = records.split(/(?=^ITEM \d+ \()/m).find((b) => b.startsWith(`ITEM ${itemId} (`)) || "";
+  return [shown, ...block.split("\n").filter((line, i) => i === 0 || /^\s*MOTION\b/.test(line))].join("\n");
+}
+
+/** Every step the motions and minutes record on a topic's own bylaws and files, one cited line each. */
+async function ruleDecisions(supabase: SupabaseClient, matterId: number, names: string[]): Promise<{ text: string; incomplete: string[] }> {
+  const incomplete: string[] = [];
+  if (!names.length) return { text: "", incomplete };
+  let tool: Awaited<ReturnType<typeof createMatterTools>>;
+  try { tool = await createMatterTools(supabase, matterId); }
+  catch { return { text: "", incomplete: [`the decisions on ${names.join(", ")} couldn't be looked up`] }; }
+  if (names.length > MAX_INSTRUMENTS) incomplete.push(`only ${MAX_INSTRUMENTS} of this topic's ${names.length} bylaws and files were looked up`);
+  const blocks: string[] = [];
+  for (const name of names.slice(0, MAX_INSTRUMENTS)) {
+    const rows: any[] = [];
+    try {
+      for (let cursor: string | null = "0"; cursor !== null && rows.length < MAX_DECISIONS;) {
+        const page = (await tool.call("decisions", { identifier: name, cursor })) as any;
+        rows.push(...page.rows);
+        if (page.incomplete) incomplete.push(`the search for ${name} was cut off before every record was read`);
+        cursor = page.next;
+        if (cursor !== null && rows.length >= MAX_DECISIONS) incomplete.push(`only the first ${MAX_DECISIONS} steps on ${name} were read`);
+      }
+    } catch {
+      incomplete.push(`the decisions on ${name} couldn't be looked up`);
+      continue;
+    }
+    if (!rows.length) continue;
+    const label = (r: any) => r.conflict ? `RECORD CONFLICT, not proof of either step (${r.conflict})`
+      : r.kind === "consent" ? "CONSENT TO ANOTHER BODY'S BYLAW, not an adoption by Council"
+      : r.decided ? "DECISION"
+      : r.kind === "proposed" ? `PROPOSAL ONLY, not the step it proposes${r.proposes ? ` (${r.proposes})` : ""}`
+      : r.kind === "condition" ? "CONDITION attached to a step"
+      : r.conditional ? "CONDITIONAL STEP, not final until its condition is met"
+      : "NOT A DECISION (defeated, or no result printed)";
+    // One RECORD line per step, headed by its own ref, so a quote from it is cited to that motion or minutes section
+    // (citation-gate.server.ts reads "RECORD <ref>" as a record's heading).
+    blocks.push([`STEPS ON ${name}, READ BY RULE FROM MOTIONS AND MINUTES AT EVERY MEETING:`,
+      ...rows.map((r) => `RECORD ${r.ref} (${r.date ?? "no date"}; ${label(r)} on ${name}, read by rule: ${[r.kind, ...(r.stages || [])].join(" ")}; ${r.result || "no result printed"}` +
+        `${r.filed_under_this_topic ? "" : "; not filed under this topic's own items"}): "${squash(r.quote)}"`)].join("\n"));
+  }
+  return { text: blocks.join("\n"), incomplete: [...new Set(incomplete)] };
+}
+
+/** The statements an address page makes and the records behind each, by context; null when there is no such address. */
+export async function propertyEvidence(supabase: SupabaseClient, slug: string, page?: ReadPage | PageEntry[]): Promise<PropertyEvidence | null> {
+  const { data: property, error } = await supabase.from("properties").select("id, slug, address, civic_number, street, meta").eq("slug", slug).maybeSingle();
+  if (error) throw new Error("Could not load the address");
+  if (!property) return null;
+  const incomplete: string[] = [];
+  const links = await fetchAll<{ matter_id: number | null; agenda_item_id: number | null }>((from, to) =>
+    supabase.from("property_links").select("matter_id, agenda_item_id").eq("property_id", property.id).eq("hidden", false).order("id").range(from, to));
+  const matterIds = [...new Set(links.map((l) => l.matter_id).filter((x): x is number => x != null))];
+  const matterRows = matterIds.length ? await fetchAll<any>((from, to) => supabase.from("matters")
+    .select("id, slug, title, identifier, status, plain_english_summary, meta, merged_into").in("id", matterIds).order("id").range(from, to)) : [];
+  // What the page shows: a merged or hidden topic has no card and no rows on it.
+  const visible = matterRows.filter((m) => !m.merged_into && !m.meta?.hidden);
+  const topics = visible.slice(0, MAX_TOPICS);
+  if (visible.length > topics.length) incomplete.push(`only ${MAX_TOPICS} of the ${visible.length} topics at this address were read`);
+  const stepRows = topics.length ? await fetchAll<{ id: number; matter_id: number }>((from, to) => supabase.from("agenda_items")
+    .select("id, matter_id").in("matter_id", topics.map((t) => t.id)).order("id").range(from, to)) : [];
+  const steps = stepRows.filter((r) => !isHiddenPropertyStep(property.meta, r.id)
+    && !(topics.find((t) => t.id === r.matter_id)?.meta?.hidden_duplicates || {})[String(r.id)]);
+  const stepIds = new Set(steps.map((s) => s.id));
+  const allMentions = [...new Set(links.map((l) => l.agenda_item_id).filter((x): x is number => x != null))].filter((id) => !stepIds.has(id));
+  const mentions = allMentions.slice(0, MAX_MENTIONS);
+  if (allMentions.length > mentions.length) incomplete.push(`only ${MAX_MENTIONS} of the ${allMentions.length} meeting items linked to this address were read`);
+
+  const [ownSources, topicSources] = await Promise.all([sourcesFor(supabase, { propertyId: property.id }), sourcesForMatters(supabase, topics.map((t) => t.id))]);
+  const contexts = new Map<string, string>();
+  const covered = new Set<number>();
+  const meetingIds = new Set<number>();
+  const headings = new Map<string, string>();
+  await mapLimit(topics, 3, async (t) => {
+    const own = steps.filter((s) => s.matter_id === t.id).map((s) => s.id);
+    const names = instruments([t.identifier, t.title].filter(Boolean).join("\n"));
+    const [records, bylaws, decided] = await Promise.all([itemRecords(supabase, own), bylawRecords(supabase, t.id), ruleDecisions(supabase, t.id, names)]);
+    records.covered.forEach((id) => covered.add(id));
+    records.meetingIds.forEach((id) => meetingIds.add(id));
+    incomplete.push(...decided.incomplete.map((why) => `${squash(t.title)}: ${why}`));
+    headings.set(`matter-${t.id}`, `CONTEXT matter-${t.id}: the topic "${squash(t.title)}"${names.length ? ` (its own bylaws and files: ${names.join(", ")})` : ""}`);
+    contexts.set(`matter-${t.id}`, [records.text, decided.text, bylaws, sourceRecordLines(topicSources.get(t.id) || [])].filter(Boolean).join("\n\n"));
+  });
+  await mapLimit(mentions, 4, async (id) => {
+    const records = await itemRecords(supabase, [id]);
+    records.covered.forEach((x) => covered.add(x));
+    records.meetingIds.forEach((x) => meetingIds.add(x));
+    headings.set(`item-${id}`, `CONTEXT item-${id}: one meeting item linked to this address, not part of a topic above`);
+    contexts.set(`item-${id}`, records.text);
+  });
+  const ordered = [...topics.map((t) => `matter-${t.id}`), ...mentions.map((id) => `item-${id}`)].filter((key) => contexts.get(key));
+  const addressSources = sourceRecordLines(ownSources);
+  const records = ordered.length || addressSources ? [
+    `ADDRESS: ${property.address}`,
+    ...ordered.map((key) => `${headings.get(key)}\n${contexts.get(key)}\nEND OF CONTEXT ${key}`),
+    addressSources,
+  ].filter(Boolean).join("\n\n") : "";
+
+  // The statements: what the page shows, each tied to the one context it is about.
+  const entries = page ? (Array.isArray(page) ? page : page.entries) : null;
+  const shownIn = (text: string | null | undefined, where: string | null | undefined) => !!squash(text) && tidy(where).includes(tidy(text));
+  const claims: Claim[] = [];
+  const lead = splitLead(property.meta?.summary).body;
+  const body = page && !Array.isArray(page) ? page.body : null;
+  for (const [i, sentence] of sentences(lead).entries()) {
+    // The lead is about the address as a whole, so any of its contexts may back it.
+    if (body === null || shownIn(sentence, body)) claims.push({ id: `lead-${i}`, key: null, subject: sentence, text: `Lead of the page: ${sentence}` });
+  }
+  for (const t of topics) {
+    const key = `matter-${t.id}`;
+    const card = entries?.find((e) => e.key === key)?.text;
+    if (entries && !card) continue;
+    const title = squash(t.title);
+    const first = sentences(t.plain_english_summary || "")[0] || squash(t.plain_english_summary);
+    // The badge sits before the title on the card; a status word inside the title is not the badge.
+    if (t.status && (!card || shownIn(t.status, card.split(title)[0])))
+      claims.push({ id: `${key}-badge`, key, context: key, subject: t.status, text: `Status badge on the card for the topic "${title}": ${t.status}` });
+    if (first && (!card || shownIn(first, card)))
+      claims.push({ id: `${key}-summary`, key, context: key, subject: first, text: `What the page says the topic "${title}" is: ${first}` });
+    if (t.meta?.status_line && (!card || shownIn(t.meta.status_line, card)))
+      claims.push({ id: `${key}-stands`, key, context: key, subject: squash(t.meta.status_line), text: `Where the page says the topic "${title}" stands: ${squash(t.meta.status_line)}` });
+  }
+  let uncovered = 0;
+  for (const e of entries || []) {
+    const step = e.key.match(/^step-(\d+)$/);
+    const item = e.key.match(/^item-(\d+)$/);
+    if (step) {
+      const row = steps.find((s) => s.id === Number(step[1]));
+      if (!row) continue;
+      if (!covered.has(row.id)) { uncovered++; continue; }
+      const title = squash(topics.find((t) => t.id === row.matter_id)?.title);
+      claims.push({ id: e.key, key: e.key, context: `matter-${row.matter_id}`, subject: rowSubject(e.text, contexts.get(`matter-${row.matter_id}`) || "", row.id),
+        text: `Timeline row for item ${row.id}, a step of the topic "${title}": ${squash(e.text)}` });
+    } else if (item && mentions.includes(Number(item[1]))) {
+      if (!covered.has(Number(item[1]))) { uncovered++; continue; }
+      claims.push({ id: e.key, key: e.key, context: e.key, subject: rowSubject(e.text, contexts.get(e.key) || "", Number(item[1])),
+        text: `Timeline row for meeting item ${item[1]}: ${squash(e.text)}` });
+    }
+  }
+  if (uncovered) incomplete.push(`${uncovered} ${uncovered === 1 ? "row on the page has" : "rows on the page have"} no minutes, motions or reports behind ${uncovered === 1 ? "it" : "them"}`);
+  return { claims, records, contexts, incomplete: [...new Set(incomplete)], meetingIds: [...meetingIds] };
+}
+
+/** Added to the verifier's instructions when the records come in contexts. */
+export const PROPERTY_VERIFY_GUIDANCE = `This page is about one address, and the RECORDS are split into CONTEXTS: each is a separate proposal (or one
+meeting item) the site links to the address. Separate applications share a lot all the time. Judge each statement
+only against the context it names: a decision in one context says nothing about another, and a quote from another
+context is not a source for it. Nothing outside these contexts is evidence: not another address, and not a closed
+meeting held the same night, which the record never ties to an address.
+A RECORD line marked "read by rule" is the minutes' or a motion's own words, with the record it is in. One marked
+DECISION that adopts a bylaw means the bylaw was adopted on that date, even when no motion is filed under the topic's
+own items; one marked PROPOSAL ONLY is not the step it proposes. A statement that the topic still awaits a step such
+a DECISION line records is contradicted.
+An adopted bylaw is only that. Adopting a road closure or a rezoning does not show land was sold, transferred,
+subdivided or built on: a statement that it was needs a record that says so, and a fix must not add one.`;

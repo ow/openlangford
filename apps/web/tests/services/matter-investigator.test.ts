@@ -696,5 +696,202 @@ describe("decisions the verifier used to drop", () => {
     expect(result.findings).toEqual([]);
     expect(result.status).toBe("incomplete");
   });
-});
 
+  // Owen's review of #143, run against the production census: carried motions the first rules read as adoptions.
+  const crdConsent =
+    'THAT Council consent to the Capital Regional District Board adopting Bylaw No. 4719, "Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025". | RESULT: CARRIED';
+  const one = (ref: string, text: string, title: string) =>
+    records({ [ref]: text }, { topic: { title, identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] });
+  const outline = { ...blank, status: "continue", calls: [call("meeting_outline", { meeting: "meeting:2" })] };
+  const reads = (...refs: string[]) => ({ ...blank, status: "continue", calls: refs.map((ref) => call("read", { ref })) });
+
+  it("rejects consent to a CRD bylaw as Council's adoption by rule, and never asks a model (motion 3146)", async () => {
+    const tools = one("item:3146", "MOTION motion:3146: " + crdConsent, "Traffic Safety Commission");
+    const claimed = { ...step, ref: "item:3146", date: "2025-06-16", outcome: "adopted", action: "Council adopted Bylaw No. 4719.", conditions: "", quote: crdConsent };
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("item:3146"),
+        { ...blank, steps: [claimed] },
+        answer,
+        // No blind check is queued: a model that would call this an adoption is never asked.
+        { findings: [{ key: "page", kind: "missing_outcome", detail: "Council adopted Bylaw 4719.", citations: ["s1"] }] },
+      ],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.verification).toEqual([
+      { id: "s1", verdict: "does_not_state", reason: "Rule: Council consented to another body's bylaw. It did not adopt one." },
+    ]);
+    expect(result.findings).toEqual([]);
+    expect(result.status).toBe("incomplete");
+    expect(result.unmet).toContain("Unverified citation: s1");
+    expect(investigationToFlags(result, page)).toEqual([]);
+  });
+
+  it("rejects adoption named as a deadline or a later event by rule (motions 2547 and 4189)", async () => {
+    const agreement =
+      "THAT Council approve the Mantle Heights DCC Agreement No. CON24-0019 and authorize the Mayor and CAO, or Corporate Officer, to execute the agreement after adoption of Bylaw No. 2143, 2024. | RESULT: CARRIED";
+    const deadline = "That Council require that all invasive species be removed from the lands within one year of adoption of Bylaw No. 2028. | RESULT: CARRIED";
+    const tools = records(
+      { "item:2547": "MOTION motion:2547: " + agreement, "item:4189": "MOTION motion:4189: " + deadline },
+      { topic: { title: "Mantle Heights", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:1" }] },
+    );
+    const adopted = (id: string, ref: string, n: number, quote: string) => ({
+      ...step,
+      id,
+      ref,
+      date: "2024-03-04",
+      outcome: "adopted",
+      action: `Council adopted Bylaw No. ${n}.`,
+      conditions: "",
+      quote,
+    });
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("item:2547", "item:4189"),
+        { ...blank, steps: [adopted("s1", "item:2547", 2143, agreement), adopted("s2", "item:4189", 2028, deadline)] },
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }] },
+        { findings: [] },
+      ],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.verification).toEqual([
+      { id: "s1", verdict: "does_not_state", reason: expect.stringMatching(/^Rule:/) },
+      { id: "s2", verdict: "does_not_state", reason: expect.stringMatching(/^Rule:/) },
+    ]);
+    expect(result.status).toBe("incomplete");
+  });
+
+  it("verifies only the adoption in a statement that also asserts a registration, and stays incomplete", async () => {
+    const tools = one("section:20857", bylawsSection, "Strandlund");
+    const compound = {
+      ...step,
+      ref: "section:20857",
+      date: "2022-06-06",
+      outcome: "adopted",
+      action: "Council adopted Road Closure Bylaw No. 2074 and Bylaw No. 2077, and the closure plan was registered at the Land Title Office.",
+      conditions: "",
+      // A wide quote that holds both numbers: 12.14 adopts 2074, 12.15 only gives 2077 its readings.
+      quote: bylawsSection.slice(bylawsSection.indexOf("THATCouncil"), bylawsSection.indexOf("12.16")).trim(),
+    };
+    const input = { ...page, title: "Strandlund", heading: "Strandlund", body: "Council considered adopting the bylaw." };
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("section:20857"),
+        { ...blank, steps: [compound] },
+        answer,
+        { findings: [{ key: "page", kind: "stale_status", detail: "The bylaw was adopted that night.", citations: ["s1"] }] },
+      ],
+      { tools },
+      input,
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.verification).toEqual([{ id: "s1", verdict: "states", reason: expect.stringMatching(/^Rule:/) }]);
+    // The step that goes forward says what the quote proves and nothing else.
+    const kept = result.notes.steps.find((s) => s.id === "s1");
+    expect(kept?.action).toBe("Council adopted Bylaw 2074.");
+    expect(requests.at(-1)?.prompt).not.toMatch(/adopted[^"]*2077|registered|Land Title/);
+    const lead = result.notes.leads.find((l) => l.what.startsWith("Unproved part of s1:"));
+    expect(lead).toMatchObject({ status: "open", tried: "section:20857" });
+    expect(lead?.why).toContain("Bylaw 2077, which the quote does not record this step on");
+    expect(lead?.why).toContain('"registered"');
+    // The proven adoption is kept as a finding; the run is not clean and offers no toolbar edit.
+    expect(result.findings).toEqual([
+      expect.objectContaining({ kind: "stale_status", citations: ["s1"], suggestion: expect.stringContaining("2022-06-06: Council adopted Bylaw 2074.") }),
+    ]);
+    expect(result.unmet).toContain("Unverified assertion: s1");
+    expect(result.status).toBe("incomplete");
+    expect(investigationToFlags(result, input)).toEqual([]);
+  });
+
+  it("keeps a proven adoption when the earlier direction cited beside it fails (2148/2150 Millstream, Bylaw 1719)", async () => {
+    // The shape of the run on section 6008; the wording here is synthetic.
+    const minutes = "BYLAW NO. 1719 (ADOPTION)\nMOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\n\nThat Council adopt Bylaw No. 1719.\n\nCARRIED.";
+    const tools = records(
+      {
+        "item:9100":
+          "MOTION motion:9100: That Council direct staff to work with the owner of 2148 and 2150 Millstream Road on frontage improvements. | RESULT: CARRIED",
+        "section:6008": minutes,
+      },
+      { topic: { title: "2148 and 2150 Millstream Road", identifier: null }, rows: [{ meeting: "meeting:2", ref: "item:9100" }] },
+    );
+    const direction = {
+      ...step,
+      id: "s1",
+      ref: "item:9100",
+      date: "2017-06-19",
+      outcome: "directed",
+      action: "Council directed staff to prepare a rezoning bylaw for 2148 and 2150 Millstream Road.",
+      conditions: "",
+      quote: "That Council direct staff to work with the owner of 2148 and 2150 Millstream Road on frontage improvements. | RESULT: CARRIED",
+    };
+    const adoption = {
+      ...step,
+      id: "s2",
+      ref: "section:6008",
+      date: "2018-01-15",
+      outcome: "adopted",
+      action: "Council adopted Bylaw No. 1719.",
+      conditions: "",
+      quote: "That Council adopt Bylaw No. 1719.\n\nCARRIED.",
+    };
+    const input = { ...page, title: "2148 and 2150 Millstream Road", heading: "2148 and 2150 Millstream Road", body: "Rezoning proposed in 2017." };
+    const inadequate = { verdict: "does_not_state", reason: "The quote is about frontage improvements, not a rezoning bylaw." };
+    const { result, requests } = await replay(
+      [
+        outline,
+        reads("item:9100", "section:6008"),
+        { ...blank, steps: [direction, adoption] },
+        { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }] },
+        inadequate, // the unrelated 2017 direction, judged by the model
+        { findings: [{ key: "page", kind: "missing_outcome", detail: "Council adopted the bylaw in January 2018.", citations: ["s1", "s2"] }] },
+      ],
+      { tools },
+      input,
+    );
+    expect(blindChecks(requests)).toHaveLength(1);
+    expect(result.verification).toEqual([
+      { id: "s1", ...inadequate },
+      { id: "s2", verdict: "states", reason: expect.stringMatching(/^Rule:/) },
+    ]);
+    // The failed citation never reaches the judge, and the adoption is not discarded with it.
+    expect(requests.at(-1)?.prompt).not.toContain("frontage");
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        kind: "missing_outcome",
+        citations: ["s2"],
+        suggestion: "Link section:6008 and add this timeline step: 2018-01-15: Council adopted Bylaw No. 1719.",
+      }),
+    ]);
+    // Incomplete, with each gap named; never reported clean and never turned into an edit.
+    expect(result.status).toBe("incomplete");
+    expect(result.unmet).toEqual(
+      expect.arrayContaining([
+        "Unverified citation: s1",
+        "Answer keeps only its verified steps: page",
+        "Finding keeps only its verified citations: missing_outcome page",
+      ]),
+    );
+    expect(investigationToFlags(result, input)).toEqual([]);
+  });
+
+  it("does not take a FIRST READING heading over a motion to adopt as proof, even when the quote omits the heading (section 42150)", async () => {
+    const record = (shared as unknown as { records: { text: string }[] }).records[0].text;
+    const tools = one("section:42150", record, "Zoning Amendment No. 443");
+    const claimed = { ...step, ref: "section:42150", date: "2015-09-08", outcome: "adopted", action: "Council adopted Bylaw No. 1596.", conditions: "", quote: "That Council adopt Bylaw No. 1596.\n\nCARRIED." };
+    const { result, requests } = await replay(
+      [outline, reads("section:42150"), { ...blank, steps: [claimed] }, answer, { findings: [] }],
+      { tools },
+    );
+    expect(blindChecks(requests)).toHaveLength(0);
+    expect(result.verification).toEqual([
+      { id: "s1", verdict: "does_not_state", reason: expect.stringContaining("The record disagrees with itself: the heading over this motion says FIRST READING") },
+    ]);
+    expect(result.notes.leads).toContainEqual(expect.objectContaining({ status: "open", why: expect.stringContaining("An editor has to settle it.") }));
+    expect(result.status).toBe("incomplete");
+  });
+});

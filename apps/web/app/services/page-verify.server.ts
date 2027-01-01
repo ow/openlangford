@@ -14,6 +14,7 @@ import { checkCitations, quoteBacked, type CitationQuestion } from "./citation-g
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
+import { PROPERTY_VERIFY_GUIDANCE, propertyEvidence, refInContext } from "./property-evidence.server";
 
 /**
  * The page check's second reading: the page's own statements against the records behind them. A topic page's
@@ -23,7 +24,35 @@ import { sourceRecordLines, sourcesFor } from "./sources.server";
  * (or contradicts them) becomes an "unsupported" flag that quotes what the record does say.
  */
 
-export type Claim = { id: string; key: string | null; text: string };
+/** `context` names the one block of records a statement may be proved from (an address page keeps its proposals
+ * apart: property-evidence.server.ts). Without it, the page's records as a whole back the statement.
+ * `subject` is the statement's own words without the topic title that frames it: the permit and bylaw numbers in it
+ * say which application it is about, and a record about another one is never its proof (citation-gate.server.ts). */
+export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string };
+/** Why a page's statements were or weren't compared with the records. Only "compared" and "incomplete" reach the model. */
+export type VerifyState = "unsupported_type" | "not_found" | "no_claims" | "no_records" | "incomplete" | "compared";
+const VERIFIED_KINDS: Record<string, string> = { matters: "topic", meetings: "meeting", properties: "address" };
+const verifiedNoun = (path: string): string | undefined => VERIFIED_KINDS[path.match(/^\/([a-z]+)\/[^/]+$/)?.[1] ?? ""];
+type VerifyInput = NonNullable<Awaited<ReturnType<typeof claimsAndRecords>>>;
+
+/** Which of the six a page's input is. Four are different reasons nothing is compared, and each is named, so "no
+ * records" is never a stand-in for "not built", "not found" or "nothing to test". */
+export function verifyInputState(path: string, input: VerifyInput | null): VerifyState {
+  if (!verifiedNoun(path)) return "unsupported_type";
+  if (!input) return "not_found";
+  if (!input.records) return "no_records";
+  if (!input.claims.length) return "no_claims";
+  return input.incomplete?.length || input.uncovered ? "incomplete" : "compared";
+}
+/** What the editor is told when nothing was compared. */
+export function notComparedReason(path: string, state: VerifyState): string | null {
+  const noun = verifiedNoun(path);
+  return state === "unsupported_type" ? "Couldn’t verify this page: the record check doesn’t cover this kind of page, so none of its statements were compared with the records."
+    : state === "not_found" ? `Couldn’t verify this ${noun}: it wasn’t found in the database, so there was nothing to compare.`
+    : state === "no_records" ? `Couldn’t verify this ${noun}: no supporting records were found for its statements.`
+    : state === "no_claims" ? `Couldn’t verify this ${noun}: its records were found, but the page makes no statements they can be compared with.`
+    : null;
+}
 /** Records are never cut to fit: a model that sees only part of a report flags true figures as unconfirmed. A page whose
  * records would overflow the review model's context fails openly instead (about 3 million characters, far beyond any
  * real page). */
@@ -203,10 +232,14 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
   return badge ? [{ id: "badge", key: null, text: `Status badge: ${badge}` }] : [];
 }
 
-/** The statements a page makes and the records behind them, for a topic or a meeting page; null for others. */
-export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[] } | null> {
+/** The statements a page makes and the records behind them, for a topic, a meeting or an address page. Null when the
+ * path is another kind of page, or names a topic, meeting or address that doesn't exist. */
+export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[];
+  contexts?: Map<string, string>; incomplete?: string[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
+  const address = path.match(/^\/properties\/([^/]+)$/)?.[1];
+  if (address) return propertyEvidence(supabase, address, page);
   if (topic) {
     const { data: m, error: readError } = await supabase.from("matters").select("id, title, identifier, plain_english_summary, meta").eq("slug", topic).maybeSingle();
     if (readError) throw new Error("Could not load the topic");
@@ -326,7 +359,7 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
 }
 
 /** The prompt that compares a page's statements with the records behind them. */
-export function verifyPrompt(claims: Claim[], records: string) {
+export function verifyPrompt(claims: Claim[], records: string, guidance = "") {
   return `You check a page of Open Langford (a site that follows Langford City council) against the council's own
 records. For each numbered statement the page makes, say whether the records support it:
 Lines marked NOTES were written by a model from a report and may be wrong: they can tell you what a report covers, but
@@ -353,34 +386,41 @@ contradicted. A BYLAW COPY without certified dates is not evidence of adoption.
 A SOURCE line is from outside Council's record: the City's own publication, or someone else's report (it says who).
 It supports only a statement that carries that attribution ("Victoria News reported the City paid about $2.2M";
 "the City said in a news release…"): the same fact stated as Council's own doing, with no attribution, is
-not_in_record. A City publication is the City speaking and may be relied on as its own words.
+not_in_record. A City publication is the City speaking and may be relied on as its own words.${guidance ? `\n${guidance}` : ""}
 
 STATEMENTS
-${claims.map((c) => `[${c.id}] ${c.text}`).join("\n")}
+${claims.map((c) => `[${c.id}]${c.context ? ` (about CONTEXT ${c.context})` : ""} ${c.text}`).join("\n")}
 
 RECORDS
 ${records}`;
 }
 
 /** Flags for the page's statements that its records don't back. Empty when the page has no checkable statements. */
-export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: { warning: string | null }): Promise<PageFlag[]> {
-  const input = await claimsAndRecords(supabase, path, page);
-  const matter = path.startsWith("/matters/") && page && !Array.isArray(page) ? page : null;
+export async function verifyAgainstRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[], coverage?: { warning: string | null; state?: VerifyState }): Promise<PageFlag[]> {
+  const shown = page && !Array.isArray(page) ? page : null;
+  const matter = path.startsWith("/matters/") ? shown : null;
   const warnings = new Set<string>();
   const warn = (why: string) => {
     warnings.add(why);
     if (coverage) coverage.warning = [...warnings].join(" ");
   };
-  if (!input || !input.claims.length || !input.records) {
-    warn("Couldn’t verify this topic: no supporting records were found for its statements.");
+  const input = verifiedNoun(path) ? await claimsAndRecords(supabase, path, page) : null;
+  const state = verifyInputState(path, input);
+  if (coverage) coverage.state = state;
+  reviewTrace("verify_input", { path, state, claims: input?.claims.length ?? 0, contexts: input?.contexts ? [...input.contexts.keys()] : null, incomplete: input?.incomplete ?? [] });
+  const stopped = notComparedReason(path, state);
+  if (stopped || !input) {
+    if (stopped) warn(stopped);
     return [];
   }
+  // Known gaps in what was retrieved: the comparison still runs, and the result is never reported as complete.
+  if (input.incomplete?.length) warn(`Not every record could be read: ${input.incomplete.join("; ")}.`);
   const events = input.chronology ? await extractEvents(input.chronology, () => warn("Couldn’t verify every outcome against a source passage.")) : [];
   if (input.uncovered || (input.chronology && !events.length)) {
     if (!warnings.size) warn("Couldn’t verify every outcome from the available records.");
   }
   const gaps = matter && events.length ? await compareEvents(events, matter) : [];
-  const prompt = verifyPrompt(input.claims, input.records);
+  const prompt = verifyPrompt(input.claims, input.records, input.contexts ? PROPERTY_VERIFY_GUIDANCE : "");
   const result = await getAiClient().json({ stage: "verify", prompt, schema: VerifySchema, schemaName: "page_verify" });
   if (getAiRequestContext()?.staffStudio) {
     const checked = new Set(result.data.verdicts.map(v => v.id));
@@ -396,9 +436,10 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     // neighbour or from another year's record. The blind gate also sees the
     // exact passage and has to establish its relation to the claim.
     const itemId = claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1];
-    const record = itemId ? input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
+    // On an address page a statement is proved from its own proposal's records, never another's.
+    const record = claim.context ? input.contexts?.get(claim.context) ?? "" : itemId ? input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
       .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "" : input.records;
-    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const};
+    return {id:v.id, claim:claim.text, quote:v.source, record, relation:"supports" as const, subject: claim.subject};
   }));
   const priority = (verdict: string) => verdict === "contradicted" ? 0 : verdict === "not_in_record" ? 1 : verdict === "cannot_check" ? 2 : 3;
   const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
@@ -411,15 +452,22 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const signal = AbortSignal.timeout(120_000);
   const findings = await mapLimit(doubted, 4, async (v) => {
     const claim = byId.get(v.id)!;
-    const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1]) || undefined;
-    const entry = matter?.entries.find(e => e.key === claim.key)?.text;
+    const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item|step)-(\d+)$/)?.[1]) || undefined;
+    const entry = shown?.entries.find(e => e.key === claim.key)?.text;
+    // An address page's statement is proved from its own context; its lead, from any context of that address.
+    const own = !input.contexts ? null : claim.context ? input.contexts.get(claim.context) ?? "" : input.records;
+    const matterId = input.matterId ?? (Number(claim.context?.match(/^matter-(\d+)$/)?.[1]) || undefined);
     try {
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
         "Find the dated record for this exact claim. A missing passage is not a contradiction.",
-        2, signal, CHECK_STATEMENT, deadline, { matterId: input.matterId, meetingIds: input.meetingIds, itemId, entry });
+        2, signal, CHECK_STATEMENT, deadline, { matterId, meetingIds: input.meetingIds, itemId, entry });
       if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
-      const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref)).slice(0,4);
+      // The search may roam; what it cites must still be one of this statement's own records. A record from
+      // another proposal, another address or a closed meeting is dropped, and the statement stays unverified.
+      const refs = finding.ref.split(/[;,\s]+/).filter(ref => /^[a-z]+:\d+(?::[\d.]+)?$/.test(ref))
+        .filter(ref => own === null || refInContext(ref, own)).slice(0,4);
+      if (own !== null && !refs.length) return { finding: { ...finding, verdict: "not_found" as const }, record: "" };
       const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
       return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
@@ -428,7 +476,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const questions: CitationQuestion[] = findings.flatMap(({ finding, record }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
     const v = doubted[i];
-    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text,
+    const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: byId.get(v.id)!.subject,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, heading: record.split("\n")[0] };
     // The original verify model wrote a fix before research had even started. It must independently
@@ -490,7 +538,7 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
   const byId = new Map(claims.map(c => [c.id, c]));
   const proofs = await checkCitations(data.verdicts.flatMap(v =>
     byId.has(v.id) && (v.verdict === "supported" || v.verdict === "contradicted") ? [{
-      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records,
+      id: v.id, claim: byId.get(v.id)!.text, quote: v.source, record: records, subject: byId.get(v.id)!.subject,
       relation: v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }] : []), signal);
   return new Map(claims.map(c => {
