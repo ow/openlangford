@@ -1,3 +1,4 @@
+import { citedPassages, markPassages, PropertyCitations, researchSelectors, withoutPassageLabels, type Passage, type PropertyPassages } from "./property-passages.server";
 import { createMatterTools } from "./matter-tools.server";
 import { matterContinuation } from "./matter-continuation.server";
 import { compareEvents, crossFiledEvidence, extractEvents, laterText, legislativeIdentifiers, reportRecords,
@@ -10,7 +11,7 @@ import { completeVoteCounts } from "../lib/vote-coverage";
 import type { PageFlag } from "../lib/page-review-types";
 import type { PageEntry, ReadPage } from "./page-check.server";
 import { research, readRecord, CHECK_STATEMENT } from "./record-research.server";
-import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading, quoteBacked, type CitationQuestion } from "./citation-gate.server";
+import { carriedDecision, checkCitations, citationRef, contestedStep, otherBylawHeading, quoteBacked, linkedLooseItemRecords, type CitationQuestion } from "./citation-gate.server";
 import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -78,6 +79,12 @@ const VerifySchema = z.object({
   })),
 });
 
+const AddressSchema = z.object({
+  verdicts: z.array(VerifySchema.shape.verdicts.element.extend({
+    citations: PropertyCitations,
+  })),
+});
+
 /** A text's sentences. A sentence ends at ".", "!" or "?" followed by a space and a capital (or the end), never at
  * a decimal point or an abbreviation inside a figure: "$4,408,940.67" split there had read as "67 plus GST". */
 export const sentences = (text: string) =>
@@ -121,7 +128,7 @@ export async function topicItemIds(supabase: SupabaseClient, matterId: number): 
  * Nothing is cut: motions, report text and minutes go in whole. (2026-11-06: item 973 had its staff report attached
  * but no motion, so the minutes saying "That Council approve Council Policy POL-0155-ADMIN … CARRIED" never reached
  * the fix agent, which wrote that the record doesn't say what Council decided.) */
-export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string>; meetingIds: number[] }> {
+export async function itemRecords(supabase: SupabaseClient, itemIds: number[], index?: Map<string, Passage>): Promise<{ text: string; covered: Set<number>; descriptions: Map<number, string>; meetingIds: number[] }> {
   const covered = new Set<number>();
   if (!itemIds.length) return { text: "", covered, descriptions: new Map(), meetingIds: [] };
   const chunks = Array.from({ length: Math.ceil(itemIds.length / 200) }, (_, i) => itemIds.slice(i * 200, i * 200 + 200));
@@ -151,7 +158,7 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
     }
   }
   const out: string[] = [];
-  const shown = new Map<string, number>();  // an unattached section already given in full -> the item it was given under
+  const shown = new Map<number, number>();  // an unattached section already given in full -> the item it was given under
   for (const item of items) {
     const meeting = Array.isArray(item.meetings) ? item.meetings[0] : item.meetings;
     // Council minutes often file a decision under the name of the referring committee.
@@ -163,17 +170,21 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
     for (const m of motions.filter((m) => m.agenda_item_id === item.id)) {
       const counts = completeVoteCounts(m);
       const opposed = (m.votes || []).filter((v: any) => v.vote === "No").length;
-      lines.push(`  MOTION: ${String(m.text_content || "")} | RESULT: ${m.result || "not recorded"}` +
+      const motion = `${String(m.text_content || "")} | RESULT: ${m.result || "not recorded"}` +
         `${counts ? ` | VOTE ${counts.yes}–${counts.no}` : opposed ? ` | ${opposed} named as opposed (full vote not recorded)` : ""}` +
-        `${m.mover ? ` | moved by ${m.mover}` : ""}${m.seconder ? `, seconded by ${m.seconder}` : ""} | MOTION ID: ${m.id}${m.disposition ? ` | DISPOSITION: ${m.disposition}` : ""}`);
+        `${m.mover ? ` | moved by ${m.mover}` : ""}${m.seconder ? `, seconded by ${m.seconder}` : ""} | MOTION ID: ${m.id}${m.disposition ? ` | DISPOSITION: ${m.disposition}` : ""}`;
+      lines.push("  MOTION: " + markPassages(index, "motion:" + m.id, lines[0], motion));
     }
+    // Negative provenance only: a bare unattached copy of a motion must
+    // not erase a real conflict between the linked item title and its vote.
+    const conflictRecords = lines.length > 1 ? [withoutPassageLabels(lines.join("\n"))] : [];
     for (const d of docs.filter((d) => d.agenda_item_id === item.id)) {
       const facts = Array.isArray(d.key_facts) ? d.key_facts.join("; ") : "";
       // Extracted by a model from the report: a pointer to what the report covers, not the report's words.
       if (facts) lines.push(`  NOTES (model-extracted from report "${d.title}"): ${facts}`);
     }
     const text = sections.filter((s) => s.agenda_item_id === item.id)
-      .map((s) => `${s.section_title ? `${s.section_title}: ` : ""}${s.section_text || ""}`).join(" ").replace(/\s+/g, " ");
+      .map((s) => (s.section_title ? s.section_title + ": " : "") + markPassages(index, "section:" + s.id, lines[0], String(s.section_text || "").replace(/\s+/g, " "), conflictRecords)).join(" ").replace(/\s+/g, " ");
     if (text) lines.push(`  DOCUMENT TEXT: ${text}\n  SECTION REFS: ${sections.filter(s=>s.agenda_item_id===item.id).map(s=>"section:"+s.id).join(", ")}`);
     const pattern = subjectPattern(item.title);
     const identifiers = legislativeIdentifiers(item.title ?? "");
@@ -188,9 +199,14 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[]): 
       // second item at the same meeting points back to it).
       for (const t of (loose.get(item.meeting_id) || []).filter(t => namesSubject(t.text))) {
         const flat = t.text.replace(/\s+/g, " ");
-        const before = shown.get(flat);
+        const before = shown.get(t.id);
+        // Unattached minutes have the meeting's date/body and their own
+        // headings, NOT the item that happened to match a search. This also
+        // gives the same physical passage a stable identity across contexts.
+        const heading = `SECTION ${t.id} (${meeting?.meeting_date ?? "date unknown"}): Unattached ${t.minutes ? "minutes" : "report text"} of ${meeting?.title ?? "this meeting"} (may concern other items)`;
+        const labelled = markPassages(index, "section:" + t.id, heading, flat, conflictRecords);
         if (before !== undefined) lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}): the same text as given under ITEM ${before}.`);
-        else { shown.set(flat, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${flat}`); }
+        else { shown.set(t.id, item.id); lines.push(`  MINUTES OR REPORT TEXT FROM THIS MEETING (section:${t.id}; may concern other items): ${labelled}`); }
       }
     }
     if (motions.some(m=>m.agenda_item_id===item.id)||sections.some(s=>s.agenda_item_id===item.id)|| (loose.get(item.meeting_id)??[]).some(t=>namesSubject(t.text))) covered.add(item.id);
@@ -244,7 +260,7 @@ export function visibleBadgeClaim(page: ReadPage): Claim[] {
 /** The statements a page makes and the records behind them, for a topic, a meeting or an address page. Null when the
  * path is another kind of page, or names a topic, meeting or address that doesn't exist. */
 export async function claimsAndRecords(supabase: SupabaseClient, path: string, page?: ReadPage | PageEntry[]): Promise<{ claims: Claim[]; records: string; uncovered?: number; chronology?: string; matterId?:number; meetingIds?: number[];
-  contexts?: Map<string, string>; incomplete?: string[] } | null> {
+  contexts?: Map<string, string>; passages?: PropertyPassages; incomplete?: string[] } | null> {
   const topic = path.match(/^\/matters\/([^/]+)$/)?.[1];
   const meeting = path.match(/^\/meetings\/([^/]+)$/)?.[1];
   const address = path.match(/^\/properties\/([^/]+)$/)?.[1];
@@ -424,6 +440,11 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     warnings.add(why);
     if (coverage) coverage.warning = [...warnings].join(" ");
   };
+  // Leave room for the reader in parallel, final citation gate and the
+  // snapshot/save inside the local worker's 30-minute subprocess limit.
+  const addressDeadline = path.startsWith("/properties/") && getAiRequestContext()?.staffStudio?.local
+    ? Date.now() + 27 * 60_000 : undefined;
+  const addressSignal = addressDeadline === undefined ? undefined : AbortSignal.timeout(Math.max(1, addressDeadline - Date.now()));
   const input = verifiedNoun(path) ? await claimsAndRecords(supabase, path, page) : null;
   const state = verifyInputState(path, input);
   if (coverage) coverage.state = state;
@@ -441,7 +462,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   }
   const gaps = matter && events.length ? await compareEvents(events, matter) : [];
   const prompt = verifyPrompt(input.claims, input.records, input.contexts ? PROPERTY_VERIFY_GUIDANCE : "");
-  const result = await getAiClient().json({ stage: "verify", prompt, schema: VerifySchema, schemaName: "page_verify" });
+  const result = await getAiClient().json({ stage: "verify", prompt, schema: input.passages ? AddressSchema : VerifySchema, schemaName: "page_verify", signal: addressSignal });
   if (getAiRequestContext()?.staffStudio) {
     const checked = new Set(result.data.verdicts.map(v => v.id));
     if (checked.size !== result.data.verdicts.length || checked.size !== input.claims.length ||
@@ -457,7 +478,11 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     // exact passage and has to establish its relation to the claim.
     const itemId = claim.key?.match(/^(?:agenda|mention|background|item)-(\d+)$/)?.[1];
     // On an address page a statement is proved from its own proposal's records, never another's.
-    if (claim.context) return input.contexts?.get(claim.context) ?? "";
+    if (input.contexts) {
+      // Selection labels are not evidence for the legacy verbatim-quote path.
+      const scope = claim.context ? input.contexts.get(claim.context) ?? "" : input.records;
+      return withoutPassageLabels(scope);
+    }
     if (!itemId) return input.records;
     const block = input.records.split(/(?=^(?:ITEM|MOTION|SECTION) \d+ \(|^REPORT \d+ \(|^DATED BYLAW |^BYLAW COPY |^SOURCE )/m)
       .find(block => block.startsWith("ITEM " + itemId + " (")) ?? "";
@@ -468,9 +493,12 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   };
   const firstCited: CitationQuestion[] = supported.map(v => {
     const claim = byId.get(v.id)!;
-    return {id:v.id, claim:claim.text, quote:v.source, record: ownRecord(claim), relation:"supports" as const, subject: subjectOf(claim)};
+    const ids = (v as { citations?: string[] }).citations;
+    const parts = input.passages && ids?.length ? citedPassages(input.passages, claim.context, ids) : undefined;
+    return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
+      subject: subjectOf(claim), property: !!input.contexts, ...(parts ? { parts } : {}) };
   });
-  const initialSupport = await checkCitations(firstCited);
+  const initialSupport = await checkCitations(firstCited, addressSignal);
   // Statements whose quoted proof is a record that disagrees with itself (a FIRST READING title over a carried motion
   // to adopt). The rule refused it; a search may still find the step in a record that is clear.
   const contested = new Map(firstCited.flatMap(q => { const why = contestedStep(q); return why ? [[q.id, why] as const] : []; }));
@@ -479,13 +507,20 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   const priority = (v: { id: string; verdict: string }) => v.verdict === "contradicted" ? 0 : v.verdict === "not_in_record" || contested.has(v.id) || misheaded.has(v.id) ? 1 : v.verdict === "cannot_check" ? 2 : 3;
   const pending = result.data.verdicts.filter(v => byId.has(v.id) && initialSupport.get(v.id) !== "states")
     .sort((a,b) => priority(a)-priority(b));
-  // Page-level budget, not one unbounded loop per sentence. Four sessions with
-  // two action turns and a final finding, concurrent, share one wall clock.
-  // Remainders are coverage, never a pile of actionable flags.
-  const doubted = pending.slice(0, 4);
-  const deadline = Date.now() + 120_000;
-  const signal = AbortSignal.timeout(120_000);
-  const findings = await mapLimit(doubted, 4, async (v) => {
+  // Give every unsupported address claim a chance to research under a
+  // shared wall clock (four is concurrency, not coverage). Leave the
+  // existing topic/meeting budget untouched; those have different tools.
+  const address = !!input.contexts;
+  const local = !!getAiRequestContext()?.staffStudio?.local;
+  const budget = address && local ? Math.max(0, Math.min(12 * 60_000, addressDeadline! - Date.now() - 240_000)) : 120_000;
+  const deadline = Date.now() + budget;
+  const signal = AbortSignal.timeout(budget);
+  const attempted = new Set<string>();
+  const interrupted = new Set<string>();
+  const expired = () => signal.aborted || Date.now() >= deadline;
+  const findings = await mapLimit(pending, 4, async (v) => {
+    if (expired()) return { finding: null, record: "" };
+    attempted.add(v.id);
     const claim = byId.get(v.id)!;
     const itemId = Number(claim.key?.match(/^(?:agenda|mention|background|item|step)-(\d+)$/)?.[1]) || undefined;
     const entry = shown?.entries.find(e => e.key === claim.key)?.text;
@@ -493,10 +528,30 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const own = !input.contexts ? null : claim.context ? input.contexts.get(claim.context) ?? "" : input.records;
     const matterId = input.matterId ?? (Number(claim.context?.match(/^matter-(\d+)$/)?.[1]) || undefined);
     try {
+      // Supply the actual in-scope records, not just a path and a search engine. A
+      // compound claim can need both a motion and its report, or two different votes.
+      const context = own && input.passages ? `
+Use these primary documents first, then search and read for any gaps. A claim about completed work
+or a sale requires explicit proof of completion; intention, an agreement or a vote alone is not enough.
+If supported, put the IDs of ALL required [cite ID] passages in finding.citations as an array
+(e.g. ["motion:123", "section:456/1"]). Never put them only in explanation. Use ref and quote
+only for a single ordinary record without labels, otherwise null. If one source establishes
+only the decision, include additional passages for the proposal’s specific terms.
+Include the specific building, use, dates and measurements, not only the permission or motion.
+The displayed passages will be read independently. For a contradiction give one ordinary record ref
+and its exact quote. Do not splice words together. Use not_found if proof is missing.
+THE ENTRY'S OWN RECORDS:
+${own}` : "";
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
-        "Find the dated record for this exact claim. A missing passage is not a contradiction.",
-        2, signal, CHECK_STATEMENT, deadline, { matterId, meetingIds: input.meetingIds, itemId, entry });
+        "Find the dated record for this exact claim. A missing passage is not a contradiction." + context,
+        address && local ? 6 : 2, signal, CHECK_STATEMENT, deadline, { matterId, meetingIds: input.meetingIds, itemId, entry, labelledPassages: !!context });
+      if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
+      const ids = finding.verdict === "supported" ? researchSelectors(finding) : undefined;
+      if (input.passages && ids) {
+        const parts = citedPassages(input.passages, claim.context, ids);
+        return { finding, record: "", parts };
+      }
       if (!finding.ref || !finding.quote || finding.verdict === "not_found") return { finding, record: "" };
       // The search may roam; what it cites must still be one of this statement's own records. A record from
       // another proposal, another address or a closed meeting is dropped, and the statement stays unverified.
@@ -504,16 +559,23 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
         .filter(ref => own === null || refInContext(ref, own)).slice(0,4);
       if (own !== null && !refs.length) return { finding: { ...finding, verdict: "not_found" as const }, record: "" };
       const cited = await Promise.all(refs.map(async ref => ({ ref, record: await readRecord(supabase, ref).catch(() => "") })));
+      if (expired()) { interrupted.add(v.id); return { finding: null, record: "" }; }
       const match = cited.find(r => quoteBacked(finding.quote, r.record));
       return { finding: match ? { ...finding, ref: match.ref } : finding, record: match?.record || "" };
-    } catch { return { finding: null, record: "" }; }
+    } catch {
+      if (expired()) interrupted.add(v.id);
+      return { finding: null, record: "" };
+    }
   });
-  const questions: CitationQuestion[] = findings.flatMap(({ finding, record }, i) => {
+  const questions: CitationQuestion[] = findings.flatMap(({ finding, record, parts }, i) => {
     if (!finding || finding.verdict === "not_found") return [];
-    const v = doubted[i];
+    const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!),
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
-      quote: finding.quote, record, heading: record.split("\n")[0] };
+      quote: finding.quote, record, heading: record.split("\n")[0], parts, property: address,
+      // The read tool may return the unattached section on its own. The
+      // agenda title/motion conflict still applies to that exact source.
+      conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
     // The original verify model wrote a fix before research had even started. It must independently
     // follow from the verified contradictory source, not simply inherit the earlier suggestion.
     return [proof, ...(finding.verdict === "contradicted" && v.fix ? [{
@@ -527,7 +589,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   // a decision on a named bylaw or file, found in one record of the statement's own. It then faces the same blind
   // judge as a search's citation, for the contradiction and for the fix. Anything less stays unverified as before.
   const firstReading = new Map<string, { quote: string; ref: string | null; explanation: string }>();
-  for (const [i, v] of doubted.entries()) {
+  for (const [i, v] of pending.entries()) {
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
@@ -537,8 +599,9 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));
   }
-  const proofs = await checkCitations(questions);
-  const flags: PageFlag[] = doubted.flatMap<PageFlag>((v, i) => {
+  const proofs = await checkCitations(questions, addressSignal);
+  if (addressSignal?.aborted && questions.length) warn("The overall check time limit interrupted independent citation verification.");
+  const flags: PageFlag[] = pending.flatMap<PageFlag>((v, i) => {
     const claim = byId.get(v.id)!;
     const kept = firstReading.get(v.id);
     const found = kept ? { verdict: "contradicted" as const, ...kept } : findings[i].finding;
@@ -556,7 +619,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
       research: { verdict: "contradicted" as const, explanation, quote: found.quote, ref: found.ref, verified: true },
     }];
   });
-  const unverified = pending.length - doubted.filter(v => proofs.get(v.id) === "states").length;
+  const unverified = pending.filter(v => proofs.get(v.id) !== "states").length;
   // Say why, when a statement stays unverified because its record disagrees with itself: a count alone reads as
   // "not looked at", and this one needs a person to read the minutes.
   const unsettled = [...new Set(pending.filter(v => contested.has(v.id) && proofs.get(v.id) !== "states").map(v => contested.get(v.id)!))];
@@ -565,11 +628,27 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   if (mismatched.length) warn(`A heading names one bylaw and the motion under it another, which proves no step on the heading's bylaw (${mismatched.join("; ")}). An editor has to read the minutes.`);
   const missingVerdicts = input.claims.filter(c => !result.data.verdicts.some(v => v.id === c.id)).length;
   const checkedCount = input.claims.length - missingVerdicts;
-  reviewTrace("verification_coverage", { checked: checkedCount, researched: doubted.length, budgetSkipped: pending.length - doubted.length, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
+  const skipped = pending.length - attempted.size;
+  reviewTrace("verification_coverage", { checked: checkedCount, researched: attempted.size, interrupted: interrupted.size, budgetSkipped: skipped, unverified: unverified + missingVerdicts, uncovered: input.uncovered ?? 0, warnings: [...warnings] });
   if (warnings.size || unverified || missingVerdicts) {
     const remaining = unverified + missingVerdicts;
     const count = input.claims.length;
-    warn(`Checked ${checkedCount} of ${count} submitted ${count === 1 ? "claim" : "claims"}` +
+    if (input.contexts && remaining) {
+      // Show the actual words, not an implication that missing proof contradicts them.
+      const unresolved = input.claims.filter(c => initialSupport.get(c.id) !== "states" && proofs.get(c.id) !== "states");
+      const excerpts = unresolved.map(c => {
+        // A generic status badge must name its topic; don't show just "Approved".
+        const words = c.id.endsWith("-badge") ? c.text : subjectOf(c).split("\n", 1)[0];
+        return "“" + (words.length > 180 ? words.slice(0, 179) + "…" : words) + "”";
+      });
+      const supported = count - remaining - flags.length;
+      warn(`${supported} of ${count} ${count === 1 ? "claim" : "claims"} verified.` +
+        (flags.length ? ` ${flags.length} contradicted by the records.` : "") +
+        " Couldn’t verify: " + excerpts.join("; "));
+    }
+    if (skipped) warn(`The research time limit left ${skipped} without a follow-up.`);
+    if (interrupted.size) warn(`The research time limit interrupted ${interrupted.size} follow-up ${interrupted.size === 1 ? "search" : "searches"} before a finding.`);
+    if (!input.contexts || !remaining) warn(`Checked ${checkedCount} of ${count} submitted ${count === 1 ? "claim" : "claims"}` +
       (remaining ? `; ${remaining} ${remaining === 1 ? "remains" : "remain"} unverified.` : "."));
   }
   // Distinct verified discrepancies can share an entry key. Preserve them all.

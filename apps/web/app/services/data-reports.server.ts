@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
 import { renderPage } from "../lib/page-render.server";
 import { readPage } from "./page-check.server";
+import { withoutPassageLabels } from "./property-passages.server";
 import { claimsAndRecords, itemRecords, topicItemIds } from "./page-verify.server";
 import { matterForPath } from "./page-links.server";
 import { addEditorIssue } from "./page-check.server";
@@ -63,7 +64,7 @@ export async function assessReport(supabase: SupabaseClient, origin: string, id:
   const page = readPage(await renderPage(origin, report.path));
   const entry = report.entry_key ? page.entries.find((e) => e.key === report.entry_key)?.text ?? null : null;
   const [own, related] = await Promise.all([
-    claimsAndRecords(supabase, report.path).then((r) => r?.records ?? null).catch(() => null),
+    claimsAndRecords(supabase, report.path).then((r) => r?.records ? withoutPassageLabels(r.records) : null).catch(() => null),
     relatedTopicRecords(supabase, report.path).catch(() => ""),
   ]);
   const records = [own, related].filter(Boolean).join("\n\n") || null;

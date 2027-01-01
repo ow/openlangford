@@ -342,7 +342,7 @@ async function containerMotions(supabase: SupabaseClient, ids: number[]): Promis
 /** The most model time one fix may use. Past it the agent stops and says what is left, rather than hang the request. */
 export const FIX_BUDGET_MS = 90_000;
 
-export async function fixPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | { movedTo: string } | void> {
+export async function fixPage(supabase: SupabaseClient, origin: string, path: string, requester: { id: string; staffRole: StaffRole }): Promise<"nothing_new" | "refiling" | "property_changed" | { movedTo: string } | void> {
   // A meeting page has its own, smaller agent (its text is the highlights and the items' summaries).
   if (/^\/meetings\/[^/]+$/.test(path)) return fixMeetingPage(supabase, origin, path, requester);
   // A property page too: its lead and the entries linked to the address.

@@ -23,8 +23,8 @@ const UNLIKELY = 0.1;
 const FOUND_IN = { item: "In the item's text", document: "In a document attached to the item", spoken: "Said at the meeting", report: "In the annual report", topic: "Shares a name with this topic", similar: "Similar in meaning (doesn't name this topic)" };
 type FindJob = { status: string; requested_at: string; finished_at: string | null; suggested: number | null };
 type Links = { suggestions: Suggestion[]; findJob: FindJob | null; edited?: { locked: string[]; newEntries: number; photos?: number; what?: string }; sources?: Source[] } | null;
-type Loaded = { checkStatus?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
-type Saved = { path?: string; checkStatus?: string; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
+type Loaded = { checkStatus?: string | null; checkWait?: "lead" | "edit" | null; checkFailure?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
+type Saved = { path?: string; checkStatus?: string; checkQueueError?: boolean; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
 
 /** Entries found for this topic can be removed here; items filed under the topic itself can't. */
 const removable = (key: string | null) => !!key && /^(mention|background|report)-\d+$/.test(key);
@@ -228,6 +228,9 @@ export function PageReviewBar() {
 
   const pending = savingHere ? save.formData?.get("intent") : undefined;
   const checking = pending === "check" || inQueue;
+  const checkReport = !!review?.agent_note && (review.status === "fixed" || review.status === "needs_work");
+  const queueLabel = checkStatus === "running" ? "Checking…" : !inQueue ? "Queueing…" :
+    loaded?.checkWait === "lead" ? "Waiting for lead" : loaded?.checkWait === "edit" ? "Waiting for edit" : "Queued";
   const busy = savingHere;
   const submit = (intent: string, extra: Record<string, string> = {}) => {
     // Plain "Reviewed" moves on to the next page. Sending fixes to the agent, or confirming its fixes, stays here so
@@ -320,6 +323,32 @@ export function PageReviewBar() {
     <>
     {stepping && <FixChanges changes={stepping} path={pathname} slot={stepSlot} hidden={open} />}
     <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 z-40 flex flex-col items-start gap-2 sm:right-auto print:hidden" aria-label="Page review (staff)">
+      {open && checking && checkReport && (
+        <div className="max-h-[60vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-surface p-4 text-sm shadow-lg sm:w-[26rem]" aria-label="Fix report">
+          <div className="mb-3 flex items-start justify-between gap-2">
+            <div>
+              <div className="font-semibold text-zinc-900">Fix report</div>
+              <p className="text-xs text-zinc-500">A fresh check is pending. Review the changes now; confirm when the new check finishes.</p>
+            </div>
+            <Tip label="Close"><button type="button" onClick={() => setOpen(false)} aria-label="Close" className="-mr-2 -mt-2 grid size-10 shrink-0 place-items-center rounded-full text-zinc-500 hover:bg-zinc-100"><X className="h-4 w-4" /></button></Tip>
+          </div>
+          <div className={cn("rounded-lg px-2.5 py-2", review?.status === "needs_work" ? "bg-amber-50" : "bg-brand-50")}>
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-700">
+              <Wrench className="h-3.5 w-3.5" />
+              {review?.status === "fixed" ? "The agent fixed this page" : "The agent couldn't fix every issue"} · {reviewTime(review?.agent_at ?? null)}
+            </div>
+            {fixChanges ? (
+              <>
+                <p className="text-zinc-800">{changesSummary(fixChanges)}. Each one is marked on the page.</p>
+                <details className="mt-1 text-xs text-zinc-600">
+                  <summary className="cursor-pointer font-medium">Full report</summary>
+                  <p className="mt-1 whitespace-pre-line">{review?.agent_note}</p>
+                </details>
+              </>
+            ) : <p className="whitespace-pre-line text-zinc-800">{review?.agent_note}</p>}
+          </div>
+        </div>
+      )}
       {open && !checking && (review?.ai_checked_at || links || review?.agent_note || editing === -1 || ackPending) && (
         <div ref={panel} className="max-h-[60vh] w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-surface p-4 text-sm shadow-lg sm:w-[26rem]">
           <div className="mb-3 flex items-start justify-between gap-2">
@@ -717,12 +746,19 @@ export function PageReviewBar() {
         "[&_button]:disabled:opacity-50 [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-brand-600",
       )}>
         {inQueue || checking ? (
+          <>
           <span role="status" className="mr-auto flex h-11 shrink-0 items-center gap-1.5 px-2 text-brand-800 sm:mr-0">
             {checkStatus === "running" ? <Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" /> : <Clock3 aria-hidden="true" className="size-4" />}
             <span className="[text-box:trim-both_cap_alphabetic]">
-              {checkStatus === "running" ? "Checking…" : inQueue ? "Queued" : "Queueing…"}
+              {queueLabel}
             </span>
           </span>
+          {checkReport && (
+            <Tip label="Fix report">
+              <button type="button" onClick={() => setOpen(!open)} aria-label="Fix report" aria-expanded={open} className={cn(tool, "text-brand-800")}><Wrench className="size-4" /></button>
+            </Tip>
+          )}
+          </>
         ) : (
           <>
             {stepping ? (
@@ -819,8 +855,9 @@ export function PageReviewBar() {
       </div>
       </div>
       {failedCheck && !checking && <p role="status" className="order-first rounded-xl bg-surface px-3 py-2 text-xs shadow">
-        Check failed.{review?.ai_checked_at ? " Previous review kept." : ""}
+        {loaded?.checkFailure || `Check failed.${review?.ai_checked_at ? " Previous review kept." : ""}`}
       </p>}
+      {save.data?.checkQueueError && savedHere && <p role="status" className="order-first rounded-xl bg-surface px-3 py-2 text-xs shadow">{save.data.message}</p>}
       {save.data?.error && savedHere && <p className="order-first rounded-xl bg-surface px-3 py-2 text-xs text-red-700 shadow">{save.data.error}</p>}
     </div>
     </>

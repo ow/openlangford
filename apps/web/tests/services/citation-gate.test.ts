@@ -197,3 +197,76 @@ ITEM 13767 (2026-12-08): Notice of Intent - Temporary Use Permit - 988 McCallum 
     expect(result.failed).toEqual([]);
   });
 });
+
+it("rejects the whole set if one indexed citation is missing, proposed, misfiled or conflicts with its record heading", async () => {
+  const claim = "Council adopted Bylaw No. 1891.";
+  const heading = "ITEM 2486 (2020-06-29): BYLAW NO. 1891 (ADOPTION)";
+  const motion = (id: number, quote: string, title = heading) => ({
+    ref: "motion:" + id, heading: title, quote, record: title + "\n  MOTION: " + quote,
+  });
+  const valid = motion(1, "That Council adopt Bylaw No. 1891. | RESULT: CARRIED");
+  const question = { claim, subject: claim, relation: "supports" as const, record: "", quote: null };
+  const results = await checkCitations([
+    { ...question, id: "missing", parts: [] },
+    { ...question, id: "proposed", parts: [valid, motion(2, "That Council consider adopting Bylaw No. 1891. | RESULT: CARRIED")] },
+    { ...question, id: "misfiled", parts: [valid, motion(3, "That Council adopt Bylaw No. 1895. | RESULT: CARRIED")] },
+    { ...question, id: "conflict", parts: [valid, motion(4, valid.quote, "ITEM 3 (2020-06-29): BYLAW NO. 1891 (FIRST READING)")] },
+    { ...question, id: "altered", parts: [valid, { ...valid, quote: "Altered citation wording." }] },
+  ]);
+  expect(Object.fromEntries(results)).toEqual({missing:"does_not_state",proposed:"only_proposes",misfiled:"does_not_state",conflict:"does_not_state",altered:"does_not_state"});
+});
+
+it("separates recommendation prose and report terms from the carried step without trusting other files", async () => {
+  const heading = "ITEM 6206 (2020-06-08): BYLAW NO. 1891";
+  const claim = "Council gave Bylaw No. 1891 three readings to close 32.8 m² of road.";
+  const part = (ref: string, quote: string, title = heading) => ({ ref, heading: title, quote, record: title + "\n" + quote });
+  const vote = part("motion:3644", "That Council give Bylaw No. 1891 first, second and third readings. | RESULT: CARRIED");
+  const report = part("section:888", "Staff recommend that Council give Bylaw No. 1891 first, second and third readings. The closure contains 32.8 m².");
+  const contextual = part("section:889", "Zoning Bylaw No. 300 applies. The closure contains 32.8 m².");
+  const mixed = part("section:890", "Staff recommended that Council give three readings to the bylaw. MOVED BY: COUNCILLOR A SECONDED: COUNCILLOR B That Council give Bylaw No. 1891 first, second and third readings. CARRIED. The closure contains 32.8 m².",
+    "SECTION 890 (2020-06-08): Unattached minutes");
+  const bad = part("section:891", "Bylaw No. 1895 closes 32.8 m² on Leigh Road.");
+  const question = { claim, subject: claim, relation: "supports" as const, record: "", quote: null, property: true };
+  json.mockResolvedValueOnce({ data: { verdicts: ["report", "zoning", "minutes"].map(id => ({ id, verdict: "states" })) } });
+  const results = await checkCitations([
+    {...question, id:"report", parts:[vote,report]},
+    {...question, id:"zoning", parts:[vote,contextual]},
+    {...question, id:"minutes", parts:[mixed]},
+    {...question, id:"proposed", parts:[report]},
+    {...question, id:"wrong", parts:[vote,bad]},
+  ]);
+  expect(Object.fromEntries(results)).toEqual({report:"states", zoning:"states", minutes:"states", proposed:"only_proposes", wrong:"does_not_state"});
+  const judged = JSON.parse(json.mock.calls.at(-1)![0].prompt.split("CASES\n")[1]);
+  expect(judged[0].passages).toHaveLength(2);
+});
+
+it("won't treat a proposed property sale, payment or closed session as completed even if the judge would approve", async () => {
+  const heading = "SECTION 11654 (2020-06-29): Unattached public minutes (may concern other items)";
+  const part = (quote: string) => ({ ref: "section:11654", heading, quote, record: heading + "\n" + quote });
+  const question = (id: string, claim: string, quote: string) => ({
+    id, claim, subject: claim, relation: "supports" as const, quote: null, record: "", property: true, parts:[part(quote)],
+  });
+  const positive = "In June 2020 Council sold 33 m² of land and received the $25,000 payment.";
+  json.mockResolvedValueOnce({data:{verdicts:[{id:"yes",verdict:"states"}]}});
+  const result = await checkCitations([
+    question("sale", "In 2020 Council sold 33 m² of land for $25,000.", "That Council enter into an agreement to sell the subject lands for $25,000. CARRIED."),
+    question("closed", "Council sold the lot.", "That Council close the meeting to consider the acquisition or disposition of land. CARRIED."),
+    question("paid", "The owner paid $25,000.", "The owner will pay $25,000 before the lands can be sold."),
+    question("deposit", "The owner deposited $5,000.", "The deposit may be paid in installments."),
+    question("conditional", "The owner paid $25,000.", "If the owner paid $25,000, the City would transfer title."),
+    question("yes",positive,positive),
+  ]);
+  expect(Object.fromEntries(result)).toEqual({sale:"does_not_state",closed:"does_not_state",paid:"does_not_state",deposit:"does_not_state",conditional:"does_not_state",yes:"states"});
+  expect(JSON.parse(json.mock.calls.at(-1)![0].prompt.split("CASES\n")[1]).map((x: {id:string}) => x.id)).toEqual(["yes"]);
+});
+
+it("never borrows an item's title for a quote in loose minutes", async () => {
+  const quote = "That Council agree to sell a strip of land at 2770 Leigh Road for $25,000. CARRIED.";
+  const record = `ITEM 2486 (2020-06-29): ADOPTION OF WEST SHORE PARKWAY BYLAW\n  MINUTES OR REPORT TEXT FROM THIS MEETING (section:11654; may concern other items): ${quote}`;
+  json.mockResolvedValueOnce({data:{verdicts:[{id:"terms",verdict:"does_not_state"}]}});
+  const result = await checkCitations([{id:"terms",claim:"Council agreed to sell West Shore Parkway for $25,000.",quote,record,property:true}]);
+  expect(result.get("terms")).toBe("does_not_state");
+  const [question] = JSON.parse(json.mock.calls.at(-1)![0].prompt.split("CASES\n")[1]);
+  expect(question.heading).toContain("Unattached meeting text");
+  expect(question.heading).not.toContain("WEST SHORE PARKWAY");
+});

@@ -102,17 +102,24 @@ describe("itemRecords and the meeting's minutes", () => {
     expect(text).not.toContain("Council approve Council Policy POL-0155-ADMIN");
   });
 
-  it("caps research and folds twelve unknown claims into one coverage note without flags", async () => {
+  it("limits concurrency, not coverage, and folds twelve unknown claims into one coverage note without flags", async () => {
     const summary=Array.from({length:12},(_,i)=>"Staff said "+i+" permits were issued.").join(" ");
     const page=readPage("<main><h1>Test</h1></main>");
     const records={matters:[{id:500,slug:"test",plain_english_summary:summary,meta:{}}],
       agenda_items:[{id:973,matter_id:500,meeting_id:73,title:"Report",meetings:{meeting_date:"2020-01-20"}}]};
     const coverage={warning:null};
-    research.mockReset().mockResolvedValue(null);
+    let active=0, peak=0;
+    research.mockReset().mockImplementation(async()=>{
+      peak=Math.max(peak,++active);
+      await Promise.resolve();
+      active--;
+      return null;
+    });
     json.mockReset().mockResolvedValueOnce({data:{verdicts:Array.from({length:12},(_,i)=>({id:"summary-"+i,verdict:"cannot_check",source:null,reason:"Missing records",fix:null}))}});
     const flags=await verifyAgainstRecords(fakeSupabase(records),"/matters/test",page,coverage);
-    expect(research).toHaveBeenCalledTimes(4);
-    expect(research.mock.calls.map(call=>call[3])).toEqual([2,2,2,2]);
+    expect(peak).toBe(4);
+    expect(research).toHaveBeenCalledTimes(12);
+    expect(research.mock.calls.map(call=>call[3])).toEqual(Array(12).fill(2));
     expect(flags).toEqual([]);
     expect(coverage.warning).toContain("12 remain unverified");
   });

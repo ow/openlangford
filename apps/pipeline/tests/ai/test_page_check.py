@@ -93,14 +93,15 @@ def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):
     from psycopg2.errors import ReadOnlySqlTransaction
     from pipeline.ai import page_check as check
 
-    source, stale, fresh = MagicMock(), MagicMock(), MagicMock()
+    source, lead, stale, fresh = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    lead.cursor.return_value.__enter__.return_value.fetchone.return_value = (735, "Current lead", False)
     source.cursor.return_value.__enter__.return_value.fetchone.side_effect = [None, None]
     first = stale.cursor.return_value.__enter__.return_value
     first.execute.side_effect = [None, ReadOnlySqlTransaction()]
     second = fresh.cursor.return_value.__enter__.return_value
-    second.fetchone.return_value = (1,)
+    second.fetchone.side_effect = [(1,), (735, "Current lead", False)]
     second.rowcount = 1
-    monkeypatch.setattr(check, "connect", MagicMock(side_effect=[source, stale, fresh]))
+    monkeypatch.setattr(check, "connect", MagicMock(side_effect=[source, lead, stale, fresh]))
     data = dict.fromkeys(FIELDS)
     data.update(digest="a" * 64, trace={}, ai_entries=1, ai_flags=[])
     read = MagicMock(return_value=data)
@@ -118,3 +119,101 @@ def test_pooled_read_only_save_retries_without_repeating_inference(monkeypatch):
     sql = " ".join(call.args[0].lower() for call in second.execute.call_args_list)
     assert "insert into langford_inference.review_runs" in sql
     assert "insert into public.page_reviews" in sql
+
+
+def test_pending_lead_releases_worker_without_running_model(monkeypatch):
+    from pipeline.ai import page_check as check
+    db = MagicMock()
+    cur = db.cursor.return_value.__enter__.return_value
+    cur.fetchone.side_effect = [None, None, (735, "Old", True)]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    read = MagicMock()
+    monkeypatch.setattr(check, "read_page", read)
+    with pytest.raises(check.ReviewRetry, match="Waiting for address lead") as e:
+        check.run({"id": 3, "job_type": "check_page", "locked_by": "worker",
+                   "attempt_count": 1, "args": {"path": "/properties/2895-west-shore-parkway"}})
+    assert e.value.waiting
+    read.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_never_saves_superseded_address(monkeypatch):
+    from pipeline.ai import page_check as check
+    db = MagicMock()
+    cur = db.cursor.return_value.__enter__.return_value
+    cur.fetchone.side_effect = [None, None, (735, "Current", False),
+                                (1,), (735, "A newer revision", False)]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    read = MagicMock(return_value={"digest": "a" * 64})
+    monkeypatch.setattr(check, "read_page", read)
+    with pytest.raises(check.ReviewRetry, match="Address changed"):
+        check.run({"id": 3, "job_type": "check_page", "locked_by": "worker",
+                   "attempt_count": 1, "args": {"path": "/properties/2895-west-shore-parkway"}})
+    read.assert_called_once()
+    assert "for share" in cur.execute.call_args.args[0]
+    assert not any("insert into" in s.args[0].lower() for s in cur.execute.call_args_list)
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("tries,successor,waiting,want,attempts", [
+    (1, True, False, "cancelled", 1),
+    (1, False, False, "queued", 1),
+    (2, True, False, "cancelled", 2),
+    (2, False, False, "failed", 2),
+    (2, False, True, "queued", 1),
+])
+def test_retry_preserves_successor_or_requeues_current_lease(monkeypatch, tries, successor, waiting, want, attempts):
+    from pipeline.ai import page_check as check
+    db = MagicMock()
+    cur = db.cursor.return_value.__enter__.return_value
+    cur.fetchone.side_effect = [(tries, 2), (1,) if successor else None]
+    monkeypatch.setattr(check, "connect", lambda: db)
+    job = {"id": 3, "locked_by": "worker", "attempt_count": tries,
+           "args": {"path": "/properties/2895-west-shore-parkway"}}
+    assert check.release_retry(job, "Input changed", waiting=waiting) == want
+    assert "for update" in cur.execute.call_args_list[1].args[0]
+    assert cur.execute.call_args.args[1] == (want, want, "Input changed", attempts, 3)
+    db.commit.assert_called_once()
+
+
+def test_retry_cannot_release_newer_lease(monkeypatch):
+    from pipeline.ai import page_check as check
+    db = MagicMock()
+    cur = db.cursor.return_value.__enter__.return_value
+    cur.fetchone.return_value = None
+    monkeypatch.setattr(check, "connect", lambda: db)
+    assert check.release_retry({"id":3,"locked_by":"old","attempt_count":1,
+                               "args":{"path":"/properties/example"}}, "Input changed") == "lease_lost"
+    assert not any(s.args[0].lstrip().lower().startswith("update") for s in cur.execute.call_args_list)
+
+
+def test_retry_rechecks_committed_successor_if_insert_races_requeue(monkeypatch):
+    from psycopg2.errors import UniqueViolation
+    from pipeline.ai import page_check as check
+    a,b=MagicMock(),MagicMock()
+    first=a.cursor.return_value.__enter__.return_value
+    second=b.cursor.return_value.__enter__.return_value
+    first.fetchone.side_effect=[(1,2),None]
+    first.execute.side_effect=[None,None,None,UniqueViolation()]
+    second.fetchone.side_effect=[(1,2),(1,)]
+    monkeypatch.setattr(check,"connect",MagicMock(side_effect=[a,b]))
+    job={"id":3,"locked_by":"worker","attempt_count":1,"args":{"path":"/properties/example"}}
+    assert check.release_retry(job,"Address changed")=="cancelled"
+    a.rollback.assert_called_once()
+    a.commit.assert_not_called()
+    b.commit.assert_called_once()
+
+
+def test_stale_check_heartbeat_and_finish_cannot_modify_newer_lease():
+    from worker import finish_job, heartbeat_job
+    db=MagicMock()
+    q=db.table.return_value.update.return_value
+    q.eq.return_value=q
+    lease={"locked_by":"old","attempt_count":1}
+    heartbeat_job(db,3,lease=lease)
+    assert [call.args for call in q.eq.call_args_list]==[
+        ("id",3),("status","running"),("locked_by","old"),("attempt_count",1)]
+    q.reset_mock()
+    finish_job(db,3,"failed",lease=lease)
+    assert [call.args for call in q.eq.call_args_list]==[
+        ("id",3),("status","running"),("locked_by","old"),("attempt_count",1)]

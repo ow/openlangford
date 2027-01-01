@@ -12,7 +12,7 @@ import { local } from "./studio-local";
 import { withReviewTrace } from "../app/services/review-trace.server";
 import { matterForPath } from "../app/services/page-links.server";
 import { investigateMatter } from "../app/services/matter-investigator.server";
-import { readPage } from "../app/services/page-check.server";
+import { PageChangedError, studioSnapshot } from "./studio-snapshot";
 import { createHash } from "node:crypto";
 
 async function main() {
@@ -21,21 +21,8 @@ async function main() {
   const url = new URL(path, origin);
   if (url.origin !== origin || url.pathname !== path || reviewPath(path) !== path ||
       process.env.STAFF_GLIMMER_MODEL !== STUDIO_MODEL) throw new Error("Invalid page check");
-  let digest = "";
-  const load = async () => {
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30000), headers: { Accept: "text/html" } });
-    if (!response.ok) throw new Error("Could not load the public page.");
-    const html = await response.text();
-    // Compare the public review inputs, not cookies, dates in hydration scripts or session nonces.
-    const page = readPage(html);
-    if (!page.heading) throw new Error("Missing review heading");
-    digest = createHash("sha256").update(JSON.stringify(page)).digest("hex");
-    return html;
-  };
-  setPageRenderer(async (request) => {
-    if (request.url !== url.href) throw new Error("Unexpected page URL");
-    return new Response(await load(), { headers: { "content-type": "text/html" } });
-  });
+  const snapshot = studioSnapshot(url);
+  setPageRenderer(snapshot.render);
   const endpoint = process.env.SUPABASE_URL!;
   if (process.argv[3] === "--shadow") {
     // The separate investigator process gets only the public RLS key. The parent
@@ -51,7 +38,7 @@ async function main() {
     // An editor may have fixed the live page since the first pass. Investigate
     // the original public text, never mis-score the editor's correction.
     const { matter, page } = JSON.parse(readFileSync(0, "utf8"));
-    digest = createHash("sha256").update(JSON.stringify(page)).digest("hex");
+    const digest = createHash("sha256").update(JSON.stringify(page)).digest("hex");
     if (!Number.isSafeInteger(matter) || !page.heading || digest !== process.argv[4])
       throw new Error("Missing or inconsistent trial snapshot");
     const { value, trace } = await withReviewTrace(() => runWithAiRequestContext(
@@ -65,6 +52,7 @@ async function main() {
     { job: "worker:check_page", staffStudio: { local } }, () => runCheck(db, origin, path)));
   const { page, flags, history, summary, model, guidanceVersion, coverage } = value;
   if (model !== STUDIO_MODEL || !page.heading) throw new Error("Unrecognized review");
+  const digest = await snapshot.checkedDigest();
   process.stdout.write(JSON.stringify({
     snapshot: process.argv[3] === "--capture" ?
       JSON.stringify({ page, matter: await matterForPath(db, path) }) : null,
@@ -74,4 +62,4 @@ async function main() {
 }
 
 console.log = console.debug = () => {};
-main().catch(() => { process.exitCode = 1; });
+main().catch(error => { process.exitCode = error instanceof PageChangedError ? 75 : 1; });
