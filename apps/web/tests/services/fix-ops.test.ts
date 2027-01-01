@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { addressesBlock, foldAmended, foldDuplicate, mergeAddress, mergedSpellings, unmergeAddress, checkFollowed, decisionsBlock, editSourceOnPage, heldByHandLine, loadSources, quoteInRecords, rewriteDecision, saveEditorNotes, summaryInstruction, unfollowedLine, unlinkAddress,
+import { addressesBlock, foldAmended, foldDuplicate, mergeAddress, checkFollowed, decisionsBlock, editSourceOnPage, heldByHandLine, loadSources, quoteInRecords, rewriteDecision, saveEditorNotes, summaryInstruction, unfollowedLine, unlinkAddress,
   writeEntryText } from "../../app/services/fix-ops.server";
 
 let verdicts: { followed: boolean; missing: string }[] = [];
@@ -184,7 +184,6 @@ describe("mergeAddress", () => {
         eq: (c: string, v: any) => q((r) => f(r) && r[c] === v),
         in: (c: string, vs: any[]) => q((r) => f(r) && vs.includes(r[c])),
         contains: (_c: string, v: any) => q((r) => f(r) && r.meta?.merged_into === v.merged_into),
-        limit: () => q(f),
         single: async () => ({ data: where(rows, f)[0] ?? null }),
         then: (ok: any) => Promise.resolve({ data: where(rows, f), error: null }).then(ok),
       });
@@ -193,7 +192,6 @@ describe("mergeAddress", () => {
         update: (patch: any) => ({ in: async (c: string, vs: any[]) => { for (const r of rows) if (vs.includes(r[c])) Object.assign(r, patch); return { error: null }; },
           eq: async (c: string, v: any) => { for (const r of rows) if (r[c] === v) Object.assign(r, patch); return { error: null }; } }),
         delete: () => ({ in: async (c: string, vs: any[]) => { t[table] = rows.filter((r) => !vs.includes(r[c])); return { error: null }; } }),
-        insert: async (added: any[]) => { for (const r of added) t[table].push({ id: 100 + t[table].length, ...r }); return { error: null }; },
       };
     } };
     return { client, t };
@@ -207,49 +205,6 @@ describe("mergeAddress", () => {
     expect(t.property_links.map((l) => [l.id, l.property_id])).toEqual([[2, 1], [3, 1]]);
     expect(t.properties.find((p) => p.id === 2)).toMatchObject({ hidden: true, meta: { merged_into: 1 } });
     expect(t.properties.find((p) => p.id === 3)!.meta.merged_into).toBe(1);
-  });
-  it("journals what it moved and dropped, and an undo puts every row back", async () => {
-    const { client, t } = db();
-    t.source_links.push({ id: 7, property_id: 2, source_id: 31, hidden: false }, { id: 8, property_id: 2, source_id: 32, hidden: false }, { id: 9, property_id: 1, source_id: 32, hidden: false });
-    const before = JSON.parse(JSON.stringify({ links: t.property_links, sources: t.source_links }));
-    expect(await mergeAddress(client, road, avenue, "u1")).toBeNull();
-    const alias = t.properties.find((p) => p.id === 2)!;
-    expect(alias.meta.merged.journal).toEqual({
-      moved_links: [2], dropped_links: [{ agenda_item_id: 10581, matter_id: 2757, source: null, hidden: false }],
-      moved_sources: [7], dropped_sources: [{ source_id: 32, hidden: false }], repointed_aliases: [3], was_hidden: false });
-    // A link the pipeline added to the kept address after the merge is not part of the merge and stays put.
-    t.property_links.push({ id: 50, property_id: 1, agenda_item_id: 777, matter_id: null });
-    expect(await unmergeAddress(client, 2, "u2")).toBeNull();
-    const links = (p: number) => t.property_links.filter((l) => l.property_id === p).map((l) => [l.agenda_item_id, l.matter_id]).sort();
-    expect(links(2)).toEqual(before.links.filter((l: any) => l.property_id === 2).map((l: any) => [l.agenda_item_id, l.matter_id]).sort());
-    expect(links(1)).toEqual([[10581, 2757], [777, null]]);
-    expect(t.source_links.filter((l) => l.property_id === 2).map((l) => l.source_id).sort()).toEqual([31, 32]);
-    expect(t.source_links.filter((l) => l.property_id === 1).map((l) => l.source_id)).toEqual([32]);
-    expect(t.properties.find((p) => p.id === 3)!.meta.merged_into).toBe(2);
-    expect(alias.hidden).toBe(false);
-    expect(alias.meta.merged_into).toBeUndefined();
-    expect(alias.meta.unmerged).toMatchObject({ by: "u2", from: 1, merge: { by: "u1" } });
-    expect(await unmergeAddress(client, 2, "u2")).toMatch(/isn't merged/);
-  });
-  it("lists the spellings merged into an address for the planner, and says which can't be undone", async () => {
-    const { client, t } = db();
-    Object.assign(t.properties[1], { address: "245 Atkins Road" });
-    Object.assign(t.properties[2], { address: "245 Atkins Rd." });
-    expect((await mergedSpellings(client, 1)).text).toBe("");
-    await mergeAddress(client, road, avenue, "u1");
-    const { list, text } = await mergedSpellings(client, 1);
-    expect(list.map((p) => [p.id, p.undoable])).toEqual([[2, true], [3, false]]);
-    expect(text).toMatch(/^SPELLINGS MERGED INTO THIS ADDRESS \(unmerge_address by id\):\n- address-2: 245 Atkins Road \(merged \d{4}-\d\d-\d\d\)\n- address-3: 245 Atkins Rd\. \(not undoable/);
-    // The one merged before journals existed is refused, not half-undone.
-    expect(await unmergeAddress(client, 3, "u2")).toMatch(/before merges were journalled/);
-    expect(t.properties[2].meta.merged_into).toBe(1);
-  });
-  it("refuses to undo a merge that has no journal", async () => {
-    const { client, t } = db();
-    const links = JSON.stringify(t.property_links);
-    expect(await unmergeAddress(client, 3, "u2")).toMatch(/before merges were journalled/);
-    expect(JSON.stringify(t.property_links)).toBe(links);
-    expect(t.properties.find((p) => p.id === 3)!.meta.merged_into).toBe(2);
   });
   it("refuses different civic numbers", async () => {
     const { client } = db();

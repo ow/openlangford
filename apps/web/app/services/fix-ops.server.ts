@@ -282,27 +282,16 @@ export const MERGE_ADDRESS_PROMPT = `- merge_address: two listed addresses are o
 
 export type AddressRef = { id: number; address: string; slug: string; civic_number: string };
 
-/** What a merge changed, kept on the alias row (properties.meta.merged.journal) so it can be undone exactly. */
-export type AddressMergeJournal = {
-  moved_links: number[];
-  dropped_links: { agenda_item_id: number | null; matter_id: number | null; source: string | null; hidden: boolean }[];
-  moved_sources: number[];
-  dropped_sources: { source_id: number; hidden: boolean }[];
-  repointed_aliases: number[];
-  was_hidden: boolean;
-};
-
 /** Merge one address into another: its links (topics, items) and sources move to `into` (a link `into` already has
  * is dropped, keeping `into`'s), and it becomes a hidden alias (properties.meta.merged_into) whose page redirects.
- * The properties stage maps its spelling onto `into` from then on. Both must be lots with the same civic number.
- * Every row it moves or drops is written to the alias's journal in the same update that marks it merged. */
+ * The properties stage maps its spelling onto `into` from then on. Both must be lots with the same civic number. */
 export async function mergeAddress(supabase: SupabaseClient, from: AddressRef, into: AddressRef, by: string): Promise<string | null> {
   if (from.id === into.id) return "they are the same address";
   if (!from.civic_number || from.civic_number !== into.civic_number) return "they aren't the same civic number, so they're different lots";
   const [{ data: fromLinks }, { data: intoLinks }, { data: row }] = await Promise.all([
-    supabase.from("property_links").select("id, agenda_item_id, matter_id, source, hidden").eq("property_id", from.id),
+    supabase.from("property_links").select("id, agenda_item_id, matter_id").eq("property_id", from.id),
     supabase.from("property_links").select("agenda_item_id, matter_id").eq("property_id", into.id),
-    supabase.from("properties").select("meta, hidden").eq("id", from.id).single(),
+    supabase.from("properties").select("meta").eq("id", from.id).single(),
   ]);
   if ((row?.meta as any)?.merged_into) return "that address was already merged";
   const has = new Set(((intoLinks || []) as any[]).map((l) => (l.agenda_item_id ? `i${l.agenda_item_id}` : `m${l.matter_id}`)));
@@ -315,7 +304,7 @@ export async function mergeAddress(supabase: SupabaseClient, from: AddressRef, i
   if (drop.length) await supabase.from("property_links").delete().in("id", drop);
   // Sources: moved unless `into` already has the same one.
   const [{ data: fromSources }, { data: intoSources }] = await Promise.all([
-    supabase.from("source_links").select("id, source_id, hidden").eq("property_id", from.id),
+    supabase.from("source_links").select("id, source_id").eq("property_id", from.id),
     supabase.from("source_links").select("source_id").eq("property_id", into.id),
   ]);
   const hasSource = new Set(((intoSources || []) as any[]).map((s) => s.source_id));
@@ -326,74 +315,9 @@ export async function mergeAddress(supabase: SupabaseClient, from: AddressRef, i
   // Addresses merged into this one earlier now point at `into` directly.
   const { data: earlier } = await supabase.from("properties").select("id, meta").contains("meta", { merged_into: from.id });
   for (const e of (earlier || []) as any[]) await supabase.from("properties").update({ meta: { ...e.meta, merged_into: into.id } }).eq("id", e.id);
-  const journal: AddressMergeJournal = {
-    moved_links: move,
-    dropped_links: ((fromLinks || []) as any[]).filter((l) => drop.includes(l.id))
-      .map((l) => ({ agenda_item_id: l.agenda_item_id ?? null, matter_id: l.matter_id ?? null, source: l.source ?? null, hidden: !!l.hidden })),
-    moved_sources: sourceMove,
-    dropped_sources: ((fromSources || []) as any[]).filter((s) => sourceDrop.includes(s.id)).map((s) => ({ source_id: s.source_id, hidden: !!s.hidden })),
-    repointed_aliases: ((earlier || []) as any[]).map((e) => e.id),
-    was_hidden: !!(row as any)?.hidden,
-  };
   const { error } = await supabase.from("properties").update({ hidden: true,
-    meta: { ...((row?.meta || {}) as Record<string, any>), merged_into: into.id, merged: { by, at: new Date().toISOString(), from_address: from.address, journal } } }).eq("id", from.id);
+    meta: { ...((row?.meta || {}) as Record<string, any>), merged_into: into.id, merged: { by, at: new Date().toISOString(), from_address: from.address } } }).eq("id", from.id);
   return error ? "couldn't mark it merged" : null;
-}
-
-/** Undo a journalled merge: the links and sources it moved go back (only those still where the merge put them),
- * the ones it dropped are recreated, addresses it re-pointed point at this one again, and the row is a listed
- * address once more. A merge made before journals existed has nothing to replay and is refused. Links the
- * properties stage added to `into` for this spelling after the merge move back on its next run. */
-export async function unmergeAddress(supabase: SupabaseClient, fromId: number, by: string): Promise<string | null> {
-  const { data: row } = await supabase.from("properties").select("meta").eq("id", fromId).single();
-  const meta = { ...((row?.meta || {}) as Record<string, any>) };
-  const into = meta.merged_into as number | undefined;
-  if (!into) return "that address isn't merged into another";
-  const journal = meta.merged?.journal as AddressMergeJournal | undefined;
-  if (!journal) return "that merge was made before merges were journalled, so it can't be undone automatically";
-  if (journal.moved_links.length) {
-    const { data: still } = await supabase.from("property_links").select("id").in("id", journal.moved_links).eq("property_id", into);
-    const ids = ((still || []) as any[]).map((l) => l.id);
-    if (ids.length) {
-      const { error } = await supabase.from("property_links").update({ property_id: fromId }).in("id", ids);
-      if (error) return "couldn't move its links back";
-    }
-  }
-  if (journal.dropped_links.length) {
-    const { error } = await supabase.from("property_links").insert(journal.dropped_links.map((l) => ({ ...l, property_id: fromId, source: l.source ?? "admin" })));
-    if (error) return "couldn't restore its links";
-  }
-  if (journal.moved_sources.length) {
-    const { data: still } = await supabase.from("source_links").select("id").in("id", journal.moved_sources).eq("property_id", into);
-    const ids = ((still || []) as any[]).map((l) => l.id);
-    if (ids.length) await supabase.from("source_links").update({ property_id: fromId }).in("id", ids);
-  }
-  if (journal.dropped_sources.length) await supabase.from("source_links").insert(journal.dropped_sources.map((s) => ({ ...s, property_id: fromId })));
-  if (journal.repointed_aliases.length) {
-    const { data: aliases } = await supabase.from("properties").select("id, meta").in("id", journal.repointed_aliases);
-    for (const a of (aliases || []) as any[]) {
-      if (a.meta?.merged_into === into) await supabase.from("properties").update({ meta: { ...a.meta, merged_into: fromId } }).eq("id", a.id);
-    }
-  }
-  const { merged_into: _into, merged, ...rest } = meta;
-  const { error } = await supabase.from("properties").update({ hidden: journal.was_hidden,
-    meta: { ...rest, unmerged: { by, at: new Date().toISOString(), from: into, merge: { by: merged?.by, at: merged?.at } } } }).eq("id", fromId);
-  return error ? "couldn't restore the address" : null;
-}
-
-/** The menu entry for unmerge_address, for an agent's prompt. */
-export const UNMERGE_ADDRESS_PROMPT = `- unmerge_address: staff say a spelling merged into this address is a different lot after all and ask for the merge
-  to be undone. Give property_id, the merged spelling as listed under SPELLINGS MERGED INTO THIS ADDRESS. The links
-  and sources the merge moved go back to it and it is its own page again. Only when staff ask for it in so many
-  words; never to tidy up, and never for a spelling marked as not undoable.`;
-
-/** The spellings merged into an address, for the planner: each with whether its merge kept a journal to undo from. */
-export async function mergedSpellings(supabase: SupabaseClient, propertyId: number): Promise<{ list: { id: number; address: string; undoable: boolean }[]; text: string }> {
-  const { data } = await supabase.from("properties").select("id, address, meta").contains("meta", { merged_into: propertyId }).limit(20);
-  const list = ((data || []) as any[]).map((p) => ({ id: p.id as number, address: String(p.address), undoable: !!p.meta?.merged?.journal,
-    at: String(p.meta?.merged?.at || "").slice(0, 10) }));
-  return { list, text: list.length ? `SPELLINGS MERGED INTO THIS ADDRESS (unmerge_address by id):\n${list.map((p) =>
-    `- address-${p.id}: ${p.address}${p.at ? ` (merged ${p.at})` : ""}${p.undoable ? "" : " (not undoable: merged before merges kept a journal)"}`).join("\n")}` : "" };
 }
 
 // ---------- Folding a motion into its amended version ----------
