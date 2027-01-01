@@ -15,6 +15,7 @@ import { reviewTrace } from "./review-trace.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
 import { PROPERTY_VERIFY_GUIDANCE, propertyEvidence, refInContext } from "./property-evidence.server";
+import { instruments } from "./record-decisions.server";
 
 /**
  * The page check's second reading: the page's own statements against the records behind them. A topic page's
@@ -28,7 +29,10 @@ import { PROPERTY_VERIFY_GUIDANCE, propertyEvidence, refInContext } from "./prop
  * apart: property-evidence.server.ts). Without it, the page's records as a whole back the statement.
  * `subject` is the statement's own words without the topic title that frames it: the permit and bylaw numbers in it
  * say which application it is about, and a record about another one is never its proof (citation-gate.server.ts). */
-export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string };
+export type Claim = { id: string; key: string | null; text: string; context?: string; subject?: string;
+  /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
+   * statement is about when its own words name none ("One step from final approval."). */
+  about?: string[] };
 /** Why a page's statements were or weren't compared with the records. Only "compared" and "incomplete" reach the model. */
 export type VerifyState = "unsupported_type" | "not_found" | "no_claims" | "no_records" | "incomplete" | "compared";
 const VERIFIED_KINDS: Record<string, string> = { matters: "topic", meetings: "meeting", properties: "address" };
@@ -347,17 +351,20 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
       /^agenda-\d+$/.test(e.key) && !records.covered.has(Number(e.key.slice(7)))).length : 0) + Number(historyIncomplete);
     if(chronology.length>RECORD_LIMIT) throw new Error("Expanded matter records exceed the review record limit");
     reviewTrace("retrieval",{matterId:m.id,own:ownIds.length,mentions:mentions.length,covered:records.covered.size,uncovered});
+    const about = instruments([m.identifier, m.title].filter(Boolean).join("\n"));
+    if (about.length) for (const claim of checkable) claim.about = about;
     return { matterId:m.id, meetingIds: records.meetingIds, claims: checkable, uncovered, chronology: story ? chronology : undefined,
       records: [chronology, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
   if (meeting) {
     const { data: mt } = await supabase.from("meetings").select("id, meta").eq("slug", meeting).maybeSingle();
     if (!mt) return null;
-    const list = await fetchAll<any>((from, to) => supabase.from("agenda_items").select("id, plain_english_summary").eq("meeting_id", mt.id).order("id").range(from, to));
+    const list = await fetchAll<any>((from, to) => supabase.from("agenda_items").select("id, title, plain_english_summary").eq("meeting_id", mt.id).order("id").range(from, to));
     const bullets = ((mt.meta as any)?.highlights?.bullets || []) as string[];
     const claims: Claim[] = [
       ...bullets.map((t, i) => ({ id: `highlight-${i}`, key: null, text: `Meeting highlight: ${t}` })),
-      ...list.filter((i) => i.plain_english_summary).map((i) => ({ id: `item-${i.id}`, key: `item-${i.id}`, text: `Summary of item ${i.id}: ${i.plain_english_summary}` })),
+      ...list.filter((i) => i.plain_english_summary).map((i) => ({ id: `item-${i.id}`, key: `item-${i.id}`, text: `Summary of item ${i.id}: ${i.plain_english_summary}`,
+        ...(instruments(i.title).length ? { about: instruments(i.title) } : {}) })),
     ];
     const records = await itemRecords(supabase, list.map((i) => i.id));
     const checkable = claims.filter((c) => c.id.startsWith("item-") ? records.covered.has(Number(c.id.slice(5))) : records.covered.size > 0);
@@ -518,7 +525,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
     const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: claim.subject, relation: "contradicts", quote: v.source, record: ownRecord(claim) };
-    if (!carriedDecision(proof)) continue;
+    if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
       claim: `Original statement: ${claim.text}. Correction: ${v.fix}` }] : []));

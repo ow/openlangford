@@ -360,19 +360,51 @@ describe("a carried vote the verifier was given, when the follow-up search finds
     expect(result.flags).toEqual([]);
   });
 
-  it("keeps only a carried vote on a named bylaw or file, read by rule", async () => {
+  it("keeps only a carried vote on the statement's own bylaw or file, read by rule", async () => {
     const records = (await claimsAndRecords(fakeSupabase(tables()), PATH))!.records;
-    const kept = (quote: string, record = records) => carriedDecision({ id: "x", claim: "", quote, record });
+    const STATUS = "Where it stands: One step from final approval.";
+    const kept = (quote: string, record = records, claim = STATUS, about = ["Bylaw 1891"]) => carriedDecision({ id: "x", claim, quote, record }, about);
     expect(kept(CARRIED)).toBe(true);
     expect(kept(`${READINGS_1891} | RESULT: CARRIED`)).toBe(true);
     // The words without the result, a proposal, a motion that names no bylaw, and a passage that isn't in the records.
     expect(kept(ADOPT_1891)).toBe(false);
-    expect(kept("That Council consider adopting Bylaw No. 2074. | RESULT: CARRIED", "ITEM 4204 (2022-06-06): 9.5\n  MOTION: That Council consider adopting Bylaw No. 2074. | RESULT: CARRIED | MOTION ID: 8267")).toBe(false);
+    expect(kept("That Council consider adopting Bylaw No. 2074. | RESULT: CARRIED", "ITEM 4204 (2022-06-06): 9.5\n  MOTION: That Council consider adopting Bylaw No. 2074. | RESULT: CARRIED | MOTION ID: 8267", STATUS, ["Bylaw 2074"])).toBe(false);
     expect(kept("That Council approve the 2020 West Shore Parks and Recreation Society budget. | RESULT: CARRIED",
-      "ITEM 9 (2020-01-20): Budget\n  MOTION: That Council approve the 2020 West Shore Parks and Recreation Society budget. | RESULT: CARRIED | MOTION ID: 9")).toBe(false);
+      "ITEM 9 (2020-01-20): Budget\n  MOTION: That Council approve the 2020 West Shore Parks and Recreation Society budget. | RESULT: CARRIED | MOTION ID: 9", STATUS, [])).toBe(false);
     expect(kept("That Council adopt Bylaw No. 1895. CARRIED.")).toBe(false);
     // A record that prints another stage over the motion is not a decision to keep.
-    expect(kept(`${ADOPT_1596} | RESULT: CARRIED | MOTION ID: 7188`, (await claimsAndRecords(fakeSupabase(tables()), "/matters/bylaw-1596-734-latoria-rd"))!.records)).toBe(false);
+    expect(kept(`${ADOPT_1596} | RESULT: CARRIED | MOTION ID: 7188`, (await claimsAndRecords(fakeSupabase(tables()), "/matters/bylaw-1596-734-latoria-rd"))!.records, STATUS, ["Bylaw 1596"])).toBe(false);
+    // A statement tied to no bylaw or file, by its words or its topic, has nothing a decision could be matched to.
+    expect(kept(CARRIED, records, STATUS, [])).toBe(false);
+    // The statement's own words decide before its topic: naming Bylaw 1895, it is not met by a decision on 1891.
+    expect(kept(CARRIED, records, "Council has not adopted Bylaw No. 1895.", ["Bylaw 1891"])).toBe(false);
+  });
+
+  it("does not let another carried decision in the same passage make this bylaw's step a decision", () => {
+    const status = "Where it stands: One step from final approval.";
+    const kept = (text: string, about = ["Bylaw 1891"]) => carriedDecision({ id: "x", claim: status, quote: text, record: `Minutes (Regular Council, 2020-06-29)\n${text}` }, about);
+    const other = "MOVED BY: COUNCILLOR SZPAK SECONDED: COUNCILLOR SEATON That Council give Bylaw No. 1895 first, second and third readings. CARRIED.";
+    const move = "MOVED BY: COUNCILLOR SEATON SECONDED: COUNCILLOR WADE";
+    // Two motions in one quote. The carried readings of Bylaw 1895 say nothing about Bylaw 1891.
+    expect(kept(other)).toBe(false);
+    // Bylaw 1891 is adopted on a condition, proposed for adoption, or defeated, beside the carried readings of 1895.
+    expect(kept(`${other} ${move} That Council adopt Bylaw No. 1891 subject to registration of a covenant. CARRIED.`)).toBe(false);
+    expect(kept(`${other} ${move} That Council consider adopting Bylaw No. 1891. CARRIED.`)).toBe(false);
+    expect(kept(`${other} ${move} That Council adopt Bylaw No. 1891. DEFEATED.`)).toBe(false);
+    expect(kept(`${other} ${move} That Council adopt Bylaw No. 1891.`)).toBe(false);
+    // One motion, two clauses: a carried reading of Bylaw 1891 does not carry its conditional adoption with it.
+    expect(kept("That Council give Bylaw No. 1891 third reading; AND THAT Council adopt Bylaw No. 1891 subject to registration of a covenant. | RESULT: CARRIED")).toBe(false);
+    // One motion naming both bylaws where only the other is adopted outright.
+    expect(kept("That Council adopt Bylaw No. 1895; AND THAT Council direct staff to bring Bylaw No. 1891 forward for adoption. | RESULT: CARRIED")).toBe(false);
+    // Consent to another body's bylaw is not Council's decision on it.
+    expect(kept("That Council consent to the Capital Regional District Board adopting Bylaw No. 4719. | RESULT: CARRIED", ["Bylaw 4719"])).toBe(false);
+    // The clean case beside another bylaw's motion is still kept: the other motion neither helps nor hurts.
+    expect(kept(`${other} ${move} That Council adopt Bylaw No. 1891. CARRIED.`)).toBe(true);
+    // The address page's rule line is kept only for the bylaw it says it decides.
+    const line = `RECORD section:11654 (2020-06-29; DECISION on Bylaw 1891, read by rule: adopted; CARRIED): "${ADOPT_1891}"`;
+    expect(carriedDecision({ id: "x", claim: status, quote: ADOPT_1891, record: line }, ["Bylaw 1891"])).toBe(true);
+    expect(carriedDecision({ id: "x", claim: status, quote: ADOPT_1891, record: line }, ["DVP 17-0017"])).toBe(false);
+    expect(carriedDecision({ id: "x", claim: status, quote: ADOPT_1891, record: line.replace("DECISION on", "CONDITIONAL STEP, not final until its condition is met on") }, ["Bylaw 1891"])).toBe(false);
   });
 
   it("leaves a search that did find something in charge", async () => {

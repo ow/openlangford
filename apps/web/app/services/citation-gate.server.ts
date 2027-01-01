@@ -222,19 +222,29 @@ export function contestedStep(q: CitationQuestion): string | null {
 }
 
 /**
- * Whether a passage is, read by rule, a carried decision on a named bylaw or permit file: the operative words, the
- * bylaw or file, and a printed result that passes, with no condition attached and nothing in its record printing
- * another stage over it. Such a passage is exact enough to keep when a later search fails to find it again.
+ * Whether a passage is, read by rule, a carried decision on the bylaw or permit file a statement is about: the
+ * operative words, that bylaw or file, and a printed result that passes. Such a passage is exact enough to keep
+ * when a later search fails to find it again.
+ *
+ * `about` is the bylaws and files of the statement's topic or item, used when the statement's own words name none.
+ * Every step the passage takes on them must be a decision. A second motion in the same passage decides nothing for
+ * them: a carried reading of another bylaw does not carry this one, and it does not turn this one's conditional or
+ * proposed adoption into a decision. Consent to another body's bylaw is not Council's decision on it. A record that
+ * prints another stage over the motion is not kept, and neither is a statement that can be tied to no bylaw or file.
  */
-export function carriedDecision(q: CitationQuestion): boolean {
+export function carriedDecision(q: CitationQuestion, about: string[] = []): boolean {
   if (!q.quote || !quoteBacked(q.quote, q.record) || contestedPassage(q)) return false;
+  const named = instruments(q.subject ?? q.claim);
+  const wanted = named.length ? named : about;
+  if (!wanted.length) return false;
   // An address page's rule-read line prints the result beside the motion's words, not inside them. The whole of
-  // such a line's quotation, marked DECISION, is one.
-  const line = (chunk: string) => /^RECORD \S+ \([^;\n]*; DECISION on [^\n]*?\): "(.*)"\s*$/.exec(chunk.split("\n", 1)[0])?.[1];
-  if (q.record.split(SPLIT).some((chunk) => { const words = line(chunk); return !!words && normalizeCitation(words) === normalizeCitation(q.quote!); })) return true;
+  // such a line's quotation, marked DECISION on one of those bylaws or files, is one.
+  const line = (chunk: string) => /^RECORD \S+ \([^;\n]*; DECISION on ([^\n]*?), read by rule: [^\n]*?\): "(.*)"\s*$/.exec(chunk.split("\n", 1)[0]);
+  if (q.record.split(SPLIT).some((chunk) => { const found = line(chunk); return !!found && wanted.includes(found[1]) && normalizeCitation(found[2]) === normalizeCitation(q.quote!); })) return true;
   const motion = MOTION_TEXT.exec(q.quote);
   const claims = [...decisionBlocks(q.quote).flatMap((block) => (block.body ? blockClaims(block) : [])), ...(motion ? atomicClaims(motion[1], motion[2]) : [])];
-  return claims.some((claim) => claim.decided);
+  const mine = claims.filter((claim) => claim.instruments.some((name) => wanted.includes(name)));
+  return mine.length > 0 && mine.every((claim) => claim.decided && claim.kind !== "consent");
 }
 
 /** A carried motion to consider or recommend adoption is not adoption. This guard is deliberately
