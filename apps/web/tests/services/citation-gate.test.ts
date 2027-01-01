@@ -696,22 +696,32 @@ it("independent narrow action audit refuses generic effect labels and an unprove
   expect(json.mock.calls).toHaveLength(2);
 });
 
-it("does not lose an already verified ordinary contradiction and correction on a property proof schema error",async()=>{
+it("does not lose independently proved contradictions or corrections when a separate property's proof schema fails",async()=>{
   json.mockReset();
   const quote="That Council give Bylaw No. 2120 first reading. CARRIED.";
+  const actual="Council gave Bylaw No. 2120 first reading.";
   const q={claim:"The bylaw was adopted",subject:"Bylaw No. 2120 was adopted",quote,record:quote,property:true};
   json.mockImplementation(async call=>{
     const cases=JSON.parse(call.prompt.split("CASES\n")[1]);
-    if(cases.some((c:any)=>c.requireProof))throw Object.assign(new Error("invalid proof schema"),{kind:"schema"});
-    return {data:{verdicts:cases.map((c:any)=>({id:c.id,verdict:"states"}))}};
+    if(call.schemaName==="property_relation_audit")return {data:{findings:cases.map((c:any)=>({
+      id:c.id,verdict:"states",assertion:actual,quote,removalOnly:false,
+    }))}};
+    if(call.schemaName==="property_completion")return {data:{findings:cases.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",decisionState:"established",classification:"not_claimed",events:[],unsupportedActions:[],
+    }))}};
+    if(cases.some((c:any)=>c.id==="support"))throw Object.assign(new Error("invalid proof schema"),{kind:"schema"});
+    return {data:{verdicts:cases.map((c:any)=>({id:c.id,verdict:"states",...(c.requireProof?{proof:[{
+      fact:actual,selector:"quoted_record",quote,effect:"reading",instrument:"Bylaw 2120",readings:["first"],
+    }]}:{})}))}};
   });
   const incomplete=vi.fn();
-  const results=await checkCitations([{...q,id:"correct",relation:"correction"},{...q,id:"contra",relation:"contradicts"},
+  const results=await checkCitations([{...q,id:"correct",claim:"Original statement: The bylaw was adopted. Correction: "+actual,relation:"correction"},{...q,id:"contra",relation:"contradicts"},
     {...q,id:"support",relation:"supports"}],undefined,incomplete);
   expect(Object.fromEntries(results)).toEqual({correct:"states",contra:"states",support:"does_not_state"});
   expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["support"]);
-  expect(primaryCalls()).toHaveLength(3);
+  expect(primaryCalls()).toHaveLength(4);
 });
+
 
 it("requires transaction evidence apart from the vote even when both model judgments overclaim",async()=>{
   const heading="ITEM 62 (2020-06-29): Road closure";

@@ -226,7 +226,13 @@ export async function itemRecords(supabase: SupabaseClient, itemIds: number[], i
           const foreignFile = named.some(name=>!files.has(name) &&
             [...files].some(own=>own.split(" ")[0]===name.split(" ")[0]));
           if (foreignFile && !sameFile) continue;
-          if (!sameLot || (!sameFile && !t.minutes)) {
+          // A same-meeting passage can recover a motionless agenda row
+          // from its exact file even when it omits the civic address.
+          // A staff report can identify the proposed site without a file
+          // number as well. These are *candidates*, not proof of a vote.
+          const missingPrimary = !motions.some(m=>m.agenda_item_id===item.id) &&
+            !sections.some(s=>s.agenda_item_id===item.id);
+          if (!sameLot && !(sameFile && t.minutes && missingPrimary)) {
             if (sameFile) {
               const ref = "section:" + t.id;
               const previous = scope.deferred.get(ref);

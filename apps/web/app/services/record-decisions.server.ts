@@ -75,6 +75,24 @@ const OUTCOME = new RegExp(
 const SECONDED =
   /(?:SE[CG]ONDED|Seconded)(?:\s+(?:BY|by))?\s*[:;]\s*(?:\*\*)?\s*(?:(?:(?:ACTING|Acting)\s+)?(?:COUNCILLOR|Councillor|MAYOR|Mayor)\s+)?[A-Z][A-Za-z'’.-]+/g;
 const OPERATIVE = /\bTHAT\s*(?=Council\b)|\bThat\s+(?=Council\b)|\bTHAT\b/;
+// Property verification reads the original line layout. These are
+// printed outcome conventions, not synonyms for a council action. Do
+// not promote a prose sentence such as "the motion carried forward"
+// (or a quote discussing another motion) into a recorded vote.
+const CASED = (v:string) => [...v].map(c=>/[A-Za-z]/.test(c)?"["+c.toUpperCase()+c.toLowerCase()+"]":c).join("");
+const PRINTED_RESULT = ["CARRIED UNANIMOUSLY","NOT CARRIED","CARRIED","DEFEATED","WITHDRAWN","TABLED","APPROVED"]
+  .map(v=>CASED(v).replace(/ /g,"[ \\t]+")).join("|");
+const PROPERTY_OUTCOME = new RegExp(
+  `^[ \\t]*(?:\\*\\*[ \\t]*)?(?:${CASED("Motion")}[ \\t]+)?(${PRINTED_RESULT})[ \\t]*(?:\\.?[ \\t]*\\*\\*)?\\.?[ \\t]*\\r?$|` +
+  `\\*\\*[ \\t]*(?:${CASED("Motion")}[ \\t]+)?(${PRINTED_RESULT})\\.?[ \\t]*\\*\\*|` +
+  // Some imported records have no line breaks. Preserve their explicit
+  // all-capital terminal result format, but not an arbitrary prose word.
+  "(?:\\bMotion[ \\t]+)?\\b(CARRIED UNANIMOUSLY|NOT CARRIED|CARRIED|DEFEATED|WITHDRAWN|TABLED|APPROVED)(?=\\.|[ \\t]*\\||[ \\t]*$|[ \\t]+(?:BYLAW NO\\.|MOVED BY|MOTION:))",
+  "gm",
+);
+const PROPERTY_OPERATIVE_LINE = /^[ \t]*(?:\*{0,2}[ \t]*)?that\b/im;
+const PROPERTY_OPERATIVE_INLINE = /\bthat\s*(?=Council\b|the\s+(?:Committee|Board|Commission)\b)/i;
+const PROPERTY_SECONDED = new RegExp(SECONDED.source,"gi");
 const CLAUSE = /;|\bAND\s+(?:FURTHER\s+)?THAT\b|(?<=[.:,])\s+(?=\d{1,2}\.\s+[A-Z])/gi;
 const PROPOSES =
   /\b(?:consider\w*|recommend\w*|prepare\w*|draft\w*|schedul\w*|forward\w*|refer\w*|intention\s+to|intends?\s+to|bring\s+forward|proceed\w*\s+with|direct\w*\s+staff)\b/i;
@@ -295,36 +313,45 @@ export function atomicClaims(text: string | null | undefined, result: string | n
  * text flattened to one line. An outcome with nothing operative before it has `body` null, so it is counted as
  * unread and never taken for a decision.
  */
-export function decisionBlocks(text: string | null | undefined): DecisionBlock[] {
+export function decisionBlocks(text: string | null | undefined, layout: "legacy" | "property" = "legacy"): DecisionBlock[] {
   const source = text ?? "";
   const blocks: DecisionBlock[] = [];
   let floor = 0;
-  for (const outcome of source.matchAll(OUTCOME)) {
+  const property = layout === "property";
+  for (const outcome of source.matchAll(property ? PROPERTY_OUTCOME : OUTCOME)) {
     const segment = source.slice(floor, outcome.index);
     let start: number | null = null;
-    const seconders = [...segment.matchAll(SECONDED)];
+    const seconders = [...segment.matchAll(property ? PROPERTY_SECONDED : SECONDED)];
     if (seconders.length) {
       const last = seconders[seconders.length - 1];
       start = last.index + last[0].length;
+      if (property) {
+        const tail = segment.slice(start);
+        const operative = PROPERTY_OPERATIVE_LINE.exec(tail) ?? PROPERTY_OPERATIVE_INLINE.exec(tail);
+        if (operative) start += operative.index;
+      }
     } else {
-      const operative = OPERATIVE.exec(segment);
+      const operative = property
+        ? PROPERTY_OPERATIVE_LINE.exec(segment) ?? PROPERTY_OPERATIVE_INLINE.exec(segment) ?? OPERATIVE.exec(segment)
+        : OPERATIVE.exec(segment);
       if (operative) start = operative.index;
     }
     const raw = start === null ? "" : segment.slice(start);
     const body = raw.trim() || null;
     const end = outcome.index + outcome[0].length;
     const moved = start === null ? [] : [...segment.slice(0, start).matchAll(MOVED)];
+    const result = property ? outcome.slice(1).find(Boolean)?.toUpperCase().replace(/\\s+/g," ") ?? null : resultOf(outcome[0]);
     blocks.push(
       body
         ? {
             body,
-            result: resultOf(outcome[0]),
+            result,
             start: floor + start! + (raw.length - raw.trimStart().length),
             end,
             outcome_quote: outcome[0],
             heading: headingStage(segment.slice(0, moved.length ? moved[moved.length - 1].index : start!)),
           }
-        : { body: null, result: resultOf(outcome[0]), start: outcome.index, end, outcome_quote: outcome[0], heading: null },
+        : { body: null, result, start: outcome.index, end, outcome_quote: outcome[0], heading: null },
     );
     floor = end;
   }

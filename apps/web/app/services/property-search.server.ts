@@ -207,7 +207,12 @@ export function namesProperty(text: string, property: {civic_number?:string|null
   if (forms) words.pop();
   if (!words.length) return false;
   const escape = (v:string) => v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-  const type = forms ? "\\s+(?:" + forms.join("|") + ")" : "";
-  return new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*)\\d+[a-z]?)*\\s+" +
-    words.map(escape).join("[\\s-]+") + type + "\\b","i").test(text);
+  // Missing street-type and spacing variants are discovery hints. Do not
+  // confuse an explicitly different suffix with an omitted one. Recognize
+  // literal list/range endpoints, never assume that all intermediate civic
+  // numbers exist or belong to the application.
+  const otherTypes = Object.values(TYPE_FORMS).flat().filter(t=>!forms?.includes(t)).join("|");
+  const type = forms ? "(?:\\s+(?:" + forms.join("|") + ")\\b|(?!\\s+(?:" + otherTypes + ")\\b))" : "";
+  return new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*|[-–—/]\\s*)\\d+[a-z]?)*\\s+" +
+    words.map(escape).join("[\\s-]*") + "\\b" + type,"i").test(text);
 }

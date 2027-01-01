@@ -25,7 +25,7 @@ export const withoutPassageLabels = (text: string) => text.replace(/\[(?:cite|en
  * from the title, mover/seconder labels and the operative resolution.
  * Use the exact primary paragraphs only, not semantic keyword guesses. */
 function nonOperativeParagraphs(raw: string): string[] {
-  const blocks = decisionBlocks(raw);
+  const blocks = decisionBlocks(raw,"property");
   if (!blocks.length || blocks.some(b=>!b.body)) return [];
   const ordinary: string[] = [];
   let from = 0;
@@ -47,7 +47,11 @@ function nonOperativeParagraphs(raw: string): string[] {
 export function markPassages(index: Map<string, Passage> | undefined, ref: string, heading: string, text: string, conflictRecords: string[] = [], meetingId?: number, rawText = text): string {
   if (!index || !text) return text;
   const motion = ref.startsWith("motion:");
-  const record = heading + "\n" + (motion ? "  MOTION: " : "") + text;
+  // Retain the original line layout in the citation index. The printed
+  // result may be a title-case word on its own line; flattening before
+  // locating votes destroys that objective evidence.
+  const source = motion ? text : rawText;
+  const record = heading + "\n" + (motion ? "  MOTION: " : "") + source;
   const prose = motion ? [] : nonOperativeParagraphs(rawText);
   const add = (id: string, quote: string) => {
     const previous = index.get(id);
@@ -63,13 +67,13 @@ export function markPassages(index: Map<string, Passage> | undefined, ref: strin
   if (motion) return add(ref, text);
   const parts: string[] = [];
   let start = 0;
-  for (const block of decisionBlocks(text)) {
-    parts.push(text.slice(start, block.end));
+  for (const block of decisionBlocks(source,"property")) {
+    parts.push(source.slice(start, block.end));
     start = block.end;
   }
   // Only segment prose AFTER the final outcome. Even a long resolution
   // must remain intact, including the conditions preceding its result.
-  const tail = text.slice(start);
+  const tail = source.slice(start);
   if (tail.length >= 1600) {
     // Long reports without votes: preserve every sentence, including figures and conditions.
     const chunks: string[] = [];
@@ -105,7 +109,7 @@ function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["iden
   for (const p of own.values()) {
     if (!p.selector || !p.meetingId || !/^SECTION \d+ \([^)]+\): Unattached minutes /.test(p.heading) ||
         !p.quote.includes(name.slice("Bylaw ".length))) continue;
-    const blocks = decisionBlocks(p.quote);
+    const blocks = decisionBlocks(p.quote,"property");
     if (blocks.length !== 1 || !blocks[0].body) continue;
     const block = blocks[0];
     // Multiple occurrences of the same motion, different files, or a

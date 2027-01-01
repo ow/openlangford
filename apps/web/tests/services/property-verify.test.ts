@@ -191,6 +191,11 @@ function answer(verdicts: (prompt: string) => Row[]) {
         })())] : [],
       })) } };
     }
+    if (call.schemaName === "property_relation_audit") {
+      const cases=JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {data:{findings:cases.map((c:Row)=>({id:c.id,verdict:"states",
+        assertion:ADOPTION,quote:ADOPTION,removalOnly:false}))}};
+    }
     if (call.schemaName === "property_completion") {
       const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
       return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,siteState:"same_site",decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
@@ -394,7 +399,7 @@ describe("checking an address page against its records", () => {
     const cases = json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment")
       .flatMap((c) => JSON.parse(c.prompt.slice(c.prompt.indexOf("CASES\n") + 6)) as { id: string; passage: string }[]);
     // The adoption row is proved by the minutes' own motion, and every other row by its own record: none refused by rule.
-    expect(cases.find((c) => c.id === "step-2486")?.passage).toBe(ADOPTION + " CARRIED");
+    expect(cases.find((c) => c.id === "step-2486")?.passage.replace(/\s+/g," ").trim()).toBe(ADOPTION + " CARRIED.");
     expect(cases.map((c) => c.id)).toEqual(statementIds(verifyCalls()[0].prompt));
     expect(result.flags).toEqual([]);
     expect(result.coverage).toBeNull();
@@ -484,7 +489,7 @@ describe("selecting exact primary passages for a property", () => {
     expect(lead.passages[0]).toMatchObject({ref:"motion:5101", heading:expect.stringContaining("2020-06-08"),
       passage:expect.stringContaining(READINGS + " | RESULT: CARRIED")});
     expect(lead.passages[1]).toMatchObject({ref:"section:11654", heading:expect.stringContaining("2020-06-29"),
-      passage:expect.stringContaining(ADOPTION + " CARRIED")});
+      passage:expect.stringContaining(ADOPTION + "\n\nCARRIED")});
     expect(research).toHaveBeenCalledTimes(1);
     expect(research.mock.calls[0][2]).toContain("[cite section:11654/1]");
     const n = statementIds(prompt).length;
@@ -1364,6 +1369,11 @@ it("indexes the Westhills staff report and opens unlabelled same-file pages only
   const valley={civic_number:"3306",street:"Happy Valley Road"};
   expect(namesProperty("3300, 3306, 3310, 3326, 3338, 3340, & 3344 Happy Valley Rd.",valley)).toBe(true);
   expect(namesProperty("3300–3344 Happy Valley Road",valley)).toBe(false);
+  expect(namesProperty("3306 Happy Valley",valley)).toBe(true);
+  expect(namesProperty("3306 Happy Valley Avenue",valley)).toBe(false);
+  expect(namesProperty("3306–3344 Happy Valley Road",valley)).toBe(true);
+  expect(namesProperty("3306/3312 Happy Valley Rd",valley)).toBe(true);
+  expect(namesProperty("2895 Westshore Parkway",{civic_number:"2895",street:"West Shore Parkway"})).toBe(true);
 });
 
 it("recovers the loose Happy Valley committee resolution even though the minutes cite servicing and zoning bylaws too",async()=>{

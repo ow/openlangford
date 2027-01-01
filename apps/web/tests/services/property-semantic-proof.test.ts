@@ -19,7 +19,7 @@ const question=(id:string,claim:string,number=1954,body=vote1954,title=heading):
     parts:[{ref:"motion:"+number,heading:title,quote,record:title+"\n  MOTION: "+quote}]};
 };
 const fact=(q:CitationQuestion, effect="issued", text=q.timeline?.narrative??q.claim, quote=q.parts![0].quote.split(" | MOTION ID")[0])=>
-  ({fact:text,selector:q.parts![0].ref,quote,effect,instrument:null as null|string,readings:[] as string[]});
+  ({fact:text,selector:q.parts![0].selector??q.parts![0].ref,quote,effect,instrument:null as null|string,readings:[] as string[]});
 
 function reviewers(cases:CitationQuestion[], proof:(q:CitationQuestion)=>ReturnType<typeof fact>[],
   audit:(id:string)=>string=()=>"established") {
@@ -214,4 +214,124 @@ it("does not mark a true vote for another property verified, separately from its
     {id:"unknown",siteState:"unresolved",decisionState:"established",verdict:"does_not_state"},
   ]);
   expect(incomplete).not.toHaveBeenCalled();
+});
+
+it("accepts a numbered permit from the exact motion heading when the operative motion names no number",async()=>{
+  const title="ITEM 3017 (2021-10-18): DVP21-0011 - 2601 Savory Road";
+  const body="That Council issue the Development Variance Permit for 2601 Savory Road.";
+  const cases=[
+    question("heading-number","DVP21-0011 was issued",11,body,title),
+    question("another-number","DVP21-0011 was issued",12,body.replace("Permit for","Permit DVP21-0010 for"),title),
+    question("ambiguous-heading","DVP21-0011 was issued",13,body,title+" and DVP21-0010"),
+    question("invented-number","DVP21-0011 was issued",14,body,"ITEM 3018 (2021-10-18): Variance"),
+  ];
+  reviewers(cases,q=>[{...fact(q),instrument:"DVP21-0011"}]);
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({
+    "heading-number":"states","another-number":"does_not_state","ambiguous-heading":"does_not_state","invented-number":"does_not_state",
+  });
+});
+
+it("rejects a false correction from a carried proposal even when the initial relation and extracted replacement are overoptimistic",async()=>{
+  const original="Council agreed to consider adopting Bylaw 2120.";
+  const replacement="Council adopted Bylaw 2120.";
+  const heading="ITEM 3017 (2021-10-18): Bylaw No. 2120";
+  const proposal="That Council consider adopting Bylaw 2120.";
+  const record=heading+"\n"+proposal+"\nCARRIED.";
+  const cases:CitationQuestion[]=[
+    {id:"contra",claim:original,relation:"contradicts",quote:proposal,record,property:true},
+    {id:"fix",claim:"Original statement: "+original+" Correction: "+replacement,relation:"correction",quote:proposal,record,property:true,subject:original},
+  ];
+  json.mockReset().mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_relation_audit")return {data:{findings:payload.map((c:any)=>({
+      id:c.id,verdict:"states",assertion:replacement,quote:proposal,removalOnly:false,
+    }))}};
+    if(call.schemaName==="property_action_scope")return {data:{claims:payload.map((c:any)=>({id:c.id,actions:[{fact:c.claim,kind:"formal_action"}]}))}};
+    if(call.schemaName==="citation_entailment")return {data:{verdicts:payload.map((c:any)=>({
+      id:c.id,verdict:"states",...(c.requireProof?{proof:[{fact:c.claim,selector:"quoted_record",quote:proposal,
+        effect:"adopted",instrument:"Bylaw 2120",readings:[]}]}:{}),
+    }))}};
+    if(call.schemaName==="property_completion")return {data:{findings:payload.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",decisionState:"only_proposed",classification:"not_claimed",events:[],unsupportedActions:[],
+    }))}};
+    throw new Error("unknown schema");
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(cases,undefined,incomplete))).toEqual({contra:"only_proposes",fix:"only_proposes"});
+  expect(incomplete).not.toHaveBeenCalled();
+  const stages=json.mock.calls.map(([c])=>c.schemaName);
+  expect(stages).toEqual(["citation_entailment","property_relation_audit","property_action_scope","citation_entailment","property_completion"]);
+  // Even optimistic judgments cannot authorize an edit on a record that
+  // disagrees with itself about which stage its exact vote reached.
+  const conflictHeading="ITEM 3017 (2021-10-18): Bylaw No. 2120 (FIRST READING)";
+  const adopted="That Council adopt Bylaw No. 2120.";
+  const conflicting=cases.map(q=>({...q,subject:replacement,quote:adopted+" | RESULT: CARRIED",
+    heading:conflictHeading,record:conflictHeading+"\n  MOTION: "+adopted+" | RESULT: CARRIED"}));
+  json.mockClear();
+  expect(Object.fromEntries(await checkCitations(conflicting))).toEqual({contra:"does_not_state",fix:"does_not_state"});
+  expect(json).not.toHaveBeenCalled();
+});
+
+it("keeps the primary vote's original line layout, casing and printed outcome without borrowing the next motion's result",async()=>{
+  const {markPassages,citedPassages}=await import("../../app/services/property-passages.server");
+  const {decisionBlocks}=await import("../../app/services/record-decisions.server");
+  const title="SECTION 300 (2021-10-18): Unattached minutes of Special Council";
+  const forms=[
+    ["that Council issue the permit.","Carried."],
+    ["That the Committee recommend approval.","Motion carried."],
+    ["THAT Council issue the permit.","**Carried.**"],
+    ["That Council approve the permit.","APPROVED."],
+  ];
+  for(const [body,outcome] of forms){
+    const raw=body+"\n\n"+outcome+"\n\nThat Council defer a different permit.\n\nDefeated.";
+    const own=new Map();
+    markPassages(own,"section:300",title,raw.replace(/\s+/g," "),[],10,raw);
+    const first=citedPassages(new Map([["test",own]]),"test",["section:300/1"])[0];
+    expect(first.quote).toContain(body+"\n\n"+outcome);
+    expect(first.quote).not.toContain("a different permit");
+    const q={...question("ok","The permit decision passed"),parts:[first],timeline:{badge:"Passed",narrative:"The permit decision passed"}};
+    reviewers([q],c=>[fact(c,"other_decision",q.claim,body),fact(c,"vote_outcome","Passed",outcome)]);
+    expect((await checkCitations([q])).get(q.id)).toBe("states");
+  }
+  expect(decisionBlocks("That Council discussed an earlier motion which carried forward to the following meeting.","property")).toEqual([]);
+  const raw="That Council issue permit A.\n\nDefeated.\n\nThat Council issue permit B.\n\nCarried.";
+  const own=new Map();
+  markPassages(own,"section:300",title,raw.replace(/\s+/g," "),[],10,raw);
+  const first=citedPassages(new Map([["test",own]]),"test",["section:300/1"])[0];
+  const q={...question("wrong","Permit A was issued."),parts:[first]};
+  reviewers([q],c=>[fact(c,"issued",q.claim,"That Council issue permit A.")]);
+  expect((await checkCitations([q])).get(q.id)).toBe("does_not_state");
+});
+
+it("reconsiders a Bearspaw notice mislabel without letting a carried agreement establish a completed sale",async()=>{
+  const notice=question("item-285","Notice of Intent · Notices of intent were listed for several development variance permit applications and a temporary use application.",285,
+    "That Council: 1. Receive the report listing the notices of intent for several development variance permit applications and a temporary use application. 2. Direct staff to schedule the hearings.");
+  const sale=question("sale","Council sold the parcel.",27,"That Council enter into an agreement to sell the parcel.");
+  let classifications=0;
+  json.mockReset().mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_action_scope"){
+      classifications++;
+      expect(payload.map((c:any)=>Object.keys(c))).toEqual([["id","claim"],["id","claim"]]);
+      return {data:{claims:payload.map((c:any)=>({id:c.id,actions:
+        c.id===notice.id&&classifications===2?[]:[{kind:"implementation",fact:c.claim}]}))}};
+    }
+    if(call.schemaName==="citation_entailment"){
+      expect(payload.map((c:any)=>c.id)).toEqual([notice.id]);
+      return {data:{verdicts:[{id:notice.id,verdict:"states",proof:[fact(notice,"recorded_fact")]}]}};
+    }
+    if(call.schemaName==="property_completion"){
+      expect(payload.cases.map((c:any)=>c.id)).toEqual([notice.id]);
+      return {data:{findings:[{id:notice.id,siteState:"not_supplied",decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[]}]}};
+    }
+    throw new Error("unexpected call");
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations([notice,sale],undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({"item-285":"states",sale:"does_not_state"});
+  expect(classifications).toBe(2);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([
+    {id:notice.id,verdict:"states"},{id:sale.id,reason:"no_implementation_source",verdict:"does_not_state"},
+  ]);
 });
