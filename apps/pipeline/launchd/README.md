@@ -35,7 +35,9 @@ The site's existing digest rules and delivery receipts still apply to published 
   video that is already attached, or create a transcript or vote record.
 - **Late roll calls.** For recent Langford Council meetings, the watch checks for missing minutes and
   attendance. It saves the City’s official HTML minutes when the exact source and date are confirmed.
-  It preserves existing minutes files and does not regenerate summaries, motions, or transcripts.
+  For missing roll calls it also checks later packets and separately linked, date-named Council minutes PDFs
+  on up to four current City agenda pages per run. Only a unique attachment with matching first-page date and
+  meeting kind can supply names. It preserves reviewed rows and does not regenerate summaries, motions, or transcripts.
 - **Lock.** It runs through `main.py`, which holds `logs/pipeline.lock`: while a manual run is going the watch exits
   at once (logged as "Another pipeline run is in progress"), and a manual run started during a watch run exits the
   same way, so start it again a minute later. The archive workers don't take this lock.

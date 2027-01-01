@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 
 from .recovered_minutes import extract_dates, match_heading, parse_heading, target_kinds
 from .roster_attendance import attendance_from_text
+from .minutes_roster import first_page_text
 
 
 LOOKBACK_DAYS = 42
@@ -117,6 +118,80 @@ def embedded_roster(packet, excerpt, meeting, day):
     return native
 
 
+def _agenda_index(scraper, url, later, cache):
+    """Re-read the official agenda: revisions can change document IDs without changing filenames."""
+    from .escribe_attachments import parse_agenda_attachments
+
+    parts = urlparse(url)
+    source_id = (later.get("calendar") or {}).get("source_id", "")
+    query = {k.lower(): v for k, v in parse_qs(parts.query).items()}
+    if (parts.scheme != "https" or parts.netloc != PUBLIC_PORTAL or parts.path.lower() != "/meeting.aspx"
+            or not re.fullmatch(r"[a-fA-F0-9-]{36}", source_id or "")
+            or query.get("id") != [source_id] or query.get("agenda") != ["Agenda"]):
+        return []
+    if url not in cache and len(cache) < 4:
+        cache[url] = []
+        response = scraper.session.get(url, timeout=15, allow_redirects=False)
+        if response.status_code == 200:
+            soup = BeautifulSoup(response.content, "html.parser")
+            header = soup.select_one("section.Agenda header.AgendaHeader")
+            details = header and header.select_one(".AgendaHeaderDetails")
+            title = header and header.select_one(".AgendaHeaderTitle")
+            if (title and re.fullmatch(r"(?:Regular |Special )?Council Agenda", title.get_text(" ", strip=True), re.I)
+                    and details and {d.isoformat() for d in extract_dates(details.get_text(" ", strip=True))}
+                    == {later["meeting_date"]}):
+                cache[url] = parse_agenda_attachments(response.content)
+    return cache.get(url, [])
+
+
+def _attached_roster(scraper, packets, meetings, target, day, members, cache):
+    """Only a unique, dated Council minutes PDF linked from a later official Council agenda."""
+    from tempfile import NamedTemporaryFile
+    from .escribe_attachments import AttachmentFetcher
+
+    kinds = target_kinds(target["type"], target["title"])
+    if len(kinds) != 1 or sum(
+        m["meeting_date"] == day.isoformat() and bool(target_kinds(m["type"], m["title"]) & kinds)
+        for m in meetings.values()
+    ) != 1:
+        return []
+    matches = {}
+    for packet in sorted(packets, key=lambda p: meetings[p["meeting_id"]]["meeting_date"]):
+        later = meetings[packet["meeting_id"]]
+        if later["meeting_date"] <= day.isoformat():
+            continue
+        url = packet.get("source_url") or ""
+        for att in _agenda_index(scraper, url, later, cache):
+            if re.fullmatch(rf"{day:%Y%m%d}\s*-\s*(?:(?:SP|Special|Regular) )?Council Minutes\.pdf", att.filename, re.I):
+                matches[att.doc_id] = url
+    if len(matches) != 1:
+        return []
+    doc_id, url = next(iter(matches.items()))
+    base = f"https://{PUBLIC_PORTAL}"
+    with AttachmentFetcher(base) as fetcher:
+        fetcher.open_meeting(url)
+        pdf = fetcher.fetch_pdf(doc_id)
+    if not pdf.startswith(b"%PDF-") or len(pdf) > 16 * 1024 * 1024:
+        return []
+    with NamedTemporaryFile(suffix=".pdf") as file:
+        file.write(pdf)
+        file.flush()
+        text = first_page_text(file.name)
+    lines = [line.strip() for line in text.splitlines() if line.strip()][:5]
+    title = next((line for line in lines if "minutes" in line.lower()), "")
+    header = "\n".join(lines)
+    if (not re.fullmatch(r"(?:Special |Regular )?Council Minutes", title, re.I)
+            or set(extract_dates(header)) != {day}
+            or match_heading(parse_heading(title, header), day, kinds) != "high"):
+        return []
+    result = attendance_from_text(
+        members, target["id"], day.isoformat(), text, f"{base}/filestream.ashx?DocumentId={doc_id}",
+        sha256(pdf).hexdigest(), method="original_minutes_attendance",
+        review="Named roll on page one of the City's minutes PDF attached to a later Council agenda",
+    )
+    return result["records"]
+
+
 def verified(row, mid, day):
     try:
         notes = json.loads(row.get("notes") or "null") or {}
@@ -215,6 +290,8 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
     excerpts = ((supabase.table("extracted_documents").select("document_id,title,page_start")
                  .in_("document_id", list(by_id)).eq("document_type", "minutes").limit(150).execute().data)
                 if by_id else [])
+    agenda_cache = {}
+    meetings_by_id = {m["id"]: m for m in meetings}
     for m, members, needs_minutes in missing:
         mid, day = m["id"], m["meeting_date"]
         try:
@@ -258,6 +335,16 @@ def reconcile_recent(supabase, scraper, municipality_id, today):
                                                   review="City minutes in a later agenda packet; source page and meeting date verified")
                     for r in result["records"]:
                         records.setdefault(r["person_id"], r)
+            # HTML agendas can link to the previous minutes as a separate PDF, not embedded pages.
+            remaining = [p for p in members if p["person_id"] not in records
+                         and not current.get(mid, {}).get(p["person_id"], {}).get("notes")]
+            if remaining:
+                try:
+                    for row in _attached_roster(scraper, packets, meetings_by_id, m, date.fromisoformat(day),
+                                                remaining, agenda_cache):
+                        records[row["person_id"]] = row
+                except Exception as exc:
+                    print(f"  [attendance] meeting {mid}: minutes attachment unavailable: {exc}")
             if records:
                 write_missing(supabase, mid, records.values(), current.get(mid, {}))
                 print(f"  [attendance] meeting {mid}: reconciled {len(records)} roster entries")
