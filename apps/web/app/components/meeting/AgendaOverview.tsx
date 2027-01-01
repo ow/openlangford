@@ -369,33 +369,15 @@ function AgendaItemRow({
   const topicHref = matter ? matterPath(matter) : null;
   const mentions = paragraphs.map((paragraph) => findAgendaTopicMention(paragraph, topicTitle));
   const inlineAt = mentions.findIndex(Boolean);
-  const topicLinkClass = "font-medium text-brand-700 underline decoration-brand-400 underline-offset-2 hover:decoration-current";
+  // Keep all the label's words in a single inline text box, on the same
+  // baseline and with one continuous underline. Only the glyph is separate.
   const renderTopicLink = (label: string, fallback = false) => {
-    // Only group the word next to the icon, so long topic names can still wrap naturally.
-    const wordEdge = fallback
-      ? label.search(/\s/u)
-      : label.match(/\S+$/u)?.index ?? 0;
-    const icon = <History aria-hidden="true" className="size-3.5 shrink-0" />;
-    // The link's underline does not reach into this box, so the word draws its own; the box passes the
-    // link's underline colour down (decoration-inherit on both), or the word would use the text colour.
-    const beside = "inline-flex items-center gap-1 align-baseline whitespace-nowrap decoration-inherit";
+    const icon = <History aria-hidden="true" className="inline-block size-3.5 align-[-0.12em]" />;
     return topicHref && (
-      <Link to={topicHref} aria-label={fallback ? `${topicTitle} timeline` : undefined} className={topicLinkClass}>
-        {fallback ? (
-          <>
-            <span className={beside}>
-              {icon}<span className="underline decoration-inherit">{wordEdge < 0 ? label : label.slice(0, wordEdge)}</span>
-            </span>
-            {wordEdge < 0 ? null : label.slice(wordEdge)}
-          </>
-        ) : (
-          <>
-            {label.slice(0, wordEdge)}
-            <span className={beside}>
-              <span className="underline decoration-inherit">{label.slice(wordEdge)}</span>{icon}
-            </span>
-          </>
-        )}
+      <Link to={topicHref} aria-label={fallback ? `${topicTitle} timeline` : undefined} className="group/topic font-medium text-brand-700">
+        {fallback && <>{icon}{"\u00a0"}</>}
+        <span className="underline decoration-brand-400 underline-offset-2 group-hover/topic:decoration-current">{label}</span>
+        {!fallback && <>{"\u00a0"}{icon}</>}
       </Link>
     );
   };
