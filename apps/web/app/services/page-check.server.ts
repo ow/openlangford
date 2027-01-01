@@ -7,7 +7,7 @@ import { renderPage } from "../lib/page-render.server";
 import { reviewKind } from "./page-reviews.server";
 import type { FlagProblem, FlagVerdict, PageFlag } from "../lib/page-review-types";
 import { approvedGuidance, examplesFor, recordExample } from "./review-learning.server";
-import { itemRecords, topicItemIds, verifyAgainstRecords } from "./page-verify.server";
+import { itemRecords, topicItemIds, verifyAgainstRecords, type VerifyState } from "./page-verify.server";
 import { listSuggestions, matterForPath, type Suggestion } from "./page-links.server";
 import { sameSiteTopics } from "./properties";
 
@@ -319,7 +319,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   }) : Promise.resolve([] as PageFlag[]);
   // Related topics are judged from their records by checkRelatedTopics, not by the reader's check.
   const reading = { ...page, entries: page.entries.filter((e) => !e.key.startsWith("related-")) };
-  const coverage = { warning: null as string | null };
+  const coverage = { warning: null as string | null, state: undefined as VerifyState | undefined };
   const verifying = verifyAgainstRecords(supabase, path, page, coverage).catch((error) => {
     if (getAiRequestContext()?.staffStudio) throw error;
     console.error("[page-check] verifying against the records failed:", error instanceof Error ? error.message : error);
@@ -356,7 +356,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   const priorFlags = ((prior?.ai_flags || []) as PageFlag[]);
   const decidedFlag = (f: PageFlag) => !f.setAside && (f.verdict !== null || !!f.note);
   const same = sameRecommendation;
-  reviewTrace("coverage", { kind, entries: page.entries.length, warning: coverage.warning,
+  reviewTrace("coverage", { kind, entries: page.entries.length, warning: coverage.warning, verify: coverage.state ?? null,
     readerFlags: result.data.flags.length, sourceFlags: unsupported.length, relatedFlags: relatedFlags.length });
   const flags: PageFlag[] = [
     ...result.data.flags
@@ -397,6 +397,10 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
     coverage.warning = coverage.warning
       ? "Coverage incomplete: " + coverage.warning
       : "Coverage checked: " + n + (n === 1 ? " entry" : " entries") + " compared with the available records.";
+  }
+  // An address page with a known gap is incomplete, not clean: the bar reads the prefix (coverageState).
+  if (kind === "properties" && coverage.warning && !coverage.warning.startsWith("Couldn’t verify this ")) {
+    coverage.warning = "Coverage incomplete: " + coverage.warning;
   }
   return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
 }

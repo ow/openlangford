@@ -57,6 +57,25 @@ uv run python -m pipeline.ledger census --inventory ../../research/data-integrit
 * Two tools were added. `decisions(identifier)` returns every rule-read decision on a bylaw or permit across all minutes, including sections filed under no item. `site(topic)` returns other Matters at the same lot or at the same number on a street of another type, labelled as leads. The investigator is still free to search and read anything else.
 * Both tools read the source text each time, so they need no stored table or backfill and cannot be stale.
 
+## Address pages in the quick check
+
+Check on an address page used to read the page and stop: the record check only knew topics and meetings, and reported the gap as "no supporting records were found". It now compares the page's statements with the records, proposal by proposal.
+
+* Each topic linked to the address is its own context, and so is each meeting item linked to it directly. A statement on the page (a card's badge, summary and "where it stands" line, each timeline row) names its context and can be proved only from that context's records. The lead may draw on any of them.
+* A context holds the topic's own items with their motions, reports and minutes, its signed bylaw, and every step on its own bylaw or file read by rule from all motions and minutes. That is how an adoption with no motion row reaches the topic (Bylaw 1891 at 2895 West Shore Parkway, minutes section 11654).
+* Nothing is gathered by location. Other lots on the street, another proposal at the same lot and a closed meeting held the same night are never evidence. A search may roam, but a record it cites is dropped unless it is one of the statement's own.
+* An adopted bylaw is only that. The verifier is told adoption does not show land was sold or transferred.
+* The check reports one of six states. Four mean nothing was compared, and each says why: the page kind has no record check, the page wasn't found, no records were found, or the page makes no testable statement. `incomplete` means statements were compared and a known gap is named ("Coverage incomplete: …"). Only `compared` carries no warning.
+* Flags go to the editor like any other. Nothing is edited automatically.
+
+To see what the check would compare for a live page, with no model call and no write (from `apps/web`, with `SUPABASE_URL` and a key set):
+
+```bash
+node_modules/.bin/esbuild scripts/verify-input.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.verify-input.mjs '--define:import.meta.env={}'
+node node_modules/.verify-input.mjs /properties/2895-west-shore-parkway --page > /tmp/verify-input.json
+jq '{state, not_compared_because, incomplete, page_entries, claims: [.claims[] | {id, context}], contexts: (.contexts | keys)}' /tmp/verify-input.json
+```
+
 ## Rollout order
 
 1. Run the census on production and send back `.summary`, `.unattached_minutes.totals` and `.review_sample`. Hand-check the samples.
