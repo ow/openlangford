@@ -15,6 +15,7 @@ import psycopg2
 from psycopg2.extras import Json
 
 from pipeline.ai.providers.glimmer import MODEL
+from pipeline.db import run_write
 
 PIPELINE = Path(__file__).resolve().parents[2]
 WEB = PIPELINE.parent / "web"
@@ -154,7 +155,9 @@ def run(job):
                     "shadow": {"status": "incomplete", "findings": [], "unmet": ["Worker failure"]}}
     else:
         data = read_page(path, capture=capture)
-    with closing(connect()) as db, db, db.cursor() as cur:
+
+    # The pool can hand us a read-only backend. Retry only the save, never the model call.
+    def persist(cur):
         cur.execute("""select 1 from public.pipeline_jobs where id=%s and status='running'
                        and locked_by=%s and attempt_count=%s for update""",
                     (job["id"], job["locked_by"], job["attempt_count"]))
@@ -170,4 +173,6 @@ def run(job):
                           (municipality_id, job_type, args, priority, max_attempts)
                           values (%s, 'investigate_matter', %s, -10, 1) on conflict do nothing""",
                         (job["municipality_id"], Json({"path": path, "quick_job": job["id"]})))
-    return {"model": MODEL, "entries": data["ai_entries"], "flags": len(data["ai_flags"])}
+        return {"model": MODEL, "entries": data["ai_entries"], "flags": len(data["ai_flags"])}
+
+    return run_write(persist, opener=connect)
