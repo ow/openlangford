@@ -6,7 +6,7 @@ import { getSupabaseAdminClient } from "../lib/supabase.server";
 import { adminCard, adminLink } from "../components/admin/audience-layout";
 import { PageHeader } from "../components/ui/page-header";
 import { cn } from "../lib/utils";
-import { COVERAGE_LABELS, coverageState, coverageScope, PRECHECK_MAX, reviewTime, unresolvedFlags } from "../lib/page-review-types";
+import { COVERAGE_LABELS, coverageState, coverageScope, handledFlagsLabel, hasUnverifiedHandledFlags, PRECHECK_MAX, reviewTime, unresolvedFlags } from "../lib/page-review-types";
 import { listPageReviews, reviewCoverage, type ReviewFilter } from "../services/page-reviews.server";
 import { decideGuidance, draftGuidance, learningOverview } from "../services/review-learning.server";
 import { precheckState, queuePrecheck } from "../services/page-precheck.server";
@@ -167,7 +167,7 @@ export default function AdminReviews({ loaderData }: Route.ComponentProps) {
                     )}
                     {r.ai_checked_at && (
                       flags.length === 0 ? <span className={coverageState(r) === "checked" ? "text-zinc-500" : coverageState(r) === "verified" ? "text-emerald-700" : "text-amber-700"}>{COVERAGE_LABELS[coverageState(r)]} · no flags</span>
-                        : open === 0 ? <span className="text-emerald-700">{flags.length} {flags.length === 1 ? "flag" : "flags"}, all resolved</span>
+                        : open === 0 ? <span className={hasUnverifiedHandledFlags(flags) ? "text-amber-800" : "text-emerald-700"}>{handledFlagsLabel(flags)}</span>
                         : <span className="text-amber-700">{open} of {flags.length} {flags.length === 1 ? "flag" : "flags"} open{unrated ? ` · ${unrated} unrated` : ""}</span>
                     )}
                   </p>

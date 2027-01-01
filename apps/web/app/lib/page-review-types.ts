@@ -26,6 +26,18 @@ export type PageFlag = {
 export function unresolvedFlags(flags: PageFlag[] | null | undefined) {
   return (flags || []).filter((f) => !f.setAside && (f.verdict === null || (f.verdict === "agree" && !f.fixed)));
 }
+/** A handled flag is not necessarily fixed or verified. Keep those distinctions in every staff view. */
+export function handledFlagsLabel(flags: PageFlag[]): string {
+  const applied = flags.filter(f => f.fixed && f.recheck && !f.recheck.holds).length;
+  const aside = flags.filter(f => f.setAside).length;
+  if (applied && !aside) return applied === 1 && flags.length === 1 ? "Applied · not fully verified" : `${applied} applied · not fully verified`;
+  if (aside && !applied) return aside === 1 && flags.length === 1 ? "Flag set aside · not fixed" : `${aside} set aside · not fixed`;
+  if (applied && aside) return `${applied} applied, not fully verified · ${aside} set aside`;
+  return flags.length === 1 ? "1 flag resolved" : `All ${flags.length} flags resolved`;
+}
+export function hasUnverifiedHandledFlags(flags: PageFlag[]) {
+  return flags.some(f => f.setAside || (f.fixed && f.recheck && !f.recheck.holds));
+}
 /** The fix agent's flags written back after its run, keeping what staff did to them while it ran: a rating, a note,
  * or marking one handled. (2026-11-06: "Yes to all" was still saving when Fix was pressed, and the agent's write-back
  * put three 👍s back to unrated, so the next Fix had nothing to do.) A list of a different length belongs to a new

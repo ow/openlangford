@@ -162,7 +162,7 @@ if that is what proves the decision. Keep the exact ref of the read result that 
 
 Return only new or revised notes. Use stable step id to revise, same lead what to close with what you tried.
 For quote, prefer selecting a numbered line from a read at that ref ("L35", or "L35-L37" for
-adjacent lines including the result). The program copies the original passage. No ellipses,
+adjacent lines including the result; up to 4,096 characters). The program copies the original passage. No ellipses,
 no invented text. The quote alone must prove the action and conditions. Narrow the claim if needed.
 Record both sides of a conflict as steps and reference
 their ids with your source ranking. Finish only after following or closing all leads, getting every filed
@@ -272,7 +272,7 @@ function lineIndex() {
         first.ref !== ref ||
         first.record !== last.record ||
         last.start < first.start ||
-        last.end - first.start > 1600
+        last.end - first.start > 4096
       )
         return "";
       return first.text.slice(first.start, last.end).trim();
@@ -281,9 +281,9 @@ function lineIndex() {
 }
 
 const figuresIn = (value: string) => value.replace(/(\d),(?=\d{3}\b)/g, "$1").match(/\d+(?:\.\d+)?/g) ?? [];
-function unsupportedFigure(s: Evidence) {
+function missingFigures(s: Evidence) {
   const source = new Set(figuresIn(s.quote));
-  return figuresIn(s.action + " " + s.conditions).some((n) => !source.has(n));
+  return [...new Set(figuresIn(s.action + " " + s.conditions).filter((n) => !source.has(n)))];
 }
 
 // Use the claim the blind verifier actually approved, not an unconstrained rewrite
@@ -745,11 +745,17 @@ export async function investigateMatter(
       const rejected: string[] = [];
       for (const raw of delta.steps) {
         const step = { ...raw, quote: lines.select(raw.ref, raw.quote) };
-        if (!validDate(step.date) || !sourceFor(step)) {
+        const missingNumbers = missingFigures(step);
+        const hasQuote = !!sourceFor(step);
+        if (!validDate(step.date) || !hasQuote || missingNumbers.length) {
           const problem =
             (!validDate(step.date)
               ? "Use an established YYYY-MM-DD date"
-              : "Read and quote verbatim; select the matching L numbers") +
+              : !hasQuote
+                ? "Read and quote verbatim; select the matching L numbers"
+                : "The quotation lacks " +
+                  missingNumbers.join(", ") +
+                  ". Select the full motion through CARRIED or RESULT (up to 4,096 characters) or narrow the claim to what the quote proves") +
             " for " +
             step.id +
             " at " +
@@ -853,7 +859,7 @@ export async function investigateMatter(
       const passage = sourceFor(step);
       if (!passage) continue;
       const header = headers.get(step.ref);
-      const verdict = unsupportedFigure(step)
+      const verdict = missingFigures(step).length
         ? { verdict: "does_not_state" as const, reason: "The quoted passage does not contain the claimed number." }
         : onlyProposes(step.quote, step.outcome)
           ? { verdict: "only_proposes" as const, reason: "Procedural wording is not a final decision." }

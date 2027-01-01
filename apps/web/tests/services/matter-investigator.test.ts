@@ -111,7 +111,7 @@ describe("matter shadow entry point", () => {
         if (name === "read")
           return {
             ref: args.ref,
-            text: args.ref === "section:8" ? "Council considered 9.5." : "Council approved 12.14.",
+            text: args.ref === "section:8" ? "Council approved 9.5." : "Council approved 12.14.",
           };
         return { rows: [{ ref: "section:8" }, { ref: "section:9" }] };
       },
@@ -121,19 +121,20 @@ describe("matter shadow entry point", () => {
       [
         read,
         { ...read, calls: [call("read", { ref: "section:9" })] },
-        claim("L2"),
-        claim("L1"),
+        { ...claim("L2"), status: "continue" },
+        { ...claim("L1"), status: "continue" },
+        { ...close, steps: [{ ...step, action: "Council approved 9.5.", quote: "L1", conditions: "" }] },
         answer,
+        states,
         { findings: [] },
       ],
       { tools },
     );
     expect(requests[3].prompt).toContain("Read and quote verbatim");
-    expect(result.status).toBe("incomplete");
-    expect(result.verification[0]).toMatchObject({
-      verdict: "does_not_state",
-      reason: expect.stringContaining("number"),
-    });
+    expect(requests[4].prompt).toContain("The quotation lacks 12.14");
+    expect(result.status).toBe("complete");
+    expect(result.notes.steps[0].quote).toBe("Council approved 9.5.");
+    expect(requests.at(-2)?.prompt).not.toContain("12.14");
     expect(requests.at(-1)?.prompt).not.toContain("12.14");
   });
   it("doesn't treat a search for something else as looking for this claim", async () => {
@@ -410,18 +411,23 @@ describe("matter shadow entry point", () => {
     expect(paused.tools.call).not.toHaveBeenCalled();
   });
   it("charges interactive waits to the wall clock, not to the inference budget", async () => {
-    const yieldToInteractive = vi
-      .fn(async () => {})
-      .mockImplementationOnce(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const yieldToInteractive = vi
+        .fn(async () => {})
+        .mockImplementationOnce(async () => {
+          now += 60_000;
+        });
+      const { result } = await replay([discovery, read, close, answer, states, { findings: [] }], {
+        yieldToInteractive,
+        timeoutMs: 10_000,
       });
-    const { result } = await replay([discovery, read, close, answer, states, { findings: [] }], {
-      yieldToInteractive,
-      timeoutMs: 45,
-    });
-    expect(result.status).toBe("complete");
-    expect(result.timing.pausedMs).toBeGreaterThanOrEqual(55);
-    expect(result.timing.activeMs + result.timing.pausedMs).toBe(result.timing.wallMs);
+      expect(result.status).toBe("complete");
+      expect(result.timing).toEqual({ activeMs: 0, pausedMs: 60_000, wallMs: 60_000 });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("coalesces identical reads but records every requested call in the ledger", async () => {
     const { result, tools, requests } = await replay([

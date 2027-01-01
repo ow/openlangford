@@ -2,13 +2,16 @@ import { createClient } from "@supabase/supabase-js";
 import { describe, it, expect } from "vitest";
 import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "../../app/services/matter-tools.server";
 
-function fixture(...results: { data: unknown; count?: number }[]) {
+function fixture(...results: { data: unknown; count?: number; table?: string }[]) {
   const requests: URL[] = [];
   const db = createClient("https://test.supabase.co", "key", {
     global: {
       fetch: async (input) => {
-        requests.push(new URL(String(input)));
-        const r = results.shift() ?? { data: [] };
+        const url = new URL(String(input));
+        requests.push(url);
+        // Independent PostgREST requests can reach fetch in either order.
+        const index = results.findIndex((r) => r.table && url.pathname.endsWith("/" + r.table));
+        const r = (index < 0 ? results.shift() : results.splice(index, 1)[0]) ?? { data: [] };
         return Response.json(r.data, { headers: r.count !== undefined ? { "content-range": "0-0/" + r.count } : {} });
       },
     },
@@ -17,6 +20,49 @@ function fixture(...results: { data: unknown; count?: number }[]) {
 }
 const own = { data: { id: 1, municipality_id: 1, title: "Application" } };
 describe("matter tools", () => {
+  it("continues a 29-item outline without asking for rows 25–49 of only 13 loose sections", async () => {
+    const meeting = { data: { id: 130, meeting_date: "2017-11-06" } };
+    const f = fixture(
+      own,
+      meeting,
+      { table: "agenda_items", data: [{ id: 2022 }], count: 29 },
+      { table: "document_sections", data: [{ id: 9346 }], count: 13 },
+      meeting,
+      {
+        data: [{ id: 2026 }],
+        count: 29,
+      },
+    );
+    const tools = await f.tools();
+    const first: any = await tools.call("meeting_outline", { meeting: "meeting:130" });
+    expect(first.next).toBe("25");
+    const last: any = await tools.call("meeting_outline", { meeting: "meeting:130", cursor: first.next });
+    expect(last.next).toBeNull();
+    expect(last.rows[0].ref).toBe("item:2026");
+    expect(last.unattached).toEqual([]);
+    expect(last.totals).toEqual({ items: 29, unattached: 13 });
+    expect(f.requests.filter((r) => r.pathname.endsWith("/document_sections"))).toHaveLength(1);
+  });
+  it("continues a topic whose public links outlast its items", async () => {
+    const f = fixture(
+      own,
+      own,
+      { table: "agenda_items", data: [], count: 0 },
+      { table: "matter_links", data: [{ agenda_item_id: 1 }], count: 26 },
+      own,
+      {
+        data: [{ related_matter_id: 7 }],
+        count: 26,
+      },
+    );
+    const tools = await f.tools();
+    const first: any = await tools.call("topic", { topic: "topic:1" });
+    const last: any = await tools.call("topic", { topic: "topic:1", cursor: first.next });
+    expect(last.links[0].ref).toBe("topic:7");
+    expect(last.rows).toEqual([]);
+    expect(last.totals).toEqual({ items: 0, links: 26 });
+    expect(f.requests.filter((r) => r.pathname.endsWith("/agenda_items"))).toHaveLength(1);
+  });
   it("does not turn dates or ids into city-wide searches, and bounds the figure pass", async () => {
     expect(transcriptFigureCalls("Bylaw No. 2070, April 19, 2022 at 123 Main", [230])).toEqual([]);
     expect(transcriptFigureCalls("2.95%", [])).toEqual([]);

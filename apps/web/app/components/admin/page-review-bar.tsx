@@ -8,7 +8,7 @@ import type { Source } from "../../lib/sources";
 import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
-import { COVERAGE_LABELS, coverageState, coverageScope, coverageAcknowledged, coverageToken, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
+import { COVERAGE_LABELS, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
 import { cn } from "../../lib/utils";
 
 type Suggestion = {
@@ -314,7 +314,7 @@ export function PageReviewBar() {
             <div>
               <div className="font-semibold text-zinc-900">
                 {!review?.ai_checked_at ? "Not checked yet" : !flags.length ? (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage" : coverage === "unverified" ? "Unverified" : "No problems flagged")
-                  : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : `All ${flags.length} ${flags.length === 1 ? "flag" : "flags"} resolved`}
+                  : open_ ? `${open_} of ${flags.length} ${flags.length === 1 ? "flag" : "flags"} still open` : handledFlagsLabel(flags)}
               </div>
               {review?.ai_checked_at && (
                 <p className="text-xs text-zinc-500">{matter && review.ai_page_issue?.startsWith("Coverage checked:") ? null : <>{matter ? readWhat(review) : readWhat(review).replace("seen", "checked").replace("Page read", "Page checked")} · </>}{reviewTime(review.ai_checked_at)}</p>
@@ -448,7 +448,7 @@ export function PageReviewBar() {
               {flags.length > 0 && (
                 <ol className="mb-3 space-y-2">
                   {flags.map((flag, index) => (
-                    <li key={index} className={cn("rounded-lg border px-2.5 py-2", flag.verdict === "disagree" || flag.fixed || flag.setAside ? "border-zinc-100 opacity-60" : "border-zinc-200")}>
+                    <li key={index} className={cn("rounded-lg border px-2.5 py-2", flag.verdict === "disagree" || flag.fixed || flag.setAside ? cn("border-zinc-100", !hasUnverifiedHandledFlags([flag]) && "opacity-60") : "border-zinc-200")}>
                       <div className="flex items-start justify-between gap-2">
                         <a href={flag.key ? `#timeline-${flag.key}` : undefined} className="min-w-0">
                           <span className="text-xs font-semibold uppercase tracking-wide text-amber-700">{FLAG_PROBLEM_LABELS[flag.problem]}</span>

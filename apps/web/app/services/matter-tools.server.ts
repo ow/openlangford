@@ -168,6 +168,17 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
   );
   if (!own) throw new Error("No matter");
   const municipality = own.municipality_id;
+  // The UI cursor advances both lists, but one may have ended several pages
+  // earlier. PostgREST rejects range(25,49) on 13 rows with a 416, losing
+  // the *other* list as well. These exact counts live only for this case.
+  const counts = new Map<string, number>();
+  async function pairedPage(key: string, offset: number, query: Parameters<typeof result>[0]) {
+    const count = counts.get(key);
+    if (offset > 0 && count !== undefined && offset >= count) return { data: [], count };
+    const r = await result(query);
+    if (typeof r.count === "number") counts.set(key, r.count);
+    return r;
+  }
   function scopedMeetings() {
     return db
       .from("meetings")
@@ -359,7 +370,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         );
         if (!t) throw new Error("No such public topic");
         const [items, links] = await Promise.all([
-          result(
+          pairedPage(
+            "topic-items:" + id,
+            offset,
             db
               .from("agenda_items")
               .select("id,meeting_id,title,meetings!inner(meeting_date,title)", { count: "exact" })
@@ -368,7 +381,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               .order("id")
               .range(offset, offset + SIZE - 1),
           ),
-          result(
+          pairedPage(
+            "topic-links:" + id,
+            offset,
             db
               .from("matter_links")
               .select("agenda_item_id,related_matter_id,kind", { count: "exact" })
@@ -402,7 +417,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         const { data: m } = await result(scopedMeetings().eq("id", id).maybeSingle());
         if (!m) throw new Error("Meeting not found");
         const [items, sections] = await Promise.all([
-          result(
+          pairedPage(
+            "meeting-items:" + id,
+            offset,
             db
               .from("agenda_items")
               .select("id,item_order,title,matter_id,motions(count)", { count: "exact" })
@@ -411,7 +428,9 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               .order("id")
               .range(offset, offset + SIZE - 1),
           ),
-          result(
+          pairedPage(
+            "meeting-sections:" + id,
+            offset,
             db
               .from("document_sections")
               .select("id,document_id,section_title,documents!inner(title,meeting_id,category)", { count: "exact" })

@@ -154,6 +154,8 @@ it.each([
   await settle();
   expect(host.textContent).toContain(label);
   expect(host.textContent).toContain("Recheck detail");
+  const heading = host.querySelector(".font-semibold.text-zinc-900");
+  expect(heading?.textContent).toBe(holds ? "1 flag resolved" : "Applied · not fully verified");
   expect(byText("Fix 1")).toBeUndefined();
   expect(host.textContent).not.toContain("The agent's fix didn’t hold");
 });
