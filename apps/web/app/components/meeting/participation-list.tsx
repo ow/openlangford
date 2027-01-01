@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { FileText } from "lucide-react";
 import { Link } from "react-router";
 import { participantPath } from "../../lib/people-paths";
 import { cn } from "../../lib/utils";
-import { writtenLetters, writtenSources, type WrittenParticipation } from "../../lib/written";
+import { writtenLetters, type WrittenParticipation } from "../../lib/written";
 
 export type ParticipationSpeaker = {
   who: string;
@@ -53,48 +54,70 @@ export function speakersAbout(p: Participation | undefined, about: string, matte
   return speakers.filter((s) => [...words(`${s.topic} ${s.point}`)].some((w) => target.has(w)));
 }
 
+type SubmissionSource = { href: string; count: number };
+
 /** Public comment, one line per speaker (from the meeting transcript). */
 export function ParticipationList({
   participation,
   speakers,
   note,
+  sourceForSpeaker,
+  id,
   className,
 }: {
   participation?: Participation;
   speakers?: ParticipationSpeaker[];
   /** Short aside per person, e.g. "also wrote in". */
   note?: (who: string) => string | null;
+  sourceForSpeaker?: (index: number) => SubmissionSource | undefined;
+  id?: string;
   className?: string;
 }) {
   const list = speakers ?? participation?.speakers ?? [];
   if (!list.length) return null;
   return (
-    <ul className={cn("space-y-2", className)}>
-      {list.map((s, i) => (
-        <li key={i} className="text-sm leading-relaxed text-zinc-700">
-          {/* Only the pipeline's person_id links a speaker; the name string never does. */}
-          {s.person_id ? (
-            <Link
-              to={participantPath(s.person?.id === s.person_id ? s.person : { id: s.person_id })}
-              className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 hover:text-brand-700 hover:decoration-brand-300"
-            >
-              {s.who}
-            </Link>
-          ) : (
-            <span className="font-medium text-zinc-900">{s.who}</span>
-          )}
-          {s.role && <span className="text-zinc-500"> · {s.role}</span>}
-          {POSITION_LABEL[s.position] && (
-            <span className={cn("ml-1.5 text-xs font-medium", POSITION_TONE[s.position] || "text-zinc-500")}>
-              {POSITION_LABEL[s.position]}
-            </span>
-          )}
-          <span className="text-zinc-400"> · {s.topic}</span>
-          {note?.(s.who) && <span className="text-zinc-400"> · {note(s.who)}</span>}
-          <br />
-          {s.point}
-        </li>
-      ))}
+    <ul id={id} className={cn("space-y-2", className)}>
+      {list.map((s, i) => {
+        const source = sourceForSpeaker?.(i);
+        const sourceLabel = source
+          ? `Original source document for ${s.who}${source.count > 1 ? ` (${source.count} submissions in this document)` : ""}`
+          : undefined;
+        return (
+          <li key={i} className="text-sm leading-relaxed text-zinc-700">
+            {/* Only the pipeline's person_id links a speaker; the name string never does. */}
+            {s.person_id ? (
+              <Link
+                to={participantPath(s.person?.id === s.person_id ? s.person : { id: s.person_id })}
+                className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 hover:text-brand-700 hover:decoration-brand-300"
+              >
+                {s.who}
+              </Link>
+            ) : (
+              <span className="font-medium text-zinc-900">{s.who}</span>
+            )}
+            {source && (
+              <Link
+                to={source.href}
+                aria-label={sourceLabel}
+                title={sourceLabel}
+                className="inline-block px-1.5 py-1 -my-1 align-middle leading-none text-zinc-500 hover:text-brand-700"
+              >
+                <FileText aria-hidden="true" className="size-3.5" />
+              </Link>
+            )}
+            {s.role && <span className="text-zinc-500"> · {s.role}</span>}
+            {POSITION_LABEL[s.position] && (
+              <span className={cn("ml-1.5 text-xs font-medium", POSITION_TONE[s.position] || "text-zinc-500")}>
+                {POSITION_LABEL[s.position]}
+              </span>
+            )}
+            <span className="text-zinc-400"> · {s.topic}</span>
+            {note?.(s.who) && <span className="text-zinc-400"> · {note(s.who)}</span>}
+            <br />
+            {s.point}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -133,35 +156,33 @@ export function WrittenSubmissions({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const listId = useId();
   const letters = writtenLetters(written);
   if (!letters.length) return null;
   const shown = open ? letters : letters.slice(0, limit);
-  const sources = documentHref ? writtenSources(written) : [];
+  // The extracted document may contain several letters; keep its link on
+  // each corresponding summary, not in a second list of numbered links.
+  const sources = written?.documents?.flatMap((document) =>
+    (document.letters || []).map(() => documentHref && document.extracted_document_id
+      ? { href: documentHref(document.extracted_document_id), count: document.letters.length }
+      : undefined),
+  ) ?? [];
+  const remaining = letters.length - limit;
   return (
     <div className={cn("space-y-2", className)}>
       <p className="text-xs tabular-nums text-zinc-500">{positionTally(letters)}</p>
-      <ParticipationList speakers={shown as ParticipationSpeaker[]} note={note} />
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-        {letters.length > limit && (
-          <button
-            type="button"
-            onClick={() => setOpen(!open)}
-            className="font-medium text-brand-700 hover:underline"
-          >
-            {open ? "Show fewer" : `Show all ${letters.length} letters`}
-          </button>
-        )}
-        {sources.map((source, i) => (
-          <Link
-            key={source.documentId}
-            to={documentHref!(source.documentId)}
-            title={source.title}
-            className="font-medium text-zinc-500 hover:text-brand-700 hover:underline"
-          >
-            {sources.length === 1 ? "Read the letters" : `Read the letters (${i + 1})`}
-          </Link>
-        ))}
-      </div>
+      <ParticipationList id={listId} speakers={shown as ParticipationSpeaker[]} note={note} sourceForSpeaker={(index) => sources[index]} />
+      {remaining > 0 && (
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          aria-controls={listId}
+          className="text-xs font-medium text-brand-700 hover:underline"
+        >
+          {open ? "Show fewer letters" : `Show ${remaining} more ${remaining === 1 ? "letter" : "letters"}`}
+        </button>
+      )}
     </div>
   );
 }

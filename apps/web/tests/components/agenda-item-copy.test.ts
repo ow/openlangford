@@ -99,3 +99,19 @@ it("shows sourced context in separate paragraphs after the proposal", () => {
   expect(html).toContain("not adopt it.");
   expect(html).toContain("Staff report");
 });
+
+it("uses a single inline text span and correct matter href for the timeline fallback and in-prose link", () => {
+  const title = "Example street rezoning";
+  for (const summary of ["Council considered the development.", `Council considered the ${title}.`]) {
+    const html = renderToStaticMarkup(h(MemoryRouter, null, h(AgendaOverview, {
+      items: [{ ...item, title: "Proposal", matter_id: 8, plain_english_summary: summary }],
+      itemMatters: { 8: { id: 8, title, slug: "example-street-rezoning" } },
+      expandedItemId: item.id, meetingId: item.meeting_id, onItemClick: vi.fn(), onWatchVideo: vi.fn(),
+    })));
+    const link = html.match(/<a[^>]+href="\/matters\/example-street-rezoning"[^>]*>.*?<\/a>/)?.[0];
+    expect(link).toBeDefined();
+    expect(link).toContain(">Example street rezoning</span>");
+    expect(link).not.toContain("inline-flex");
+    expect(link).toContain("aria-hidden=\"true\"");
+  }
+});
