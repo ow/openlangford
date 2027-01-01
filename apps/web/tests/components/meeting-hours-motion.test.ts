@@ -97,6 +97,18 @@ describe("meeting-hours extension", () => {
     expect(overview([{ ...bylaw, result: "DEFEATED" }]).split("</button>", 1)[0]).toContain(">Defeated<");
   });
 
+  it("uses the main result in the meeting header and leaves both motion cards intact", () => {
+    const delay = { ...extension, text_content: "That Council direct staff to bring Bylaw No. 1926 to the following Council meeting." };
+    const view = overview([bylaw, delay]);
+    expect(view.split("</button>", 1)[0]).toContain(">Carried<");
+    expect(view).toContain(">Failed<");
+    expect(view).toContain(delay.text_content);
+    expect(overview([bylaw, { ...delay, text_content: "That Council reject the request." }])).toContain(">Mixed votes<");
+    for (const text_content of ["That Council adjourn the meeting.", "That Council refer the item to staff."]) {
+      expect(overview([{ ...bylaw, text_content }]).split("</button>", 1)[0]).toContain(">Carried<");
+    }
+  });
+
   it("does not promote the motion's result to the explorer agenda header", () => {
     const view = html(h(AgendaCard, { item, isExpanded: true, onToggle: vi.fn(), resolveSpeakerName: () => "" }));
     expect(view.split("</button>", 1)[0]).not.toContain(">Defeated<");

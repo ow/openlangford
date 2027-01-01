@@ -8,7 +8,7 @@ import { meetingPath } from "../lib/paths";
 import { getMatterReportMentions } from "./matters";
 import { sourcesFor, sourcesForMatters } from "./sources.server";
 import { addressPatterns, spokenAtItem } from "./property-search.server";
-import { isHiddenPropertyStep } from "./property-timeline-edits.server";
+import { scopePropertySteps, STEP_FIELDS } from "./property-steps.server";
 
 /**
  * The chronology of one lot (components/property/property-timeline.tsx): the steps of every topic at the address,
@@ -84,21 +84,21 @@ async function addressLines(supabase: SupabaseClient, property: { civic_number: 
 }
 
 export async function propertyTimeline(supabase: SupabaseClient, property: { id: number; civic_number: string; street: string; meta?: any }, matters: any[], items: any[],
-  imageUrl: (key: string | null | undefined) => string | null = () => null): Promise<TimelineEntry[]> {
+  imageUrl: (key: string | null | undefined) => string | null = () => null, directItemIds: number[] = []): Promise<TimelineEntry[]> {
   const propertyId = property.id;
   const matterIds = matters.map((m) => m.id as number);
   const byMatter = new Map<number, any>(matters.map((m) => [m.id, m]));
   const [steps, ownSources, topicSources, reports] = await Promise.all([
     matterIds.length
       ? supabase.from("agenda_items")
-          .select("id, title, matter_id, meeting_id, plain_english_summary, discussion_start_time, discussion_end_time, motions(result, text_content), meetings!inner(id, slug, title, meeting_date, type, closed_session:meta->closed_session)")
+          .select(STEP_FIELDS + ", meeting_id, plain_english_summary, discussion_start_time, discussion_end_time, meetings!inner(id, slug, title, meeting_date, type, closed_session:meta->closed_session)")
           .in("matter_id", matterIds).order("id").limit(400)
       : Promise.resolve({ data: [] as any[] }),
     sourcesFor(supabase, { propertyId }),
     sourcesForMatters(supabase, matterIds),
     matterIds.length ? getMatterReportMentions(supabase, matterIds) : Promise.resolve([]),
   ]);
-  const stepRows = (((steps as any).data || []) as any[]).filter((row) => !isHiddenPropertyStep(property.meta, row.id));
+  const { steps: stepRows } = await scopePropertySteps(supabase, property, matters, ((steps as any).data || []) as any[], directItemIds);
   const lines = await addressLines(supabase, property, [...stepRows, ...items].map((i: any) => ({
     id: i.id, meeting_id: i.meeting_id ?? null, discussion_start_time: i.discussion_start_time ?? null, discussion_end_time: i.discussion_end_time ?? null,
   })));
@@ -110,10 +110,8 @@ export async function propertyTimeline(supabase: SupabaseClient, property: { id:
     const m = byMatter.get(it.matter_id);
     const meeting = one(it.meetings) as Meeting | null;
     if (!m || !meeting?.meeting_date) continue;
-    // Entries staff hid as repeats stay off the topic's timeline, so off this one too.
-    if ((m.meta?.hidden_duplicates || {})[String(it.id)]) continue;
     meetingsSeen.set(meeting.id, meeting);
-    const headline: string | undefined = m.meta?.timeline_headlines?.[String(it.id)];
+    const headline: string | undefined = m.meta?.staff_headlines?.[String(it.id)] ?? m.meta?.timeline_headlines?.[String(it.id)];
     const outcome = outcomeOf(it.motions);
     // The topic's chosen picture, on the step whose report it came from.
     const pick = [m.meta?.images?.lead, m.meta?.images?.layout].find((img: any) => img?.agenda_item_id === it.id && img?.r2_key);

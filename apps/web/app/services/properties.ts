@@ -196,6 +196,7 @@ export async function getPropertyBySlug(supabase: SupabaseClient, slug: string) 
           .sort((a, b) => parseInt(a.civic_number, 10) - parseInt(b.civic_number, 10))
       : [],
     property,
+    directItemIds: shownLinks.flatMap(l => l.agenda_item_id ? [l.agenda_item_id] : []),
     matters: (matters || [])
       .filter(visible)
       .sort((a, b) => String(b.last_seen || b.first_seen).localeCompare(String(a.last_seen || a.first_seen))),

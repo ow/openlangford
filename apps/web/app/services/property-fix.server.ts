@@ -13,7 +13,8 @@ import { EDIT_SOURCE_FIELDS, EDIT_SOURCE_PROMPT, MERGE_ADDRESS_FIELDS, MERGE_ADD
 import type { Source } from "../lib/sources";
 import { getMatterReportMentions, type ReportMention } from "./matters";
 import type { StaffRole } from "../lib/auth.server";
-import { hidePropertySteps, isHiddenPropertyStep, stepHideProblem } from "./property-timeline-edits.server";
+import { scopePropertySteps, STEP_FIELDS } from "./property-steps.server";
+import { hidePropertySteps, stepHideProblem } from "./property-timeline-edits.server";
 
 /**
  * The fix agent on a property page (/properties/<slug>): an address, or a street with its addresses. The page's
@@ -256,13 +257,15 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
       return await finish(fixed && !more ? "fixed" : "needs_work",
         result + (more ? "\n\nOther flags remain on this page." : ""), updated, written);
     }
-    const [{ data: stepRows }, ownSources, topicSources, reports] = await Promise.all([
-      topicIds.length ? supabase.from("agenda_items").select("id, title, matter_id, meetings(title, meeting_date)").in("matter_id", topicIds).order("id").limit(400) : Promise.resolve({ data: [] as any[] }),
+    const [stepRows, ownSources, topicSources, reports] = await Promise.all([
+      topicIds.length ? supabase.from("agenda_items").select(STEP_FIELDS + ", meetings(title, meeting_date)").in("matter_id", topicIds).order("id").limit(400) : Promise.resolve({ data: [] as any[] }),
       sourcesFor(supabase, { propertyId: property.id }),
       sourcesForMatters(supabase, topicIds),
       topicIds.length ? getMatterReportMentions(supabase, topicIds) : Promise.resolve([] as ReportMention[]),
     ]);
-    const steps: Step[] = ((stepRows || []) as any[]).filter((r) => !isHiddenPropertyStep(property.meta, r.id) && !(topics.find((t) => t.id === r.matter_id)?.meta?.hidden_duplicates || {})[String(r.id)]).map((r) => {
+    const scope = await scopePropertySteps(supabase, property, topics, (stepRows.data || []) as any[], itemIds);
+    if (!stepRows.data || scope.incomplete) return finish("needs_work", "Could not check which bylaw steps apply to this address. Retry Fix.");
+    const steps: Step[] = scope.steps.map((r) => {
       const mt = Array.isArray(r.meetings) ? r.meetings[0] : r.meetings;
       const meta = topics.find((t) => t.id === r.matter_id)?.meta;
       return { id: r.id, matter_id: r.matter_id, title: r.title, meeting_date: mt?.meeting_date ?? null, meeting_title: mt?.title ?? null,

@@ -76,8 +76,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     if (url) images[m.id] = url;
   }
   // One chronology for a lot: topic steps, other entries, annual reports, outside sources and closed meetings.
-  const timeline: TimelineEntry[] = result.isStreet ? [] : await propertyTimeline(getSupabaseAdminClient(), result.property as any, result.matters, result.items, documentImageUrl);
-  return { ...result, images, timeline };
+  const { directItemIds, ...detail } = result;
+  const timeline: TimelineEntry[] = result.isStreet ? [] : await propertyTimeline(getSupabaseAdminClient(), result.property as any, result.matters, result.items, documentImageUrl, directItemIds);
+  return { ...detail, images, timeline };
 }
 
 /** Admins remove a wrong link (the address parser misread a title). The pipeline keeps it hidden. */

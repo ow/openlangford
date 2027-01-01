@@ -139,13 +139,37 @@ describe("sourceTimelineEntry", () => {
 });
 
 describe("outcomeOf", () => {
-  it("is defeated if any decision was, else postponed, else passed, else nothing", () => {
-    expect(outcomeOf([{ result: "CARRIED" }, { result: "DEFEATED" }])).toEqual({ label: "Defeated", variant: "danger" });
-    expect(outcomeOf([{ result: "CARRIED" }, { result: "TABLED" }])).toEqual({ label: "Postponed", variant: "warning" });
+  it("does not pick a winner when different main questions had different results", () => {
+    expect(outcomeOf([{ result: "CARRIED" }, { result: "DEFEATED" }])).toEqual({ label: "Mixed votes", variant: "muted" });
+    expect(outcomeOf([{ result: "CARRIED" }, { result: "TABLED" }])).toEqual({ label: "Mixed votes", variant: "muted" });
     expect(outcomeOf([{ result: "CARRIED" }])).toEqual({ label: "Passed", variant: "success" });
     expect(outcomeOf([{ result: "" }])).toBeNull();
     expect(outcomeOf([])).toBeNull();
     expect(outcomeOf(null)).toBeNull();
+    expect(outcomeOf([{ result: "NOT CARRIED" }])?.label).toBe("Defeated");
+    expect(outcomeOf([{ result: "DEBATED" }])).toBeNull();
+    expect(outcomeOf([{ result: null }, { result: "CARRIED" }])).toBeNull();
+  });
+
+  const readings = { id: 2909, result: "CARRIED", disposition: "Substantive", text_content: "THAT Council give Bylaw No. 2012 second and third readings;" };
+  const delay = { id: 2908, result: "DEFEATED", disposition: "Substantive", text_content: "That Council direct staff to bring Bylaw No. 2012 to the following Council meeting in order to consider 2nd and 3rd readings." };
+  it.each([delay.text_content, "THAT the Main Motion be amended to remove item 26.", "Amendment: THAT Council remove item 26."])(
+    "does not let a failed secondary question defeat a carried main vote: %s", text_content => {
+      const secondary = { ...delay, text_content };
+      expect(outcomeOf([readings, secondary])?.label).toBe("Passed");
+      expect(outcomeOf([secondary, readings])?.label).toBe("Passed");
+    });
+  it("distinguishes a delay, a failed attempt to delay and an unrecorded main vote", () => {
+    expect(outcomeOf([delay])?.label).toBe("Deferral defeated");
+    expect(outcomeOf([delay, { ...readings, result: null }])).toBeNull();
+    expect(outcomeOf([{ ...delay, result: "CARRIED" }, { ...readings, result: null }])?.label).toBe("Postponed");
+    expect(outcomeOf([{ ...delay, result: "CARRIED" }, readings])?.label).toBe("Mixed votes");
+    expect(outcomeOf([{ ...readings, result: "DEFEATED" }, { text_content: "Amendment: That Council change A to B.", result: "CARRIED" }])?.label).toBe("Defeated");
+  });
+  it("does not let duplicate, withdrawn or housekeeping rows mask a recorded decision", () => {
+    expect(outcomeOf([readings, { result: "WITHDRAWN" }, { result: null, text_content: "Public Hearing opened at 7 pm." },
+      { id: 1, result: "DEFEATED", meta: { amended_by: readings.id } }])?.label).toBe("Passed");
+    expect(outcomeOf([{ result: "CARRIED", text_content: "That Council adjourn the meeting for five minutes." }])).toBeNull();
   });
 });
 
