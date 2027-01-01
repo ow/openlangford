@@ -361,3 +361,13 @@ def test_a_signed_copy_is_the_only_proof_of_which_number_took_the_step():
     assert found["summary"]["record_conflicts"]["heading_disagrees_with_motion"] == 0
     # Bylaw 1785, whose heading and motion agree, is not listed.
     assert len(found["headings_naming_another_bylaw"]) == 2
+
+    def supports(bylaws):
+        return run_census({**corpus, "bylaws": bylaws}, load_streets(), today="2027-01-01")["headings_naming_another_bylaw"][0]["signed_copy_supports"]
+
+    first, adopted = "READ A FIRST TIME this 4th day of February, 2019.", " ADOPTED this 1st day of April, 2019."
+    # The other way round: the motion's number was adopted that day on its signed copy, so the heading is the slip.
+    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) == "motion"
+    # Both copies print an adoption that day, or neither does: the copies settle nothing.
+    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first + adopted}, {"id": 2, "bylaw_number": "1794", "full_text": first + adopted}]) is None
+    assert supports([{"id": 1, "bylaw_number": "1784", "full_text": first}, {"id": 2, "bylaw_number": "1794", "full_text": first}]) is None
