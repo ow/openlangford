@@ -5,6 +5,7 @@ import pytest
 
 from pipeline.ledger.census import application_agrees, run_census, split_street, summary_markdown
 from pipeline.ledger.corpus import load_fixture, load_inventory, load_streets
+from pipeline.ledger.rules import block_claims, decision_blocks
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/ledger/pre_correction_corpus.json"
@@ -247,3 +248,42 @@ def test_two_clean_adoption_dates_stay_unsettled_on_every_row():
     rows = [r for r in found["unlinked_adoptions"] if r["instrument"] == "Bylaw 1596"]
     assert len(rows) == 2 and all(r["adopted_at_other_meetings"] for r in rows)
     assert found["summary"]["unlinked_adoptions_with_another_adoption_date"] == 2
+
+
+def test_stage_headings_over_the_inventory_conflict_only_where_the_minutes_do():
+    """Every motion in the parser's inventory, read under the heading printed over it in the official minutes.
+
+    The inventory keeps the text after each outcome, which is the heading over the next motion. Of the adoption and
+    reading claims that sit under a printed stage, the only conflicts are three from May 2, 2016, where "(ADOPTION)"
+    is printed over carried motions that give Bylaws 1628, 1629 and 1630 first reading. A scan that joins
+    "ANDADOPTION" (Bylaw 2058) and a heading for another bylaw (2138 over the motion on 2139) are not conflicts."""
+    motions = json.loads(INVENTORY.read_text())["canonical_motions"]
+    by_source: dict[str, list[dict]] = {}
+    for motion in motions:
+        by_source.setdefault(motion["source_sha256"], []).append(motion)
+    under_a_stage, conflicts, other_bylaw = 0, [], []
+    for rows in by_source.values():
+        heading = ""
+        for motion in sorted(rows, key=lambda m: m["source_order"]):
+            blocks = [b for b in decision_blocks(heading + "\n" + motion["source_block"]) if b["body"]]
+            heading = motion.get("after_outcome") or ""
+            if not blocks or not blocks[0]["heading"]:
+                continue
+            for claim in block_claims(blocks[0]):
+                if claim["kind"] not in ("adopted", "reading"):
+                    continue
+                under_a_stage += 1
+                if claim["conflict"]:
+                    conflicts.append((motion["meeting_id"], claim["instruments"], claim["kind"], claim["conflict"]))
+                named = blocks[0]["heading"]["bylaws"]
+                if named and not set(named) & set(claim["instruments"]):
+                    other_bylaw.append((motion["meeting_id"], named, claim["instruments"], claim["decided"]))
+    assert under_a_stage == 1149
+    assert conflicts == [(97, [f"Bylaw {n}"], "reading", "the heading over this motion says ADOPTION") for n in (1628, 1629, 1630)]
+    # Seven motions sit under a heading that names only another bylaw: lost text, or a misprinted number. The rule
+    # cannot tell which, so it reads the motion as printed and does not call the pair a conflict.
+    assert sorted((meeting, heading, motion) for meeting, heading, motion, _ in other_bylaw) == [
+        (53, ["Bylaw 1682"], ["Bylaw 1672"]), (118, ["Bylaw 1591"], ["Bylaw 1625"]), (120, ["Bylaw 1784"], ["Bylaw 1794"]),
+        (133, ["Bylaw 1876"], ["Bylaw 1848"]), (138, ["Bylaw 1580"], ["Bylaw 1664"]), (253, ["Bylaw 2138"], ["Bylaw 2139"]),
+        (345, ["Bylaw 1885"], ["Bylaw 1855"])]
+    assert all(decided for *_, decided in other_bylaw)

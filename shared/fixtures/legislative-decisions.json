@@ -702,6 +702,59 @@
           "conflict": null
         }
       ]
+    },
+    {
+      "name": "September 6, 2022 minutes as extracted, 13.6: the scan joins \"ANDADOPTION\" in the heading, and the motion that gives the readings and adopts Bylaw 2058 agrees with it",
+      "text": "13.6   BYLAW NO. 2058 (Background Report Attached)\n\n       \"Cityof Langford Phased Development Agreement (798 Goldstream Ave, 2747, 2753,\n       2761 Peatt Rd, 2734, 2738, 2742, 2746Claude Rd), Bylaw No. 2058, 2022\". (SECOND,\n       THIRD READINGS ANDADOPTION)\nMOVED BY: WADE\n       SECONDED: BLACKWELL\n\n       THAT Council give second and third readings and adopt Bylaw No. 2058.\n                                                                                  Motion CARRIED.",
+      "expect": [
+        {
+          "kind": "adopted",
+          "instruments": [
+            "Bylaw 2058"
+          ],
+          "stages": [
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conflict": null
+        }
+      ]
+    },
+    {
+      "name": "August 21, 2023 minutes as extracted: the heading for Bylaw 2138 (ADOPTION) sits over a motion on Bylaw 2139 (item 12.4 is missing from the text). A heading about another bylaw is not a conflict over this one",
+      "text": "Councillor Morley opposed.\n\n12.3   BYLAW NO. 2138\n\n       \"Council Procedure Bylaw, Amendment No. 2, Bylaw No. 2138, 2023\". (ADOPTION)\nMOVED BY: YACUCHA\n       SECONDED: HARDER\n\n       THAT Council give Bylaw No. 2139 second and third readings.\n\n                                                                                  Motion CARRIED.",
+      "expect": [
+        {
+          "kind": "reading",
+          "instruments": [
+            "Bylaw 2139"
+          ],
+          "stages": [
+            "second",
+            "third"
+          ],
+          "decided": true,
+          "conflict": null
+        }
+      ]
+    },
+    {
+      "name": "May 2, 2016 minutes as extracted: an (ADOPTION) heading for Bylaw 1628 over a carried motion that gives Bylaw 1628 first reading. The same bylaw, two stages: a conflict",
+      "text": "e) BYLAW NO. 1628\n         \"City of Langford 2016-2020 Financial Plan Bylaw No. 1628, 2016\".\n         (ADOPTION)\nMOVED BY:       COUNCILLOR BLACKWELL\nSECONDED:       COUNCILLOR SAHLSTROM\n\n            That Council give Bylaw No. 1628 First Reading.\n                                                                                          CARRIED.",
+      "expect": [
+        {
+          "kind": "reading",
+          "instruments": [
+            "Bylaw 1628"
+          ],
+          "stages": [
+            "first"
+          ],
+          "decided": false,
+          "conflict": "the heading over this motion says ADOPTION"
+        }
+      ]
     }
   ]
 }

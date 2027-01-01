@@ -10,7 +10,7 @@
  * shared/fixtures/legislative-decisions.json; change them together.
  */
 
-export const RULE_VERSION = "legislative-decisions-v3";
+export const RULE_VERSION = "legislative-decisions-v4";
 
 export type ClaimKind =
   | "proposed"
@@ -48,7 +48,13 @@ export type DecisionBlock = {
   /** The stage the minutes print in the heading over this motion, when they print one. */
   heading: HeadingStage | null;
 };
-export type HeadingStage = { label: string; adoption: boolean; stages: string[] };
+export type HeadingStage = {
+  label: string;
+  adoption: boolean;
+  stages: string[];
+  /** The bylaws the heading names. When it names some and none is the motion's, it is not that motion's heading. */
+  bylaws: string[];
+};
 
 const PASSED = new Set(["CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"]);
 const FAILED = new Set(["DEFEATED", "NOT CARRIED"]);
@@ -106,9 +112,10 @@ const PARENT_BEFORE =
 const PARENT_AFTER =
   /\bAmendment(?:\s+Bylaw)?(?:\s+No\.?\s*\d+)?\s+(?:to|of)\s+(?:the\s+)?[^;,]{0,80}?\bBylaws?\s+(?:No\.?\s*)?(\d+)/gi;
 // The stage a minutes heading prints over a motion: "(FIRST READING)", "(SECOND AND THIRD READING)", "(ADOPTION)".
+// Scanned minutes join words: "(SECOND, THIRD READINGS ANDADOPTION)" prints adoption too.
 const ORDINAL = "(?:FIRST|SECOND|THIRD|1ST|2ND|3RD)";
 const HEADING_STAGE = new RegExp(
-  `\\b${ORDINAL}(?:\\s*(?:,|AND|&)\\s*(?:AND\\s+)?${ORDINAL})*\\s+READINGS?\\b|\\b(?:FINAL\\s+)?ADOPTION\\b|` +
+  `\\b${ORDINAL}(?:\\s*(?:,|AND|&)\\s*(?:AND\\s+)?${ORDINAL})*\\s+READINGS?\\b|(?:\\b|(?<=AND))(?:FINAL\\s+)?ADOPTION\\b|` +
     "\\((?:(?:[Ff]irst|[Ss]econd|[Tt]hird)(?:\\s*(?:,|and|&)\\s*(?:and\\s+)?(?:[Ff]irst|[Ss]econd|[Tt]hird))*\\s+[Rr]eadings?|(?:[Ff]inal\\s+)?[Aa]doption)\\)",
   "g",
 );
@@ -332,7 +339,7 @@ export function headingStage(heading: string): HeadingStage | null {
   if (!labels.length) return null;
   const label = [...new Set(labels)].join(" / ");
   const stages = stagesOf(labels.filter((text) => text.includes("READING")).join(" ").toLowerCase());
-  return { label, adoption: label.includes("ADOPTION"), stages };
+  return { label, adoption: label.includes("ADOPTION"), stages, bylaws: instruments(heading).filter((name) => name.startsWith("Bylaw ")) };
 }
 
 /**
@@ -356,6 +363,9 @@ export function motionClaims(text: string | null | undefined, result: string | n
 function againstHeading(claims: AtomicClaim[], heading: HeadingStage | null): AtomicClaim[] {
   if (!heading) return claims;
   for (const claim of claims) {
+    // A heading that names only other bylaws is not this motion's heading: the text between them was lost, or the
+    // minutes misprint a number. It says nothing about the stage of the bylaw the motion names.
+    if (heading.bylaws.length && !heading.bylaws.some((name) => claim.instruments.includes(name))) continue;
     const disagrees =
       (claim.kind === "adopted" && !heading.adoption) ||
       (claim.kind === "reading" &&
@@ -369,7 +379,12 @@ function againstHeading(claims: AtomicClaim[], heading: HeadingStage | null): At
 }
 
 /** The first line of an item or motion record as the tools print it; what follows the colon is the item's title. */
-const RECORD_TITLE = /^(?:Agenda item \d+:|Motion at .*?, agenda item \d+:|ITEM \d+ \([^)]*\):)(.*)$/;
+const RECORD_TITLE = /^(?:Agenda item \d+:|Motion at .*?, agenda item \d+:|ITEM \d+ \([^)]*\):|MOTION \d+ \([^)]*\):.*?\bIts agenda item:)(.*)$/;
+
+/** The agenda item title a record's first line carries, or null when the line is not an item's or a motion's. */
+export function recordTitle(firstLine: string): string | null {
+  return RECORD_TITLE.exec(firstLine)?.[1] ?? null;
+}
 
 export type RecordDecision = AtomicClaim & { blockStart: number; passage: string };
 
@@ -476,8 +491,8 @@ export function legislativeProof(quote: string, claim: { outcome: string; action
     }
     // A motion row or an agenda item is read under its item's title, which prints the stage too ("... (FIRST
     // READING)"). The quote never holds that line, so it is taken from the head of the record.
-    const title = RECORD_TITLE.exec(record.split("\n", 1)[0]);
-    if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title[1]));
+    const title = recordTitle(record.split("\n", 1)[0]);
+    if (title) againstHeading(candidates.filter((c) => !c.conflict), headingStage(title));
   }
   // The same title, when a tool returns it beside the text: an item's motions read on their own, or a later page.
   if (itemTitle) againstHeading(candidates.filter((c) => !c.conflict), headingStage(itemTitle));
