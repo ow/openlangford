@@ -1,3 +1,4 @@
+import { fixtureDates } from "./fixture-date-bindings";
 import { expect, it, vi } from "vitest";
 import { checkCitations, type CitationQuestion } from "../../app/services/citation-gate.server";
 import { withReviewTrace } from "../../app/services/review-trace.server";
@@ -26,7 +27,7 @@ function reviewers(cases:CitationQuestion[], proof:(q:CitationQuestion)=>ReturnT
   json.mockReset().mockImplementation(async call=>{
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     if(call.schemaName==="property_action_scope"){
-      return {data:{claims:input.map((c:any)=>({id:c.id,actions:[{fact:c.claim,kind:"formal_action"}]}))}};
+      return {data:{claims:input.map((c:any)=>({id:c.id,dates:fixtureDates(c.claim),actions:[{fact:c.claim,kind:"formal_action"}]}))}};
     }
     if(call.schemaName==="citation_entailment")return {data:{verdicts:input.map((c:any)=>({
       id:c.id,verdict:"states",proof:proof(cases.find(q=>q.id===c.id)!),
@@ -107,7 +108,7 @@ it.each(["timeout","missing","invented"])("records a failed claim-only pass as i
   const q=question("status","The permit was issued.");
   json.mockReset().mockImplementation(async()=>{
     if(failure==="timeout")throw {kind:"timeout"};
-    return {data:{claims:failure==="missing"?[]:[{id:q.id,actions:[{fact:"Not on the page",kind:"formal_action"}]}]}};
+    return {data:{claims:failure==="missing"?[]:[{id:q.id,dates:[],actions:[{fact:"Not on the page",kind:"formal_action"}]}]}};
   });
   const incomplete=vi.fn();
   const {trace}=await withReviewTrace(()=>checkCitations([q],undefined,incomplete));
@@ -158,7 +159,7 @@ it("does not accept a wrong date, a second vote's date, or dated heading alone a
   expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["other-vote","heading-alone"]);
   expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([
     {id:"main",verdict:"states"},{id:"wrong-date",reason:"record_date_mismatch"},
-    {id:"other-vote",reason:"heading_context_only"},{id:"heading-alone",reason:"heading_context_only"},
+    {id:"other-vote",reason:"missing_date"},{id:"heading-alone",reason:"missing_date"},
   ]);
 });
 
@@ -252,7 +253,7 @@ it("rejects a false correction from a carried proposal even when the initial rel
     if(call.schemaName==="property_relation_audit")return {data:{findings:payload.map((c:any)=>({
       id:c.id,verdict:"states",assertion:replacement,quote:proposal,removalOnly:false,
     }))}};
-    if(call.schemaName==="property_action_scope")return {data:{claims:payload.map((c:any)=>({id:c.id,actions:[{fact:c.claim,kind:"formal_action"}]}))}};
+    if(call.schemaName==="property_action_scope")return {data:{claims:payload.map((c:any)=>({id:c.id,dates:fixtureDates(c.claim),actions:[{fact:c.claim,kind:"formal_action"}]}))}};
     if(call.schemaName==="citation_entailment")return {data:{verdicts:payload.map((c:any)=>({
       id:c.id,verdict:"states",...(c.requireProof?{proof:[{fact:c.claim,selector:"quoted_record",quote:proposal,
         effect:"adopted",instrument:"Bylaw 2120",readings:[]}]}:{}),
@@ -319,7 +320,7 @@ it("reconsiders a Bearspaw notice mislabel without letting a carried agreement e
     if(call.schemaName==="property_action_scope"){
       classifications++;
       expect(payload.map((c:any)=>Object.keys(c))).toEqual([["id","claim"],["id","claim"]]);
-      return {data:{claims:payload.map((c:any)=>({id:c.id,actions:
+      return {data:{claims:payload.map((c:any)=>({id:c.id,dates:fixtureDates(c.claim),actions:
         c.id===notice.id&&classifications===2?[]:[{kind:"implementation",fact:c.claim}]}))}};
     }
     if(call.schemaName==="citation_entailment"){
@@ -367,7 +368,7 @@ it("accepts full and partial agreement dates from the dated motion and refuses w
   const make=(id:string,when:string)=>question(id,"Council approved a five-year agreement "+when+".",9584,words,title);
   const cases=[
     make("year","in 2014"),make("month","in March 2014"),make("partial","on March 17"),make("numeric","on 3/17/2014"),make("full","on March 17, 2014"),
-    make("wrong-year","in 2015"),make("wrong-month","in February 2014"),make("wrong-day","on March 18, 2014"),
+    make("wrong-year","in 2015"),make("wrong-month","in February 2014"),make("wrong-day","on March 18, 2014"),make("wrong-day-first","on 18 March 2014"),
     make("missing-wrong","on March 20, 2014"),make("missing-right","in 2014"),
   ];
   reviewers(cases,c=>[
@@ -484,7 +485,7 @@ it("reclassifies a prose notice scope slip and refuses a signed agreement disgui
     if(call.schemaName==="property_action_scope"){
       scopes++;
       return {data:{claims:payload.map((c:any)=>({
-        id:c.id,actions:c.id===notice.id&&scopes===2?[]:[{fact:c.claim,kind:c.id===notice.id||scopes===2?"implementation":"formal_action"}],
+        id:c.id,dates:fixtureDates(c.claim),actions:c.id===notice.id&&scopes===2?[]:[{fact:c.claim,kind:c.id===notice.id||scopes===2?"implementation":"formal_action"}],
       }))}};
     }
     if(call.schemaName==="citation_entailment")return {data:{verdicts:payload.map((c:any)=>({
@@ -511,4 +512,161 @@ it("accepts the carried Setchfield operative suffix with its own literal result,
   reviewers([q],c=>[fact(c,"vote_outcome","Approved",++attempts===1?suffix:"RESULT: CARRIED")]);
   expect((await checkCitations([q])).get(q.id)).toBe("states");
   expect(attempts).toBe(2);
+});
+
+it("does not turn ordinary modal may, an address or a contextual year into a phantom vote date",async()=>{
+  const phrases=[
+    "Council agreed that up to 12 may be rental units.",
+    "Phase 2 may follow.",
+    "Council agreed that as many as 40 may be built later.",
+    "Council approved work on the lane running from 2010 Hoylake Avenue.",
+    "Council discussed the development after 1996 zoning rules were relaxed.",
+  ];
+  const cases=phrases.map((claim,i)=>question("prose-"+i,claim,5100+i,claim,"ITEM 11255 (2015-05-19): Planning"));
+  reviewers(cases,q=>[fact(q,"other_decision",q.claim,q.claim)]);
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const q of result.data.claims)q.dates=[];
+    return result;
+  });
+  const incomplete=vi.fn();
+  expect([...await checkCitations(cases,undefined,incomplete)].map(([,v])=>v)).toEqual(cases.map(()=>"states"));
+  expect(incomplete).not.toHaveBeenCalled();
+});
+
+it("uses explicit event month/day and its source year without assigning the later meeting's day to a completed sale",async()=>{
+  const record="Staff confirmed that the sale closed on June 29.";
+  const title="SECTION 5001 (2020-07-06): Minutes";
+  const part={ref:"section:5001",selector:"section:5001/1",heading:title,quote:record,record:title+"\n"+record};
+  const cases=[
+    {id:"full",claim:"The sale closed on June 29, 2020.",span:"June 29, 2020"},
+    {id:"year",claim:"The sale closed in 2020.",span:"2020"},
+    {id:"wrong",claim:"The sale closed on July 6, 2020.",span:"July 6, 2020"},
+  ].map(c=>({...c,property:true,quote:null,record:"",subject:c.claim,parts:[part],relation:"supports" as const}));
+  json.mockReset().mockImplementation(async call=>{
+    const data=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_action_scope")return {data:{claims:data.map((c:any)=>{
+      const fixture=cases.find(q=>q.id===c.id)!;
+      return {id:c.id,actions:[{fact:"The sale closed",kind:"implementation"}],dates:[
+        {span:fixture.span,event:"The sale closed",kind:"reported_event"}
+      ]};
+    })}};
+    if(call.schemaName==="citation_entailment")return {data:{verdicts:data.map((c:any)=>({id:c.id,verdict:"states",proof:[
+      {fact:c.claim,selector:part.selector,quote:record,effect:"completed_event",instrument:null,readings:[]},
+    ]}))}};
+    if(call.schemaName==="property_completion")return {data:{findings:data.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",siteProof:null,decisionState:"not_claimed",classification:"completed_events",unsupportedActions:[],
+      events:[{fact:"The sale closed",state:"completed",source:c.sources[0],quote:record}],
+    }))}};
+    throw new Error("unexpected call");
+  });
+  const incomplete=vi.fn();
+  expect(Object.fromEntries(await checkCitations(cases,undefined,incomplete))).toEqual({full:"states",year:"states",wrong:"does_not_state"});
+  expect(incomplete.mock.calls.map(([id])=>id)).toEqual(["wrong"]);
+});
+
+it("ties the date heading to the specific dated action, not a first reading proved on the same topic",async()=>{
+  const adoptionHeading="ITEM 11827 (2011-10-03): BYLAW NO. 1891 (ADOPTION)";
+  const firstHeading="ITEM 11828 (2011-09-06): BYLAW NO. 1891 (FIRST READING)";
+  const adopt="That Council adopt Bylaw No. 1891.";
+  const reading="That Council give Bylaw No. 1891 first reading.";
+  const source=(ref:string,heading:string,words:string)=>({ref,heading,quote:words+" | RESULT: CARRIED",record:heading+"\n"+words+" | RESULT: CARRIED"});
+  const parts=[source("motion:adopt",adoptionHeading,adopt),source("motion:first",firstHeading,reading)];
+  const actual="Council adopted Bylaw 1891";
+  const irrelevant="Council gave the bylaw first reading";
+  const cases=[
+    {id:"correct",claim:actual+" on October 3, 2011. "+irrelevant+".",span:"October 3, 2011",dateRef:parts[0]},
+    {id:"neighbor",claim:actual+" on September 6, 2011. "+irrelevant+".",span:"September 6, 2011",dateRef:parts[1]},
+  ].map(c=>({...c,property:true,quote:null,record:"",parts,relation:"supports" as const}));
+  // The mock is deliberately overoptimistic semantically: proof of the
+  // first reading plus its date must never supply the adoption's date.
+  reviewers(cases,(c)=>{
+    const fixture=cases.find(x=>x.id===c.id)!;
+    return [
+      {...fact(c,"adopted",actual,adopt),instrument:"Bylaw 1891",selector:parts[0].ref},
+      {...fact(c,"reading",irrelevant,reading),instrument:"Bylaw 1891",selector:parts[1].ref,readings:["first"]},
+      {...fact(c,"recorded_fact",fixture.span,fixture.dateRef.heading),selector:fixture.dateRef.ref},
+    ];
+  });
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const entry of result.data.claims){
+      const c=cases.find(q=>q.id===entry.id)!;
+      entry.dates=[{span:c.span,event:actual,kind:"meeting_action"}];
+    }
+    return result;
+  });
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({correct:"states",neighbor:"does_not_state"});
+});
+
+it("asks for the second dated event, not a comparison of the notice date to the approval date",async()=>{
+  const approval="Council approved the variance";
+  const notice="notice was mailed";
+  const q=question("two-dates",approval+" on May 19, 2015, after "+notice+" on May 4.",6419,vote6419,"ITEM 11255 (2015-05-19): Development Variance Permit");
+  const heading="SECTION 11012 (2015-05-11): Staff report";
+  const noticeWords="The notice was mailed on May 4.";
+  q.parts!.push({ref:"section:11012",selector:"section:11012/1",heading,quote:noticeWords,record:heading+"\n"+noticeWords});
+  let tries=0;
+  reviewers([q],c=>[
+    fact(c,"issued",approval,vote6419),
+    ...(++tries>1?[{...fact(c,"recorded_fact",notice,noticeWords),selector:"section:11012/1"}]:[]),
+  ]);
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope")result.data.claims[0].dates=[
+      {span:"May 19, 2015",event:approval,kind:"meeting_action"},
+      {span:"May 4",event:notice,kind:"reported_event"},
+    ];
+    return result;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q],undefined,incomplete));
+  expect(value.get(q.id)).toBe("states");
+  expect(tries).toBe(2);
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.filter(e=>e.stage==="citation_attempt").map(e=>e.detail)).toMatchObject([
+    {rawVerdict:"states",reason:"missing_date",verdict:"malformed"},
+    {rawVerdict:"states",verdict:"states"},
+  ]);
+});
+
+it("does not silently discard a complete calendar token even if the initial claim scope forgets it",async()=>{
+  const q=question("omitted","Council approved the variance on May 4, 2015.",6419,vote6419,"ITEM 11255 (2015-05-19): Development Variance Permit");
+  let calls=0;
+  reviewers([q],c=>[fact(c,"issued","Council approved the variance",vote6419)]);
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await mock(call);
+    if(call.schemaName==="property_action_scope"){
+      calls++;
+      result.data.claims[0].dates=calls===1?[]:[{span:"May 4, 2015",event:"Council approved the variance",kind:"meeting_action"}];
+    }
+    return result;
+  });
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q]));
+  expect(calls).toBe(2);
+  expect(value.get(q.id)).toBe("does_not_state");
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([{id:q.id,reason:"record_date_mismatch"}]);
+});
+
+it("lets the independent claim reader distinguish a leading year from a date-shaped contextual label",async()=>{
+  const words="That Council issue the permit and receive the document titled '2016-03-17 application history'.";
+  const title="ITEM 11255 (2015-05-19): Development Variance Permit";
+  const cases=[
+    question("leading-year","2016: Council issued the permit.",6419,words,title),
+    question("context-title","Council received the document titled 2016-03-17 application history.",6419,words,title),
+  ];
+  reviewers(cases,q=>[fact(q,"other_decision",q.claim,words)]);
+  const mock=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const reply=await mock(call);
+    if(call.schemaName==="property_action_scope")for(const q of reply.data.claims)q.dates=q.id==="leading-year"?
+      [{span:"2016",event:"Council issued the permit",kind:"meeting_action"}]:
+      [{span:"2016-03-17",event:null,kind:"context_only"}];
+    return reply;
+  });
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({"leading-year":"does_not_state","context-title":"states"});
 });

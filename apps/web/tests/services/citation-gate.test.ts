@@ -1,3 +1,4 @@
+import { fixtureDates } from "./fixture-date-bindings";
 import type { Passage } from "../../app/services/property-passages.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkCitations, differentFile, quoteBacked } from "../../app/services/citation-gate.server";
@@ -11,7 +12,7 @@ vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
 function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {
   scope.mockImplementation((call:any) => ({data:{claims:JSON.parse(call.prompt.split("CASES\n")[1]).map(({id,claim}:any)=>{
     const type=kind(id,claim);
-    return {id,actions:type ? [{fact:claim,kind:type}] : []};
+    return {id,dates:fixtureDates(claim),actions:type ? [{fact:claim,kind:type}] : []};
   })}}));
 }
 beforeEach(()=>scopeAs(()=>null));
