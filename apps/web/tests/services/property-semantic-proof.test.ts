@@ -32,7 +32,7 @@ function reviewers(cases:CitationQuestion[], proof:(q:CitationQuestion)=>ReturnT
       id:c.id,verdict:"states",proof:proof(cases.find(q=>q.id===c.id)!),
     }))}};
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
-      id:c.id,siteState:"same_site",decisionState:audit(c.id),classification:"not_claimed",events:[],unsupportedActions:[],
+      id:c.id,siteState:"same_site",siteProof:null,decisionState:audit(c.id),classification:"not_claimed",events:[],unsupportedActions:[],
     }))}};
     throw new Error("Unexpected model call");
   });
@@ -178,7 +178,7 @@ it("classifies the same claim only once across independent evidence retries",asy
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     if(call.schemaName==="citation_entailment")return {data:{verdicts:[{id:q.id,verdict:"states",proof:[fact(reopened,"recorded_fact")]}]}};
     if(call.schemaName==="property_completion")return {data:{findings:input.cases.map((c:any)=>({
-      id:c.id,siteState:"not_supplied",decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[],
+      id:c.id,siteState:"not_supplied",siteProof:null,decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[],
     }))}};
     throw new Error("Scope must not be classified again on another source");
   });
@@ -199,7 +199,13 @@ it("does not mark a true vote for another property verified, separately from its
   json.mockImplementation(async call=>{
     const result=await semanticallyCorrect(call);
     if(call.schemaName==="property_completion"){
-      for(const f of result.data.findings)f.siteState=f.id==="other"?"other_site":f.id==="unknown"?"unresolved":"same_site";
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+      for(const f of result.data.findings){
+        f.siteState=f.id==="other"?"other_site":f.id==="unknown"?"unresolved":"same_site";
+        const c=payload.cases.find((c:any)=>c.id===f.id);
+        const source=payload.sources.find((s:any)=>s.id===c.sources[0]);
+        f.siteProof=f.siteState==="same_site"?{source:source.id,quote:"including 2739 Claude Road",basis:"explicit_address",explanation:"It expressly includes this civic address."}:null;
+      }
       expect(call.prompt).toContain('"propertyAddress":"2739 Claude Road"');
     }
     if(call.schemaName==="citation_entailment") expect(call.prompt).toContain('"propertyAddress":"2739 Claude Road"');
@@ -252,7 +258,7 @@ it("rejects a false correction from a carried proposal even when the initial rel
         effect:"adopted",instrument:"Bylaw 2120",readings:[]}]}:{}),
     }))}};
     if(call.schemaName==="property_completion")return {data:{findings:payload.cases.map((c:any)=>({
-      id:c.id,siteState:"not_supplied",decisionState:"only_proposed",classification:"not_claimed",events:[],unsupportedActions:[],
+      id:c.id,siteState:"not_supplied",siteProof:null,decisionState:"only_proposed",classification:"not_claimed",events:[],unsupportedActions:[],
     }))}};
     throw new Error("unknown schema");
   });
@@ -283,7 +289,7 @@ it("keeps the primary vote's original line layout, casing and printed outcome wi
     ["That Council approve the permit.","APPROVED."],
   ];
   for(const [body,outcome] of forms){
-    const raw=body+"\n\n"+outcome+"\n\nThat Council defer a different permit.\n\nDefeated.";
+    const raw="MOVED BY: Councillor Allen\nSECONDED: Councillor Brown\n\n"+body+"\n\n"+outcome+"\n\nThat Council defer a different permit.\n\nDefeated.";
     const own=new Map();
     markPassages(own,"section:300",title,raw.replace(/\s+/g," "),[],10,raw);
     const first=citedPassages(new Map([["test",own]]),"test",["section:300/1"])[0];
@@ -322,7 +328,7 @@ it("reconsiders a Bearspaw notice mislabel without letting a carried agreement e
     }
     if(call.schemaName==="property_completion"){
       expect(payload.cases.map((c:any)=>c.id)).toEqual([notice.id]);
-      return {data:{findings:[{id:notice.id,siteState:"not_supplied",decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[]}]}};
+      return {data:{findings:[{id:notice.id,siteState:"not_supplied",siteProof:null,decisionState:"not_claimed",classification:"not_claimed",events:[],unsupportedActions:[]}]}};
     }
     throw new Error("unexpected call");
   });
@@ -334,4 +340,175 @@ it("reconsiders a Bearspaw notice mislabel without letting a carried agreement e
   expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toMatchObject([
     {id:notice.id,verdict:"states"},{id:sale.id,reason:"no_implementation_source",verdict:"does_not_state"},
   ]);
+});
+
+it("repairs missing vote result for the Orange Blossom approval clause, not a different vote",async()=>{
+  const words="That Council: 1. Approve the Encroachment Agreement substantially in the form attached, subject to minor amendments that do not affect the substantive terms of the agreement and authorize the Mayor and CAO to execute the Encroachment Agreement; and 2. Direct staff to prepare a policy with regard to encroachment agreements onto City owned property.";
+  const q=question("matter-1436-badge","Approved",8121,words,"ITEM 5369 (2021-06-07): Encroachment Agreement");
+  let attempts=0;
+  reviewers([q],c=>[fact(c,"vote_outcome","Approved",++attempts===1?"Approve the Encroachment Agreement substantially in the form attached":"RESULT: CARRIED")]);
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations([q],undefined,incomplete));
+  expect(value.get(q.id)).toBe("states");
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.filter(e=>e.stage==="citation_attempt").map(e=>e.detail)).toMatchObject([
+    {rawVerdict:"states",reason:"literal_result",verdict:"malformed"},
+    {rawVerdict:"states",verdict:"states"},
+  ]);
+  const wrong={...question("wrong","Passed · Council approved a permit",8121,words,"ITEM 5369 (2021-06-07): Encroachment Agreement"),
+    timeline:{badge:"Passed",narrative:"Council approved a permit"},decision:{ref:"motion:333",words,result:"CARRIED"}};
+  reviewers([wrong],c=>[fact(c,"vote_outcome","Passed","RESULT: CARRIED"),fact(c,"other_decision",c.timeline!.narrative,words)]);
+  expect((await checkCitations([wrong])).get(wrong.id)).toBe("does_not_state");
+});
+
+it("accepts full and partial agreement dates from the dated motion and refuses wrong dates even if the proof omits them",async()=>{
+  const words="That Council direct staff to enter into an Encroachment Agreement on 2868 Orange Blossom with Allen Sturgeon and register the agreement with the Land Title Office for five years.";
+  const title="ITEM 12304 (2014-03-17): Encroachment agreement";
+  const make=(id:string,when:string)=>question(id,"Council approved a five-year agreement "+when+".",9584,words,title);
+  const cases=[
+    make("year","in 2014"),make("month","in March 2014"),make("partial","on March 17"),make("numeric","on 3/17/2014"),make("full","on March 17, 2014"),
+    make("wrong-year","in 2015"),make("wrong-month","in February 2014"),make("wrong-day","on March 18, 2014"),
+    make("missing-wrong","on March 20, 2014"),make("missing-right","in 2014"),
+  ];
+  reviewers(cases,c=>[
+    fact(c,"other_decision","Council approved a five-year agreement",words),
+    ...(!c.id.startsWith("missing")?[fact(c,"recorded_fact",c.claim.split("agreement ")[1]!,title.split(":")[0])]:[]),
+  ]);
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases));
+  expect(Object.fromEntries(value)).toEqual(Object.fromEntries(cases.map(c=>[c.id,c.id.startsWith("wrong")||c.id==="missing-wrong"?"does_not_state":"states"])));
+  expect(trace.events.find(e=>e.stage==="citation_entailment")?.detail).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:"missing-wrong",verdict:"does_not_state",reason:"record_date_mismatch"}),
+  ]));
+});
+
+it("accepts whitespace variation in printed carried results but not an Approved signature on a staff recommendation",async()=>{
+  const {markPassages,citedPassages}=await import("../../app/services/property-passages.server");
+  const {decisionBlocks}=await import("../../app/services/record-decisions.server");
+  const title="SECTION 412 (2021-10-18): Unattached minutes of Council";
+  const words="That Council issue the permit.";
+  for(const result of ["CARRIED  UNANIMOUSLY","CARRIED\tUNANIMOUSLY"]){
+    const raw="MOVED BY: Alice\nSECONDED: Bob\n\n"+words+"\n\n"+result+".";
+    expect(decisionBlocks(raw,"property")[0]?.result).toBe("CARRIED UNANIMOUSLY");
+    const own=new Map();
+    markPassages(own,"section:412",title,raw.replace(/\s+/g," "),[],10,raw);
+    const q={...question(result,"The permit was issued."),parts:citedPassages(new Map([["test",own]]),"test",["section:412/1"])};
+    reviewers([q],c=>[fact(c,"other_decision",q.claim,words)]);
+    expect((await checkCitations([q])).get(q.id)).toBe("states");
+  }
+  const signature="RECOMMENDATION: "+words+"\n\nDirector of Planning\n\nApproved\n\nCAO";
+  expect(decisionBlocks(signature,"property")).toEqual([]);
+  const own=new Map();
+  markPassages(own,"section:412",title,signature.replace(/\s+/g," "),[],10,signature);
+  const q={...question("staff","The permit was issued."),parts:citedPassages(new Map([["test",own]]),"test",["section:412/1"])};
+  reviewers([q],c=>[fact(c,"issued",q.claim,words)]);
+  expect((await checkCitations([q])).get(q.id)).toBe("does_not_state");
+});
+
+it("independently rechecks the ambiguous range rather than treating a neighboring parcel as part of the campus",async()=>{
+  const raw="Staff report on the campus development agreement, Bylaw No. 2120. Earlier description: 2734–2746 Claude Road. The lots included in the application are 2734, 2738, 2742 and 2746 Claude Road.";
+  const title="SECTION 19425 (2021-09-06): Unattached notice for the campus development";
+  const passage={ref:"section:19425",selector:"section:19425/1",heading:title,quote:raw,record:title+"\n"+raw};
+  const make=(id:string,address:string)=>({...question(id,"The notice lists the campus agreement."),propertyAddress:address,parts:[passage]});
+  const cases=[make("neighbor","2739 Claude Road"),make("listed","2738 Claude Road")];
+  reviewers(cases,c=>[fact(c,"recorded_fact",c.claim,raw)]);
+  const primary=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_site_audit"){
+      expect(payload.cases.map((c:any)=>c.id)).toEqual(["neighbor"]);
+      expect(call.prompt).toContain("does NOT establish that civic 105");
+      return {data:{findings:[{id:"neighbor",siteState:"other_site",siteProof:null}]}};
+    }
+    const reply=await primary(call);
+    if(call.schemaName==="property_completion"){
+      for(const f of reply.data.findings){
+        const c=payload.cases.find((c:any)=>c.id===f.id);
+        f.siteProof={source:c.sources[0],quote:f.id==="neighbor"?"2734–2746 Claude Road":"2734, 2738, 2742 and 2746 Claude Road",
+          basis:f.id==="neighbor"?"explicit_scope":"explicit_address",explanation:"The report identifies the site."};
+      }
+    }
+    return reply;
+  });
+  const incomplete=vi.fn();
+  const {value,trace}=await withReviewTrace(()=>checkCitations(cases,undefined,incomplete));
+  expect(Object.fromEntries(value)).toEqual({neighbor:"does_not_state",listed:"states"});
+  expect(incomplete).not.toHaveBeenCalled();
+  expect(trace.events.find(e=>e.stage==="property_site_finding")?.detail).toMatchObject({id:"neighbor",siteState:"other_site",verdict:"does_not_state"});
+});
+
+it("supplies an exact same-number site candidate for a bare vote but never substitutes the neighboring application's words",async()=>{
+  const {markPassages,citedPassages}=await import("../../app/services/property-passages.server");
+  const map=new Map();
+  const body="That Council adopt Bylaw No. 1891.";
+  markPassages(map,"motion:5101","ITEM 5101 (2020-06-29): Bylaw No. 1891",body+" | RESULT: CARRIED",[],10);
+  markPassages(map,"section:100","SECTION 100 (2020-06-08): Staff report","Bylaw No. 1891 closes a strip adjoining 2895 West Shore Parkway.",[],9);
+  markPassages(map,"section:200","SECTION 200 (2020-06-08): Staff report","Bylaw No. 1895 closes a strip adjoining 2895 West Shore Parkway.",[],9);
+  const address="2895 West Shore Parkway";
+  const parts=citedPassages(new Map([["case",map]]),"case",["motion:5101"],undefined,address);
+  expect(parts[0].siteIdentity).toEqual([expect.objectContaining({selector:"section:100/1",passage:"Bylaw No. 1891 closes a strip adjoining 2895 West Shore Parkway."})]);
+  const q={...question("bare","Council adopted Bylaw 1891."),propertyAddress:address,parts};
+  reviewers([q],c=>[{...fact(c,"adopted",c.claim,body),instrument:"Bylaw 1891"}]);
+  const primary=json.getMockImplementation()!;
+  json.mockImplementation(async call=>{
+    const result=await primary(call);
+    if(call.schemaName==="property_completion"){
+      const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+      const first=payload.sources[0];
+      expect(first.siteIdentity).toHaveLength(1);
+      result.data.findings[0].siteProof={source:first.id,quote:first.siteIdentity[0].passage,basis:"same_file",explanation:"The same road closure bylaw explicitly names this location."};
+    }
+    return result;
+  });
+  expect((await checkCitations([q])).get(q.id)).toBe("states");
+  // A fabricated or cross-case identity quote must instead request
+  // repair and remain unverified when that repair fails.
+  json.mockImplementation(async call=>{
+    const result=await primary(call);
+    if(call.schemaName==="property_completion")result.data.findings[0].siteProof={source:"e99",quote:"Bylaw No. 1895",basis:"same_file",explanation:"Invented identity"};
+    return result;
+  });
+  const incomplete=vi.fn();
+  expect((await checkCitations([q],undefined,incomplete)).get(q.id)).toBe("does_not_state");
+  expect(incomplete).toHaveBeenCalledWith(q.id);
+});
+
+it("reclassifies a prose notice scope slip and refuses a signed agreement disguised as a mere authorization",async()=>{
+  const notice=question("report","Notices for the permit applications were listed.");
+  notice.parts=[{ref:"section:411",selector:"section:411/1",heading:"SECTION 411 (2015-01-19): Agenda",
+    quote:"The following notices for permit applications were listed on the agenda.",record:"SECTION 411 (2015-01-19): Agenda\nThe following notices for permit applications were listed on the agenda."}];
+  const signed=question("signed","The agreement was signed and registered.",412,"That Council authorize the Mayor to sign and register the agreement.");
+  const cases=[notice,signed];
+  let scopes=0;
+  json.mockReset().mockImplementation(async call=>{
+    const payload=JSON.parse(call.prompt.split("CASES\n")[1]);
+    if(call.schemaName==="property_action_scope"){
+      scopes++;
+      return {data:{claims:payload.map((c:any)=>({
+        id:c.id,actions:c.id===notice.id&&scopes===2?[]:[{fact:c.claim,kind:c.id===notice.id||scopes===2?"implementation":"formal_action"}],
+      }))}};
+    }
+    if(call.schemaName==="citation_entailment")return {data:{verdicts:payload.map((c:any)=>({
+      id:c.id,verdict:"states",proof:[fact(cases.find(q=>q.id===c.id)!,c.id===notice.id?"recorded_fact":"direction")],
+    }))}};
+    if(call.schemaName==="property_completion")return {data:{findings:payload.cases.map((c:any)=>({
+      id:c.id,siteState:"not_supplied",siteProof:null,decisionState:c.id===notice.id?"not_claimed":"established",
+      classification:c.id===notice.id?"not_claimed":"completed_events",unsupportedActions:[],
+      events:c.id===notice.id?[]:[{fact:signed.claim,state:"authorized",source:c.sources[0],
+        quote:payload.sources.find((p:any)=>p.id===c.sources[0]).passage}],
+    }))}};
+    throw new Error("unexpected call");
+  });
+  expect(Object.fromEntries(await checkCitations(cases))).toEqual({report:"states",signed:"only_proposes"});
+  expect(scopes).toBe(2);
+});
+
+it("accepts the carried Setchfield operative suffix with its own literal result, but repairs a suffix alone",async()=>{
+  const q=question("matter-2285-badge","Approved",5091,vote5091,"ITEM 9191 (2015-01-19): Sanitary connection");
+  const suffix=vote5091.slice(vote5091.indexOf("Permit and require"));
+  reviewers([q],c=>[fact(c,"vote_outcome","Approved",suffix+" | RESULT: CARRIED")]);
+  expect((await checkCitations([q])).get(q.id)).toBe("states");
+  let attempts=0;
+  reviewers([q],c=>[fact(c,"vote_outcome","Approved",++attempts===1?suffix:"RESULT: CARRIED")]);
+  expect((await checkCitations([q])).get(q.id)).toBe("states");
+  expect(attempts).toBe(2);
 });

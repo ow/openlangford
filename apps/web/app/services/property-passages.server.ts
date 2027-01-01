@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { namesProperty } from "./property-search.server";
 import { blockClaims, decisionBlocks, instruments, motionClaims, recordTitle, tidy } from "./record-decisions.server";
 
 export const PropertyCitations = z.array(z.string()).describe(
@@ -13,6 +14,9 @@ export type Passage = {
   nonOperativeProse?: string[];
   /** Additional primary text identifying a short, numbered vote. Never supplies a result. */
   identity?: { selector: string; heading: string; passage: string; kind: "same_vote" | "same_file" }[];
+  /** Actual primary excerpts naming the same file and the requested lot.
+   * Candidates for the site judge only, never substitute vote evidence. */
+  siteIdentity?: {selector:string;heading:string;passage:string}[];
   /** Actual item titles/motion rows linked to this section at its meeting.
    * Only the conflict rule uses them; they are never proof or the passage's heading. */
   conflictRecords?: string[];
@@ -136,11 +140,44 @@ function motionIdentity(vote: Passage, own: Map<string, Passage>): Passage["iden
   return [...(headings.length === 1 ? headings : []), ...(subjects.length === 1 ? subjects : [])];
 }
 
+/** Find primary identity candidates within the same proposal for a bare
+ * numbered resolution. Exact file match for retrieval, semantic site
+ * connection for the independent judge. Do not inherit mere app links.
+ * Keep whole selected primary passages, not assembled excerpts. */
+export function siteIdentityFor(own:Map<string,Passage>|undefined, quote:string, heading:string|undefined,
+    address:string|undefined, selected?:string):Passage["siteIdentity"]{
+  if(!own||!address)return;
+  const parsed=/^(\d+[a-z]?)\s+(.+)$/i.exec(address);
+  if(!parsed)return;
+  const lot={civic_number:parsed[1],street:parsed[2]};
+  if(namesProperty(quote,lot)||namesProperty(heading??"",lot))return;
+  const inText=instruments(quote);
+  const files=inText.length?inText:instruments(heading);
+  if(!files.length)return;
+  const candidates:NonNullable<Passage["siteIdentity"]>=[];
+  let size=0;
+  for(const p of own.values()){
+    if(!p.selector||p.selector===selected)continue;
+    const ids=instruments(p.quote);
+    const named=ids.length?ids:instruments(p.heading);
+    if(!files.some(id=>named.includes(id)))continue;
+    // For identity-only context do not present an omnibus vote on a
+    // sibling file as if it identified this file. A selected full packet
+    // can still be evaluated by the normal proof path where needed.
+    if(named.some(id=>files.some(file=>file.split(" ")[0]===id.split(" ")[0])&&!files.includes(id)))continue;
+    if(!namesProperty(p.quote,lot)&&!namesProperty(p.heading,lot))continue;
+    const text=p.quote;
+    if(size+text.length>16_000)continue;
+    candidates.push({selector:p.selector,heading:p.heading,passage:text});size+=text.length;
+    if(candidates.length===6)break;
+  }
+  return candidates.length?candidates:undefined;
+}
 export type SelectionIssue = { selector: string; reason: "unknown" | "out_of_scope" | "ambiguous" | "invalid_format" };
 
 /** A named passage must come from one of the claim's own records. Do not salvage half
  * of a compound citation when any part is unknown, ambiguous or out of scope. */
-export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[], reject?: (issue: SelectionIssue) => void): Passage[] {
+export function citedPassages(index: PropertyPassages, context: string | undefined, ids: string[], reject?: (issue: SelectionIssue) => void, propertyAddress?:string): Passage[] {
   const result: Passage[] = [];
   // Some responses pack multiple labelled selectors into one array element.
   // Split only explicit lists. Stray prose or an unknown ID rejects the entire set.
@@ -180,7 +217,8 @@ export function citedPassages(index: PropertyPassages, context: string | undefin
           for (const record of copy.conflictRecords ?? []) conflictRecords.add(record);
       }
     }
-    result.push({ ...passage, ...(details?.length ? { identity: details } : {}),
+    const site=siteIdentityFor(own,passage.quote,passage.heading,propertyAddress,passage.selector);
+    result.push({ ...passage, ...(details?.length ? { identity: details } : {}),...(site?.length?{siteIdentity:site}:{}),
       ...(conflictRecords.size ? { conflictRecords: [...conflictRecords] } : {}) });
   }
   return result;

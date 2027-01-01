@@ -12,7 +12,17 @@ import { MemoryRouter } from "react-router";
  */
 const { json, scope, research, readRecord } = vi.hoisted(() => ({ json: vi.fn(), scope: vi.fn(), research: vi.fn(async (..._args: unknown[]) => null as any), readRecord: vi.fn(async (..._args: unknown[]) => "") }));
 vi.mock("../../app/services/ai/index.server", () => ({ getAiClient: () => ({
-  json: (call: any) => call.schemaName==="property_action_scope" ? scope(call) : json(call),
+  json: (call: any) => {
+    if(call.schemaName==="property_action_scope")return scope(call);
+    // These suites stub site semantics and focus on transport, coverage,
+    // vote identity and edit behavior. Real site audit inputs and negative
+    // outcomes are tested independently in property-semantic-proof.
+    if(call.schemaName==="property_site_audit"){
+      const input=JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {data:{findings:input.cases.map((c:any)=>({id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c)}))}};
+    }
+    return json(call);
+  },
 }) }));
 function scopeAs(kind: (id:string,claim:string) => "formal_action" | "implementation" | null) {
   scope.mockImplementation((call:any) => ({data:{claims:JSON.parse(call.prompt.split("CASES\n")[1]).map(({id,claim}:any)=>{
@@ -172,6 +182,13 @@ async function renderAddress(db: any, slug = "2895-west-shore-parkway") {
 const verifyCalls = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "page_verify");
 /** The model calls a check makes, answered by what each is asked: the reader finds nothing, the blind citation check
  * accepts whatever the quote gate let through, and the verifier answers as the test says. */
+// Scripted semantic fixtures choose a case-local exact primary passage
+// for the new independent site proof. Strict site behavior is exercised
+// independently in property-semantic-proof.test.ts.
+function mockSiteProof(input:Row,c:Row) {
+  const source=input.sources.find((s:Row)=>s.id===c.sources[0]);
+  return {source:source.id,quote:source.passage,basis:"same_file",explanation:"The fixture is about this specific linked property."};
+}
 function answer(verdicts: (prompt: string) => Row[]) {
   json.mockReset().mockImplementation(async (call: Row) => {
     if (call.schemaName === "page_check") return { model: "test", data: { summary: "One address, two proposals.", page_issue: null, flags: [] } };
@@ -197,8 +214,8 @@ function answer(verdicts: (prompt: string) => Row[]) {
         assertion:ADOPTION,quote:ADOPTION,removalOnly:false}))}};
     }
     if (call.schemaName === "property_completion") {
-      const { cases } = JSON.parse(call.prompt.split("CASES\n")[1]);
-      return {model:"test",data:{findings:cases.map((c:Row)=>({id:c.id,siteState:"same_site",decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
+      const input = JSON.parse(call.prompt.split("CASES\n")[1]);
+      return {model:"test",data:{findings:input.cases.map((c:Row)=>({id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]}))}};
     }
     throw new Error("unexpected model call " + call.schemaName);
   });
@@ -1133,12 +1150,12 @@ it.each([
     if(call.schemaName!=="property_completion")return original(call);
     const input=JSON.parse(call.prompt.split("CASES\n")[1]);
     const findings=input.cases.map((c:Row)=>{
-      if(c.id!=="lead-0")return {id:c.id,siteState:"same_site",decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]};
+      if(c.id!=="lead-0")return {id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:"not_claimed",unsupportedActions:[],events:[]};
       seen++;
       const source=input.sources.find((p:Row)=>c.sources.includes(p.id)&&p.selector===selected);
       expect(source?.passage).toContain(fixture.id==="closure"?ADOPTION:fixture.record.split(" CARRIED")[0]);
       if(fixture.state==="timeout")throw new Error("completion inference timed out");
-      return {id:c.id,siteState:"same_site",decisionState:"established",classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
+      return {id:c.id,siteState:"same_site",siteProof:mockSiteProof(input,c),decisionState:"established",classification:fixture.state==="not_claimed"?"not_claimed":"completed_events",
         unsupportedActions:[],events:fixture.state==="not_claimed"?[]:[{fact:fixture.claim,state:fixture.state,
           source:fixture.state==="not_recorded"?null:source.id,quote:fixture.state==="not_recorded"?null:source.passage}]};
     });
@@ -1182,7 +1199,7 @@ it("checks a rewritten property lead using freshly scoped primary passages and t
       if(call.schemaName==="property_completion"){
         const [c]=payload.cases;
         const source=payload.sources.find((p:Row)=>p.id===c.sources[0]);
-        return {data:{findings:[{id:"lead",siteState:"same_site",decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{
+        return {data:{findings:[{id:"lead",siteState:"same_site",siteProof:mockSiteProof(payload,c),decisionState:"established",classification:"completed_events",unsupportedActions:[],events:[{
           fact:fixture.claim,state:fixture.state,source:fixture.state==="completed"?source.id:null,quote:fixture.state==="completed"?source.passage:null,
         }]}]}};
       }
@@ -1374,6 +1391,8 @@ it("indexes the Westhills staff report and opens unlabelled same-file pages only
   expect(namesProperty("3306–3344 Happy Valley Road",valley)).toBe(true);
   expect(namesProperty("3306/3312 Happy Valley Rd",valley)).toBe(true);
   expect(namesProperty("2895 Westshore Parkway",{civic_number:"2895",street:"West Shore Parkway"})).toBe(true);
+  expect(namesProperty("101-2745 Goldstream Avenue",{civic_number:"101",street:"Goldstream Avenue"})).toBe(false);
+  expect(namesProperty("101-2745 Goldstream Avenue",{civic_number:"2745",street:"Goldstream Avenue"})).toBe(true);
 });
 
 it("recovers the loose Happy Valley committee resolution even though the minutes cite servicing and zoning bylaws too",async()=>{

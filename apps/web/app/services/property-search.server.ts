@@ -213,6 +213,15 @@ export function namesProperty(text: string, property: {civic_number?:string|null
   // numbers exist or belong to the application.
   const otherTypes = Object.values(TYPE_FORMS).flat().filter(t=>!forms?.includes(t)).join("|");
   const type = forms ? "(?:\\s+(?:" + forms.join("|") + ")\\b|(?!\\s+(?:" + otherTypes + ")\\b))" : "";
-  return new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*|[-–—/]\\s*)\\d+[a-z]?)*\\s+" +
-    words.map(escape).join("[\\s-]*") + "\\b" + type,"i").test(text);
+  const candidates=new RegExp("\\b" + escape(civic) + "(?:\\s*(?:,\\s*(?:(?:and|&)\\s*)?|and\\s+|&\\s*|[-–—/]\\s*)\\d+[a-z]?)*\\s+" +
+    words.map(escape).join("[\\s-]*") + "\\b" + type,"gi");
+  for(const hit of text.matchAll(candidates)){
+    // "101-2745 Goldstream" is commonly unit 101 at civic 2745;
+    // do not retrieve it as civic 101. A real list/range endpoint
+    // (including an en-dash range) remains a candidate.
+    const unit=/^(\d{1,3})-(\d{3,5})(?=\s)/.exec(hit[0]);
+    if(unit&&unit[2].length>unit[1].length)continue;
+    return true;
+  }
+  return false;
 }

@@ -87,7 +87,7 @@ const PROPERTY_OUTCOME = new RegExp(
   `\\*\\*[ \\t]*(?:${CASED("Motion")}[ \\t]+)?(${PRINTED_RESULT})\\.?[ \\t]*\\*\\*|` +
   // Some imported records have no line breaks. Preserve their explicit
   // all-capital terminal result format, but not an arbitrary prose word.
-  "(?:\\bMotion[ \\t]+)?\\b(CARRIED UNANIMOUSLY|NOT CARRIED|CARRIED|DEFEATED|WITHDRAWN|TABLED|APPROVED)(?=\\.|[ \\t]*\\||[ \\t]*$|[ \\t]+(?:BYLAW NO\\.|MOVED BY|MOTION:))",
+  "(?:\\bMotion[ \\t]+)?\\b(CARRIED[ \\t]+UNANIMOUSLY|NOT[ \\t]+CARRIED|CARRIED|DEFEATED|WITHDRAWN|TABLED|APPROVED)(?=\\.|[ \\t]*\\||[ \\t]*$|[ \\t]+(?:BYLAW NO\\.|MOVED BY|MOTION:))",
   "gm",
 );
 const PROPERTY_OPERATIVE_LINE = /^[ \t]*(?:\*{0,2}[ \t]*)?that\b/im;
@@ -340,7 +340,11 @@ export function decisionBlocks(text: string | null | undefined, layout: "legacy"
     const body = raw.trim() || null;
     const end = outcome.index + outcome[0].length;
     const moved = start === null ? [] : [...segment.slice(0, start).matchAll(MOVED)];
-    const result = property ? outcome.slice(1).find(Boolean)?.toUpperCase().replace(/\\s+/g," ") ?? null : resultOf(outcome[0]);
+    const result = property ? outcome.slice(1).find(Boolean)?.toUpperCase().replace(/\s+/g," ") ?? null : resultOf(outcome[0]);
+    // "Approved" standing on its own is also a staff sign-off.
+    // Accept that ambiguous marker only in an actual moved/seconded
+    // resolution frame, not after a recommendation and signature.
+    if (property && result==="APPROVED" && (!moved.length || !seconders.length)) { floor=end; continue; }
     blocks.push(
       body
         ? {

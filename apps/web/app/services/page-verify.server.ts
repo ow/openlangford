@@ -1,4 +1,4 @@
-import { citedPassages, markPassages, PropertyCitations, researchSelectors, withoutPassageLabels, type Passage, type PropertyPassages, type SelectionIssue, type PropertyScope, sectionReader } from "./property-passages.server";
+import { citedPassages, markPassages, PropertyCitations, researchSelectors, withoutPassageLabels, type Passage, type PropertyPassages, type SelectionIssue, type PropertyScope, sectionReader,siteIdentityFor } from "./property-passages.server";
 import { createMatterTools } from "./matter-tools.server";
 import { matterContinuation } from "./matter-continuation.server";
 import { compareEvents, crossFiledEvidence, extractEvents, laterText, legislativeIdentifiers, reportRecords,
@@ -536,7 +536,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
   };
   const select = (claim: Claim, ids: string[], phase: "initial" | "research" | "final", index = input.passages!) => {
     let issue: SelectionIssue | undefined;
-    const parts = citedPassages(index, claim.context, ids, problem => { issue = problem; });
+    const parts = citedPassages(index, claim.context, ids, problem => { issue = problem; },input.propertyAddress);
     // Previously [] in the trace hid the difference between a missing,
     // malformed, ambiguous or out-of-scope selector. Never log arbitrary text.
     if (issue) reviewTrace("citation_selection", { id: claim.id, phase, ...issue });
@@ -547,7 +547,7 @@ export async function verifyAgainstRecords(supabase: SupabaseClient, path: strin
     const ids = (v as { citations?: string[] }).citations;
     const parts = input.passages && ids?.length ? select(claim, ids, "initial").parts : undefined;
     return { id: v.id, claim: claim.text, quote: v.source, record: ownRecord(claim), relation: "supports" as const,
-      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, propertyAddress:input.propertyAddress, ...(parts ? { parts } : {}) };
+      subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, property: !!input.contexts, propertyAddress:input.propertyAddress, siteIdentity:!parts&&v.source?siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress):undefined, ...(parts ? { parts } : {}) };
   });
   const citationSession: CitationSession = {actionScopes:new Map(),assessed:new Set()};
   const initialCitationFailures = new Set<string>();
@@ -659,6 +659,7 @@ ${own}` : "";
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
       quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address, propertyAddress:input.propertyAddress,
+      siteIdentity:!parts&&finding.quote?siteIdentityFor(input.passages?.get(byId.get(v.id)!.context??""),finding.quote,record.split("\n")[0],input.propertyAddress):undefined,
       // The read tool may return the unattached section on its own. The
       // agenda title/motion conflict still applies to that exact source.
       conflictRecords: !parts && finding.ref ? linkedLooseItemRecords(withoutPassageLabels(input.records), finding.ref) : [] };
@@ -679,7 +680,7 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, propertyAddress:input.propertyAddress, quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, propertyAddress:input.propertyAddress, siteIdentity:siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress),quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,
@@ -791,11 +792,11 @@ export async function recheckClaims(claims: Claim[], records: string, signal?: A
     const scope = address && claim.context ? address.contexts.get(claim.context) ?? "" : records;
     const ids = (v as {citations?:string[]}).citations;
     const parts = address && v.verdict === "supported" && ids?.length
-      ? citedPassages(address.passages,claim.context,ids) : undefined;
+      ? citedPassages(address.passages,claim.context,ids,undefined,address.propertyAddress) : undefined;
     return [{
       id:v.id, claim:claim.text, quote:v.source, record:address ? withoutPassageLabels(scope) : scope,
       subject:subjectOf(claim), decision:claim.decision, timeline:claim.timeline, omnibus:claim.omnibus,
-      property:!!address, propertyAddress:address?.propertyAddress, ...(parts ? {parts} : {}),
+      property:!!address, propertyAddress:address?.propertyAddress, siteIdentity:!parts&&v.source?siteIdentityFor(address?.passages.get(claim.context??""),v.source,undefined,address?.propertyAddress):undefined, ...(parts ? {parts} : {}),
       relation:v.verdict === "supported" ? "supports" as const : "contradicts" as const,
     }];
   }), signal);
