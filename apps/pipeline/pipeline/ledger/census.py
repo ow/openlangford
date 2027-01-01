@@ -9,7 +9,10 @@ Three outcomes are kept apart:
                       filed under that matter records it
   missing evidence    something the site or a signed bylaw asserts that no decision was found for
   guarded             wording a careless reader would take for adoption (a carried motion to
-                      "consider adopting", a conditional or defeated adoption) that was not counted
+                      "consider adopting", a conditional or defeated adoption, consent to another
+                      body's bylaw) that was not counted
+  record conflict     the record disagrees with itself (a FIRST READING heading over a carried motion
+                      to adopt, or one bylaw adopted at two meetings); neither side is taken as proof
 """
 from __future__ import annotations
 
@@ -21,9 +24,9 @@ from datetime import date
 
 from pipeline.ingestion.matter_matching import matter_identifiers
 from pipeline.ingestion.properties import TYPES
-from pipeline.ledger.rules import RULE_VERSION, atomic_claims, decision_blocks, signed_dates, tidy
+from pipeline.ledger.rules import RULE_VERSION, atomic_claims, block_claims, decision_blocks, signed_dates, tidy
 
-CENSUS_VERSION = "record-census-v1"
+CENSUS_VERSION = "record-census-v2"
 CONTINUATION_MONTHS = 24
 STALLED_MONTHS = 12
 
@@ -59,7 +62,8 @@ def derive_claims(corpus: dict) -> list[dict]:
         for block in decision_blocks(section.get("section_text")):
             if not block["body"]:
                 continue
-            for claim in atomic_claims(block["body"], block["result"]):
+            # Read under the heading the minutes print over the motion: a heading that contradicts it is a conflict.
+            for claim in block_claims(block):
                 claims.append({**claim, "ref": f"section:{section['id']}", "motion_id": None, "section_id": section["id"],
                                "meeting_id": section["meeting_id"], "date": dates.get(section["meeting_id"]),
                                "agenda_item_id": section.get("agenda_item_id"), "block_start": block["start"]})
@@ -90,9 +94,14 @@ def reconcile_adoptions(corpus: dict, claims: list[dict]) -> dict:
             for name in claim["instruments"]:
                 events[(name, claim["meeting_id"])].append(claim)
     out = {"attached": [], "unlinked": [], "ambiguous_owner": [], "no_matter": []}
+    meetings_of: dict[str, set] = defaultdict(set)
+    for name, meeting_id in events:
+        meetings_of[name].add(meeting_id)
     for (name, meeting_id), evidence in sorted(events.items(), key=lambda e: (str(e[1][0]["date"]), e[0][0])):
         record = {"instrument": name, "meeting_id": meeting_id, "date": evidence[0]["date"],
-                  "evidence": sorted({c["ref"] for c in evidence}), "quote": _short(evidence[0]["quote"])}
+                  "evidence": sorted({c["ref"] for c in evidence}), "quote": _short(evidence[0]["quote"]),
+                  # A bylaw is adopted once. A second meeting that also adopts it means one of the two is misread.
+                  "adopted_at_other_meetings": sorted(meetings_of[name] - {meeting_id})}
         claimed = owners.get(name, [])
         if not claimed:
             out["no_matter"].append(record)
@@ -122,7 +131,7 @@ def reconcile_adoptions(corpus: dict, claims: list[dict]) -> dict:
 
 def guarded(claims: list[dict], owners: dict[str, list[int]]) -> dict:
     """Adoption-like wording that was deliberately not counted, so a reviewer can sample it."""
-    out = {"carried_proposal_to_adopt": [], "conditional_adoption": [], "defeated_adoption": []}
+    out = {"carried_proposal_to_adopt": [], "conditional_adoption": [], "defeated_adoption": [], "consent_to_another_body": []}
     for claim in claims:
         base = {"ref": claim["ref"], "date": claim["date"], "instruments": claim["instruments"], "quote": _short(claim["quote"]),
                 "matter_ids": sorted({m for name in claim["instruments"] for m in owners.get(name, [])})}
@@ -132,7 +141,28 @@ def guarded(claims: list[dict], owners: dict[str, list[int]]) -> dict:
             out["conditional_adoption"].append(base)
         elif claim["kind"] == "adopted" and claim["defeated"]:
             out["defeated_adoption"].append(base)
+        elif claim["kind"] == "consent":
+            out["consent_to_another_body"].append(base)
     return out
+
+
+def record_conflicts(claims: list[dict], owners: dict[str, list[int]]) -> dict:
+    """Places where the record disagrees with itself. Neither side is counted as a decision anywhere in the census."""
+    headings = []
+    adopted: dict[str, dict[int, dict]] = defaultdict(dict)
+    for claim in claims:
+        if claim.get("conflict"):
+            headings.append({"ref": claim["ref"], "date": claim["date"], "instruments": claim["instruments"], "kind": claim["kind"],
+                             "result": claim["result"], "conflict": claim["conflict"], "quote": _short(claim["quote"]),
+                             "matter_ids": sorted({m for name in claim["instruments"] for m in owners.get(name, [])})})
+        if claim["kind"] == "adopted" and claim["decided"]:
+            for name in claim["instruments"]:
+                adopted[name].setdefault(claim["meeting_id"], claim)
+    twice = [{"instrument": name, "matter_ids": owners.get(name, []),
+              "adoptions": [{"meeting_id": m, "date": c["date"], "ref": c["ref"], "quote": _short(c["quote"], 160)}
+                            for m, c in sorted(by_meeting.items(), key=lambda e: str(e[1]["date"]))]}
+             for name, by_meeting in sorted(adopted.items()) if len(by_meeting) > 1]
+    return {"heading_disagrees_with_motion": headings, "adopted_at_more_than_one_meeting": twice}
 
 
 def reconcile_signed(corpus: dict, claims: list[dict], owners: dict[str, list[int]]) -> dict:
@@ -394,6 +424,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
     continuations = continuation_candidates(corpus, claims, properties)
     properties.pop("_linked")
     held = guarded(claims, owners)
+    conflicts = record_conflicts(claims, owners)
     kinds = Counter(c["kind"] + ("/decided" if c["decided"] else "") for c in claims)
     matters = [m for m in corpus.get("matters", []) if visible(m)]
     return {
@@ -413,6 +444,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
             "adoptions_with_ambiguous_owner": len(adoptions["ambiguous_owner"]),
             "adoptions_of_instruments_no_matter_names": len(adoptions["no_matter"]),
             "guarded": {k: len(v) for k, v in held.items()},
+            "record_conflicts": {k: len(v) for k, v in conflicts.items()},
             "signed_bylaws": {k: (len(v) if isinstance(v, list) else v) for k, v in signed.items()},
             "continuation_candidates": {"proposed": len(continuations["proposed"]),
                                         "several_instruments_in_window": len(continuations["several_instruments_in_window"]),
@@ -422,6 +454,7 @@ def run_census(corpus: dict, streets: list[str], *, today: str | None = None, se
         "ambiguous_owner": adoptions["ambiguous_owner"],
         "missing_evidence": missing_evidence(corpus, claims, owners, signed, today),
         "guarded": {k: _sample(v, sample, seed) for k, v in held.items()},
+        "record_conflicts": conflicts,
         "unattached_minutes": unattached_minutes(corpus),
         "properties": properties,
         "continuation_candidates": continuations,
@@ -445,7 +478,8 @@ def summary_markdown(report: dict) -> str:
         f"| Unlinked adoptions | {s['unlinked_adoptions']} ({json.dumps(s['unlinked_adoptions_by_where'])}) |",
         f"| ...where the matter's status is not Adopted | {s['unlinked_adoptions_where_status_is_not_adopted']} |",
         f"| Adoptions of a bylaw two live matters name | {s['adoptions_with_ambiguous_owner']} |",
-        f"| Guarded: carried proposals to adopt / conditional / defeated | {s['guarded']['carried_proposal_to_adopt']} / {s['guarded']['conditional_adoption']} / {s['guarded']['defeated_adoption']} |",
+        f"| Guarded: carried proposals to adopt / conditional / defeated / consent to another body's bylaw | {s['guarded']['carried_proposal_to_adopt']} / {s['guarded']['conditional_adoption']} / {s['guarded']['defeated_adoption']} / {s['guarded']['consent_to_another_body']} |",
+        f"| Record conflicts: heading disagrees with motion / bylaw adopted at more than one meeting | {s['record_conflicts']['heading_disagrees_with_motion']} / {s['record_conflicts']['adopted_at_more_than_one_meeting']} |",
         f"| Signed adoption date agrees with minutes / differs / no decision found | {s['signed_bylaws']['agrees']} / {s['signed_bylaws']['date_conflict']} / {s['signed_bylaws']['signed_without_decision']} |",
         f"| Status Adopted with no decision or signed date | {len(m['status_adopted_without_decision'])} |",
         f"| Third reading with no later step after {STALLED_MONTHS} months | {len(m['third_reading_without_later_step'])} |",

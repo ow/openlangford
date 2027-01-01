@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.ledger.rules import atomic_claims, decision_blocks, instruments, signed_dates, text_hash, tidy
+from pipeline.ledger.rules import atomic_claims, block_claims, decision_blocks, instruments, signed_dates, text_hash, tidy
 
 SHARED = json.loads((Path(__file__).resolve().parents[4] / "shared/fixtures/legislative-decisions.json").read_text())
 
@@ -28,6 +28,15 @@ def test_shared_blocks(case):
             assert case["text"][block["start"]:].startswith(block["body"])
 
 
+@pytest.mark.parametrize("case", SHARED["records"], ids=lambda c: c["name"])
+def test_shared_records_check_each_motion_against_its_heading(case):
+    claims = [claim for block in decision_blocks(case["text"]) if block["body"] for claim in block_claims(block)]
+    assert len(claims) == len(case["expect"]), claims
+    for claim, expected in zip(claims, case["expect"]):
+        for key, value in expected.items():
+            assert claim[key] == value, (key, claim)
+
+
 def test_strandlund_adoption_is_found_inside_a_section_holding_several_bylaws():
     section = SHARED["blocks"][0]["text"]
     decided = [(claim["kind"], claim["instruments"]) for block in decision_blocks(section)
@@ -36,6 +45,15 @@ def test_strandlund_adoption_is_found_inside_a_section_holding_several_bylaws():
     # Neighbouring bylaws in the same section keep their own steps; 2077 was read, not adopted.
     assert ("reading", ["Bylaw 2077"]) in decided
     assert not any(kind == "adopted" and names != ["Bylaw 2074"] for kind, names in decided)
+
+
+def test_instruments_leave_out_parents_series_numbers_and_other_titles_numbers():
+    crd = 'Bylaw No. 4719, "Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025"'
+    assert instruments(crd) == ["Bylaw 4719"]
+    assert instruments("Fees and Charges Bylaw No. 113, 1995 Amendment #16, Bylaw No. 2123, 2024") == ["Bylaw 2123"]
+    assert instruments("Omnibus Bylaw No. 68 — New Residential Zones Bylaw No. 2274, 2026") == ["Bylaw 2274"]
+    # No number of its own yet: the parent is not the thing being drafted.
+    assert instruments("direct staff to draft Amendment No. 4 to Bylaw 1175") == []
 
 
 def test_instruments_keep_order_and_drop_city_wide_bylaws():

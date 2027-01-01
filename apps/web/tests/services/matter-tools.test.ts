@@ -284,6 +284,53 @@ describe("decisions and site tools", () => {
     await expect(tools.call("decisions", { identifier: "Bylaw 1748 and Bylaw 2074" })).rejects.toThrow("one bylaw or file");
   });
 
+  it("marks a heading that contradicts its motion as a conflict, and consent to a CRD bylaw as consent (review of #143)", async () => {
+    const sept8 = { meeting_date: "2015-09-08", municipality_id: 1 };
+    const conflicted =
+      'b) BYLAW NO. 1596\n"Langford Zoning Bylaw, Amendment No. 443, 2015". (FIRST READING)\n\nMOVED BY: COUNCILLOR BLACKWELL\nSECONDED: COUNCILLOR SIFERT\n\nThat Council adopt Bylaw No. 1596.\n\nCARRIED.';
+    const zoning = fixture(
+      { data: { id: 7, municipality_id: 1, title: "Bylaw No. 1596", identifier: "Bylaw 1596" } },
+      { table: "motions", count: 0, data: [] },
+      {
+        table: "document_sections",
+        count: 1,
+        data: [{ id: 42150, agenda_item_id: null, section_text: conflicted, documents: { id: 1, category: "Minutes", meeting_id: 9, meetings: sept8 } }],
+      },
+    );
+    const found: any = await (await zoning.tools()).call("decisions", { identifier: "Bylaw 1596" });
+    expect(found.rows.map((r: any) => [r.ref, r.kind, r.decided, r.conflict])).toEqual([
+      ["section:42150", "adopted", false, "the heading over this motion says FIRST READING"],
+    ]);
+    expect(found.note).toContain("proves neither step");
+
+    const crd = fixture(
+      { data: { id: 8, municipality_id: 1, title: "Traffic Safety Commission", identifier: null } },
+      {
+        table: "motions",
+        count: 1,
+        data: [
+          {
+            id: 3146,
+            agenda_item_id: 1,
+            meeting_id: 9,
+            result: "CARRIED",
+            text_content:
+              'THAT Council consent to the Capital Regional District Board adopting Bylaw No. 4719, "Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025".',
+            meetings: { meeting_date: "2025-06-16", municipality_id: 1 },
+            agenda_items: { matter_id: 8 },
+          },
+        ],
+      },
+      { table: "document_sections", count: 0, data: [] },
+    );
+    const crdTools = await crd.tools();
+    const consent: any = await crdTools.call("decisions", { identifier: "Bylaw 4719" });
+    expect(consent.rows.map((r: any) => [r.ref, r.kind, r.conflict])).toEqual([["motion:3146", "consent", null]]);
+    expect(consent.note).toContain("never Council adopting it");
+    // "Establishment Bylaw No. 1" in the CRD bylaw's title is not a bylaw to look decisions up under.
+    await expect(crdTools.call("decisions", { identifier: "Bylaw No. 1" })).rejects.toThrow("one bylaw or file");
+  });
+
   it("shows the other topics on a lot and on its other spelling without linking any of them", async () => {
     const f = fixture(
       // The fixture answers requests for a named table in order: the topic itself, its visibility, then the site's topics.

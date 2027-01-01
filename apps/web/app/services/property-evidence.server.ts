@@ -71,7 +71,9 @@ async function ruleDecisions(supabase: SupabaseClient, matterId: number, names: 
       continue;
     }
     if (!rows.length) continue;
-    const label = (r: any) => r.decided ? "DECISION"
+    const label = (r: any) => r.conflict ? `RECORD CONFLICT, not proof of either step (${r.conflict})`
+      : r.kind === "consent" ? "CONSENT TO ANOTHER BODY'S BYLAW, not an adoption by Council"
+      : r.decided ? "DECISION"
       : r.kind === "proposed" ? `PROPOSAL ONLY, not the step it proposes${r.proposes ? ` (${r.proposes})` : ""}`
       : r.kind === "condition" ? "CONDITION attached to a step"
       : r.conditional ? "CONDITIONAL STEP, not final until its condition is met"

@@ -380,9 +380,12 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       proposes: claim.proposes,
       stages: claim.stages,
       result: claim.result,
-      // A carried, unconditional step. False for a proposal, a condition, a defeat or a conditional step.
+      // A carried, unconditional step. False for a proposal, a condition, a defeat, a conditional step, or a step
+      // the minutes contradict. Kind "consent" is Council consenting to another body's bylaw: never its adoption.
       decided: claim.decided,
       conditional: claim.conditional,
+      // Set when the heading the minutes print over the motion names a different stage. Not proof of either.
+      conflict: claim.conflict,
       quote: claim.quote,
     });
     const rows: (ReturnType<typeof row> & { item: string | null; topic: string | null; filed_under_this_topic: boolean })[] = [];
@@ -415,7 +418,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       ...meta(offset, SIZE, rows.length),
       totals,
       incomplete: totals.motions > cap || totals.minutes > cap,
-      note: "Read by rule from the records listed; each row is one claim with its own quote. Read the ref and cite the record, not this row. A proposal (consider, recommend, direct staff) is not the step it proposes. This is not a complete history: nothing here is not evidence that nothing happened.",
+      note: "Read by rule from the records listed; each row is one claim with its own quote. Read the ref and cite the record, not this row. A proposal (consider, recommend, direct staff) is not the step it proposes. Kind consent is Council consenting to another body's bylaw, never Council adopting it. A row with a conflict is a record that disagrees with itself and proves neither step. This is not a complete history: nothing here is not evidence that nothing happened.",
     };
   }
 

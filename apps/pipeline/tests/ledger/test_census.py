@@ -119,6 +119,65 @@ def test_inventory_of_the_production_parser_is_read_almost_entirely():
     # Every source block holds one decision; the reader finds an operative body for all but a handful.
     assert totals["unattached_decisions"] >= 4640
     kinds = found["summary"]["claims_by_kind"]
-    assert kinds["adopted/decided"] >= 560 and kinds["reading/decided"] >= 900 and kinds["issued/decided"] >= 100
+    # 552 adoptions under the v2 rules: the 14 fewer than v1 are consents to another body's bylaw, adoption named
+    # as a deadline, and agenda amendments, which v1 counted as adoptions (review of #143).
+    assert 545 <= kinds["adopted/decided"] <= 556 and kinds["reading/decided"] >= 900 and kinds["issued/decided"] >= 100
+    assert kinds["consent/decided"] >= 10
+    assert found["summary"]["guarded"]["consent_to_another_body"] == kinds["consent/decided"] + kinds.get("consent", 0)
+    # No bylaw under three digits and no parent of an amending bylaw is ever reported as decided.
+    names = {n for r in found["unlinked_adoptions"] + found["ambiguous_owner"] for n in [r["instrument"]]}
+    assert not {n for n in names if n.startswith("Bylaw ") and len(n.split()[1].split("-")[0]) < 3}
     assert "wrote_nothing" in found and found["model_calls"] == 0
     assert summary_markdown(found).startswith("# Record census")
+
+
+def _with_section(text: str, *, section_id: int = 42150, meeting_id: int = 9001, day: str = "2015-09-08") -> dict:
+    corpus = load_fixture(FIXTURE)
+    corpus["meetings"].append({"id": meeting_id, "meeting_date": day, "title": "Regular Council", "type": "Regular Council"})
+    corpus["sections"].append({"id": section_id, "meeting_id": meeting_id, "agenda_item_id": None, "section_text": text})
+    return corpus
+
+
+def test_a_heading_that_contradicts_the_motion_is_a_conflict_and_never_an_adoption():
+    """Review of #143, section 42150: FIRST READING printed over a carried motion to adopt Bylaw 1596."""
+    shared = json.loads((ROOT / "shared/fixtures/legislative-decisions.json").read_text())
+    corpus = _with_section(shared["records"][0]["text"])
+    corpus["matters"].append({"id": 1596, "title": "BYLAW NO. 1596", "identifier": "Bylaw 1596", "status": "Active",
+                              "first_seen": "2015-09-08", "last_seen": "2015-09-08", "merged_into": None, "hidden": False})
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    conflict, = found["record_conflicts"]["heading_disagrees_with_motion"]
+    assert (conflict["ref"], conflict["instruments"], conflict["kind"], conflict["matter_ids"]) == ("section:42150", ["Bylaw 1596"], "adopted", [1596])
+    assert conflict["conflict"] == "the heading over this motion says FIRST READING"
+    assert "Bylaw 1596" not in {r["instrument"] for r in found["unlinked_adoptions"]}
+    assert found["summary"]["record_conflicts"] == {"heading_disagrees_with_motion": 1, "adopted_at_more_than_one_meeting": 0}
+    assert "| Record conflicts: heading disagrees with motion / bylaw adopted at more than one meeting | 1 / 0 |" in summary_markdown(found)
+
+
+def test_one_bylaw_adopted_at_two_meetings_is_reported_for_review():
+    corpus = _with_section("MOVED BY: COUNCILLOR WADE\nSECONDED: COUNCILLOR SEATON\n\nThat Council adopt Bylaw No. 2074.\n\nCARRIED.",
+                           section_id=9902, meeting_id=9002, day="2022-07-04")
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    twice, = found["record_conflicts"]["adopted_at_more_than_one_meeting"]
+    assert twice["instrument"] == "Bylaw 2074" and [a["date"] for a in twice["adoptions"]] == ["2022-06-06", "2022-07-04"]
+    assert all(r["adopted_at_other_meetings"] for r in found["unlinked_adoptions"] if r["instrument"] == "Bylaw 2074")
+
+
+def test_consent_and_adoption_named_as_a_deadline_are_not_unlinked_adoptions():
+    """Review of #143: 14 of production's 109 'unlinked adoptions' were wording like this (motions 3146, 2547, 4189)."""
+    corpus = load_fixture(FIXTURE)
+    item = corpus["agenda_items"][0]
+    for bylaw in ("4719", "2143", "2028"):
+        corpus["matters"].append({"id": int(bylaw), "title": f"Bylaw No. {bylaw}", "identifier": f"Bylaw {bylaw}", "status": "Active",
+                                  "first_seen": "2024-01-01", "last_seen": "2024-01-01", "merged_into": None, "hidden": False})
+    texts = {
+        3146: 'THAT Council consent to the Capital Regional District Board adopting Bylaw No. 4719, "Traffic Safety Commission Establishment Bylaw No. 1, 1990, Amendment Bylaw No. 5, 2025".',
+        2547: "THAT Council approve the Mantle Heights DCC Agreement No. CON24-0019 and authorize the Mayor and CAO, or Corporate Officer, to execute the agreement after adoption of Bylaw No. 2143, 2024.",
+        4189: "That Council require that all invasive species be removed from the lands within one year of adoption of Bylaw No. 2028.",
+    }
+    for motion_id, text in texts.items():
+        corpus["motions"].append({"id": motion_id, "meeting_id": item["meeting_id"], "agenda_item_id": item["id"], "result": "CARRIED",
+                                  "disposition": None, "text_content": text})
+    found = run_census(corpus, load_streets(), today="2027-01-01")
+    assert {r["instrument"] for r in found["unlinked_adoptions"]} == {"Bylaw 2074"}
+    assert not found["ambiguous_owner"] and found["summary"]["adoptions_of_instruments_no_matter_names"] == 0
+    assert [(g["ref"], g["instruments"]) for g in found["guarded"]["consent_to_another_body"]] == [("motion:3146", ["Bylaw 4719"])]
