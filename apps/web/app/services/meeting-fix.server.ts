@@ -4,7 +4,7 @@ import { getAiClient } from "./ai/index.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { itemRecords, recheckClaims, type Claim } from "./page-verify.server";
 import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation } from "./fix-investigation.server";
-import { applyRecheck, recheckSummary, flagLabel } from "../lib/page-recheck";
+import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel } from "../lib/page-recheck";
 import { logStaffAction } from "./staff.server";
 import { highlightPoints } from "../lib/meeting-summary";
 import { FOLD_AMENDED_FIELDS, FOLD_AMENDED_PROMPT, FOLD_DUPLICATE_PROMPT, REWRITE_DECISION_FIELDS, capital, decisionLines, decisionsBlock, foldAmended, foldDuplicate, normal, quoteInRecords, squash } from "./fix-ops.server";
@@ -189,7 +189,7 @@ export async function fixMeetingPage(supabase: SupabaseClient, origin: string, p
     const slug = path.match(/^\/meetings\/([^/]+)$/)?.[1];
     const { data: row } = await supabase.from("page_reviews").select("ai_flags, note").eq("path", path).maybeSingle();
     const flags = ((row?.ai_flags || []) as PageFlag[]);
-    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed);
+    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
     const { data: meeting } = slug ? await supabase.from("meetings").select("id, title, meeting_date, summary, meta").eq("slug", slug).maybeSingle() : { data: null };
     if (!meeting) return finish("needs_work", "The agent couldn't find this meeting. This one needs a person.");
     if (!agreed.length && !row?.note) {
@@ -408,7 +408,10 @@ export async function fixMeetingPage(supabase: SupabaseClient, origin: string, p
         checkedNote = "Not re-checked: the check itself failed. Press Check to look again.";
       }
     } else if (newlyFixed.length) {
-      checkedNote = "Not re-checked: the fix used up its time. Press Check to look again.";
+      checkedNote = "Not re-checked: no factual recheck was completed. Press Check to look again.";
+    }
+    if (newlyFixed.length && checkedNote.startsWith("Not re-checked:")) {
+      updated = markRecheckIncomplete(updated, newlyFixed, new Date().toISOString(), checkedNote);
     }
     const note = [
       done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : answered.length ? "" : result.data.actions.length ? "Changed nothing." : "Changed nothing: the agent didn't say what to do. Try rewording the issue as an instruction.",

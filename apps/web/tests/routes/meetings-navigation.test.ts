@@ -40,7 +40,11 @@ function destination(html: string, label: string) {
     ? new URL(href.replaceAll("&amp;", "&"), "https://example.org/meetings")
     : null;
 }
-it("browses earlier years from default, preserves filters repeatedly, and stops at available data", () => {
+it("browses earlier years from default, preserves filters repeatedly, and stops at available data", ({ onTestFinished }) => {
+  // The fixture's default year is 2026, even when CI is already in January.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
   let url = "/meetings?type=Committee&q=budget&sort=asc&extra=keep";
   for (const year of [2025, 2024, 2023]) {
     const next = destination(

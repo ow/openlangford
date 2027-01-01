@@ -206,11 +206,11 @@ def central_name(name: str, m: dict) -> bool:
     return True
 
 
-def _name_batch(batch: list[dict]) -> dict[int, list[str]]:
+def _name_batch(batch: list[dict], *, stage: str = "extraction") -> dict[int, list[str]]:
     listing = "\n\n".join(
         f"[{m['id']}] {m['title']}\n{m['summary']}\nAgenda items: " + "; ".join(t for t in m["item_titles"])
         for m in batch)
-    result = ai.json(PROMPT.format(matters=listing), stage="extraction", schema=_Batch)
+    result = ai.json(PROMPT.format(matters=listing), stage=stage, schema=_Batch)
     picked = {r.id: r.names for r in result.matters}
     names = {}
     for m in batch:
@@ -716,13 +716,19 @@ def similar_items(cur, matter_id: int, exclude: set[int], limit: int = SIMILAR_L
     return out
 
 
-def suggest_links(matter_id: int, *, similar: bool = True, dry_run: bool = False) -> dict[str, Any]:
+def suggest_links(matter_id: int, *, similar: bool = True, dry_run: bool = False, local_only: bool = False) -> dict[str, Any]:
     """"Find missing" from the page review bar: search again for one matter by its names and file numbers, and ask
     the reviewer model (stage "review", Terra) which candidates belong in its story, all in one call. What it keeps
     is written as suggestions (hidden, suggested_at set, with its reason and where the name was found) for staff to
     add or reject. Links already on the page, removed by staff, or rejected before are never suggested again."""
     from pipeline.db import connect
 
+    if local_only:
+        from pipeline.ai.config import resolve
+        from pipeline.ai.providers.glimmer import MODEL
+        cfg = resolve("review")
+        if cfg.provider != "ollama" or cfg.model != MODEL:
+            raise RuntimeError("Missing-record search requires the local review model")
     conn = connect()
     conn.set_session(readonly=True)
     try:
@@ -731,7 +737,10 @@ def suggest_links(matter_id: int, *, similar: bool = True, dry_run: bool = False
         target = next((m for m in matters if m["id"] == matter_id), None)
         if target is None:
             return {"suggested": 0, "names": []}
-        names = extract_names([target], save=not dry_run).get(matter_id, [])
+        # Both name discovery and candidate assessment must use the local review stage.
+        # Do not update public topic metadata to perform a staff-only pre-check.
+        names = (_name_batch([target], stage="review") if local_only else
+                 extract_names([target], save=not dry_run)).get(matter_id, [])
         names = [*names, *(f for f in target["file_numbers"] if f not in names)]
         existing = existing_links(cur)
         candidates: list[dict] = []
@@ -772,10 +781,10 @@ def suggest_links(matter_id: int, *, similar: bool = True, dry_run: bool = False
         print(f"  [Names] matter {matter_id}: searched {', '.join(names) or 'no names'}; nothing new")
         return {"suggested": 0, "names": names}
 
-    # Terra decides and explains; the Decisions API (Luna) adds a calibrated score to each item it kept.
+    # Local reviews do not request optional paid probability scores.
     verdicts = judge_story(target, timeline, examples, candidates)
     kept = {v.n for v in verdicts if v.verdict != "unrelated"}
-    scores = story_scores(target, timeline, [(n, candidates[n - 1]) for n in kept if candidates[n - 1]["kind"] == "item"])
+    scores = {} if local_only else story_scores(target, timeline, [(n, candidates[n - 1]) for n in kept if candidates[n - 1]["kind"] == "item"])
     found: dict = {"mentions": [], "related": [], "pages": []}
     for v in verdicts:
         if v.verdict == "unrelated":

@@ -1,5 +1,8 @@
+import { getAiRequestContext } from "./ai/usage-sink.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "./matter-tools.server";
+import { reviewTrace } from "./review-trace.server";
 import { embedQuery, getAiClient } from "./ai/index.server";
 import { fetchAll } from "./page-verify.server";
 import { completeVoteCounts } from "../lib/vote-coverage";
@@ -54,7 +57,7 @@ export async function searchRecords(supabase: SupabaseClient, query: string): Pr
       date: s.happened_on, title: s.headline, preview: s.preview });
   }
   for (const b of bylaws) {
-    hits.push({ ref: `bylaw:${b.id}`, kind: "signed bylaw (its certified reading and adoption dates)", date: null,
+    hits.push({ ref: `bylaw:${b.id}`, kind: "bylaw copy (check whether dates and certification are present)", date: null,
       title: `Bylaw No. ${b.bylaw_number || "?"}: ${b.title || "untitled"}`, preview: bylawRecordLine(b) });
   }
   for (const s of (sections.data || []) as any[]) {
@@ -80,7 +83,7 @@ export async function searchRecords(supabase: SupabaseClient, query: string): Pr
     hits.push({ ref: `report:${p.report_id}:${p.page}`, kind: "City annual report page", date: r?.year ? String(r.year) : null,
       title: `${r?.title || "Annual report"}, page ${p.page}`, preview: quoteOf(p.content || "", query) });
   }
-  return hits;
+  return rankRecordHits(hits,query);
 }
 
 /** The whole record behind a reference from `searchRecords` (or an item id), never an excerpt. */
@@ -127,16 +130,23 @@ export async function readRecord(supabase: SupabaseClient, ref: string): Promise
     const { data: items } = await supabase.from("agenda_items").select("id, title, discussion_start_time, discussion_end_time")
       .eq("meeting_id", id).not("discussion_start_time", "is", null).lte("discussion_start_time", at)
       .order("discussion_start_time", { ascending: false }).limit(1);
-    const item = (items || [])[0] as any;
+    // An unfiled gap after a timed agenda item belongs to neither discussion.
+    // Don't return the previous item's words in place of the actual search hit.
+    const nearest = (items || [])[0] as any;
+    const item = nearest && (nearest.discussion_end_time ?? nearest.discussion_start_time + 1800) > at ? nearest : null;
     const start = item?.discussion_start_time ?? Math.max(0, at - 900);
     const end = item ? (item.discussion_end_time ?? start + 1800) : at + 900;
-    return `${item ? `Discussion of agenda item ${item.id}: ${item.title}` : `Meeting ${id}, around ${Math.round(at)}s`}\n` +
-      `(speaker names are a machine's guess)\n${await transcriptText(supabase, id, start, end)}`;
+    return `Transcript at meeting ${id}, ${at}s (speaker names are automatic, not proof of identity)` +
+      (item ? ` · Discussion of agenda item ${item.id}: ${item.title}` : "") +
+      `\n${await transcriptText(supabase, id, start, end)}`;
   }
   if (kind === "bylaw" && Number.isSafeInteger(id)) {
     return (await readBylaw(supabase, id)) ?? `No record ${ref}.`;
   }
   if (kind === "source" && Number.isSafeInteger(id)) {
+    const {data,error}=await supabase.from("sources").select("id").eq("id",id).eq("hidden",false).maybeSingle();
+    if(error)throw error;
+    if(!data)return `No record ${ref}.`;
     return (await readSource(supabase, id)) ?? `No record ${ref}.`;
   }
   if (kind === "report" && Number.isSafeInteger(id)) {
@@ -158,7 +168,7 @@ async function transcriptText(supabase: SupabaseClient, meetingId: number, start
 const StepSchema = z.object({
   thought: z.string().describe("One or two sentences: what you know so far and what you will look at next."),
   actions: z.array(z.object({
-    type: z.enum(["search", "read"]),
+    type: z.enum(["search", "read", "meeting_outline"]),
     query: z.string().nullable().describe("For search: words to look for (names, numbers, addresses, bylaw numbers)."),
     ref: z.string().nullable().describe("For read: a ref exactly as a search returned it, or item:<agenda item id>."),
   })).describe("Searches and reads to run now, all at once (several are fine). Empty when you finish."),
@@ -171,17 +181,18 @@ const StepSchema = z.object({
 });
 
 /** One research turn. A reply that doesn't parse is asked again. */
-async function nextStep(prompt: string, signal?: AbortSignal): Promise<z.infer<typeof StepSchema>> {
+async function nextStep(prompt: string, signal?: AbortSignal, maxAttempts = 3): Promise<z.infer<typeof StepSchema>> {
   for (let attempt = 1; ; attempt++) {
     try {
       const { data } = await getAiClient().json({ stage: "review", prompt, schema: StepSchema, schemaName: "record_research", signal });
       return data;
     } catch (error) {
-      if (attempt >= 3 || signal?.aborted) throw error;
+      if (attempt >= maxAttempts || signal?.aborted) throw error;
     }
   }
 }
 
+export type ResearchAnchor = {matterId?:number; itemId?:number; meetingId?:number; meetingIds?:number[]; entry?:string};
 export type ResearchFinding = { verdict: "supported" | "contradicted" | "not_found"; quote: string | null; ref: string | null;
   explanation: string; steps: number };
 
@@ -215,11 +226,16 @@ export function prefetchQueries(question: string, context: string): string[] {
  * sections and motions, and the most promising records read in full (sections, motions and signed bylaws first;
  * agenda items, which carry transcripts, are left for the model to ask for). Never cuts a record: it stops adding
  * reads at PREFETCH_CHARS. */
-export async function prefetch(supabase: SupabaseClient, question: string, context: string): Promise<{ log: string; used: number; read: string[] }> {
+export async function prefetch(supabase: SupabaseClient, question: string, context: string, tools?: Awaited<ReturnType<typeof createMatterTools>> | null): Promise<{ log: string; used: number; read: string[] }> {
   const queries = prefetchQueries(question, context);
   const [searches, embedding] = await Promise.all([
-    Promise.all(queries.map(async (q) => ({ q, hits: await searchRecords(supabase, q).catch(() => [] as RecordHit[]) }))),
-    embedQuery(question.slice(0, 2000)).catch(() => null),
+    Promise.all(queries.map(async (q) => {
+      if(!tools) return {q,hits:await searchRecords(supabase,q),coverage:"Legacy search; totals unavailable."};
+      const r:any=await tools.call("search",{query:q});
+      reviewTrace("prefetch-search",{totals:r.totals,refs:r.rows?.map((x:any)=>x.ref),incomplete:r.incomplete||Boolean(r.next)});
+      return {q,hits:r.rows as RecordHit[],coverage:JSON.stringify({totals:r.totals,next:r.next,incomplete:r.incomplete})};
+    })),
+    getAiRequestContext()?.staffStudio ? null : embedQuery(question.slice(0, 2000)).catch(() => null),
   ]);
   const byMeaning: RecordHit[] = [];
   if (embedding) {
@@ -234,7 +250,7 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
   }
   const line = (h: RecordHit) => `- ${h.ref} [${h.kind}, ${h.date ?? "date unknown"}] ${h.title}: ${h.preview}`;
   const observations = [
-    ...searches.map(({ q, hits }) => `SEARCH "${q}":\n` + (hits.length ? hits.map(line).join("\n") : "No records matched.")),
+    ...searches.map(({ q, hits, coverage }) => `SEARCH "${q}" (${coverage}):\n` + (hits.length ? hits.map(line).join("\n") : "No records matched.")),
     byMeaning.length ? `SEARCH BY MEANING (the question itself):\n${byMeaning.map(line).join("\n")}` : "",
   ].filter(Boolean);
   // What to read: the best hit of each search and the top finds by meaning, sections, motions and bylaws only.
@@ -264,46 +280,94 @@ export async function prefetch(supabase: SupabaseClient, question: string, conte
  * read. Never bounded by cutting a record.
  */
 export async function research(supabase: SupabaseClient, question: string, context: string, maxTurns = 10, signal?: AbortSignal,
-  goal: ResearchGoal = CHECK_STATEMENT, deadline?: number): Promise<ResearchFinding> {
+  goal: ResearchGoal = CHECK_STATEMENT, deadline?: number, anchor?:ResearchAnchor): Promise<ResearchFinding> {
   const log: string[] = [];
   const read = new Set<string>();
   let used = 0;
   // The searches and reads a first turn would ask for are run before it, from the question's own words, so the
   // model's first call can often answer outright (a turn is about 3 s of model time; these are under 2 s of queries).
-  const pre = await prefetch(supabase, question, context).catch(() => null);
-  if (pre) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
+  const tools = anchor?.matterId ? await createMatterTools(supabase,anchor.matterId) : null;
+  let meeting = anchor?.meetingId;
+  if(anchor?.entry) context += "\nRendered entry (not evidence): "+anchor.entry;
+  if(anchor?.itemId){
+    const {data,error}=await supabase.from("agenda_items").select("meeting_id").eq("id",anchor.itemId).maybeSingle();
+    if(error) throw error;
+    meeting=data?.meeting_id??meeting;
+    const entry=await readRecord(supabase,"item:"+anchor.itemId);
+    if(entry.length<=PREFETCH_CHARS){ log.push("ANCHOR item:"+anchor.itemId+"\n"+entry); used+=entry.length; }
+  }
+  if(meeting && tools){
+    const outline=await tools.call("meeting_outline",{meeting:"meeting:"+meeting});
+    log.push("MEETING OUTLINE: "+JSON.stringify(outline));
+  }
+  // Look only after an actual claim has been doubted, never in the independent chronology.
+  // Constrain a number search to this case first: a city-wide search for a common tax
+  // rate or dollar amount can otherwise bury the right speech under unrelated meetings.
+  if (tools && anchor?.meetingIds?.length) {
+    const mids = meeting ? [meeting, ...anchor.meetingIds] : anchor.meetingIds;
+    const searches = transcriptFigureCalls(question, mids);
+    const leads = await Promise.all(searches.map(async ({name, args}) => {
+      try {
+        const r = await tools.call(name, args);
+        if (!("rows" in r) || !r.rows?.length) return "";
+        reviewTrace("transcript-leads", { matterId: anchor.matterId, refs: r.rows.map((h: RecordHit) => h.ref) });
+        return JSON.stringify(r.rows);
+      } catch {
+        reviewTrace("transcript-leads-unavailable", { matterId: anchor.matterId });
+        return "";
+      }
+    }));
+    if (leads.some(Boolean)) {
+      const index = "TRANSCRIPT MATCHES IN THIS TOPIC’S MEETINGS. Read those refs first. These are leads, not proof. " +
+        "Speaker names are automatic and do not establish identity or role. Speech cannot prove a formal decision.\n" +
+        leads.filter(Boolean).join("\n");
+      log.push(index);
+      used += index.length;
+    }
+  }
+  const pre = await prefetch(supabase, question, context, tools).catch(() => {reviewTrace("prefetch-failed",{itemId:anchor?.itemId});return null;});
+  if (pre?.used) { log.push(pre.log); used += pre.used; for (const ref of pre.read) read.add(ref); }
   for (let turn = 1; turn <= maxTurns + 1; turn++) {
+    if(signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) break;
     const last = turn > maxTurns || used > RESEARCH_BUDGET || (deadline !== undefined && Date.now() > deadline - FINISH_MARGIN_MS);
     const prompt = `You research Langford City council's own records to ${goal.task}. Search with specific words (an
 address, a bylaw or file number, a name, a figure) and read the records that look relevant in full; run several
 searches and reads at once when that helps. A report section belongs to an agenda item (read item:<id> for everything
 filed on it, with its motions and video transcript). ${goal.finish}
 Only the City's records count: motions, reports, minutes, transcripts of the meeting video, annual reports, and signed
-bylaws (bylaw:<id>), whose printed reading and adoption dates are the certified record of a bylaw's progress and
-outrank a motion's wording in the minutes. For a question about whether a bylaw was read or adopted, search its
+bylaws (bylaw:<id>); a certified dated bylaw outranks minutes, but an undated draft does not establish adoption. For a question about whether a bylaw was read or adopted, search its
 number and read the signed bylaw. Sources (source:<id>) are from outside Council's record: a City publication, or a
 news report, with the page's text; what one says is evidence only with its attribution ("Victoria News reported…"). Agenda item summaries are model-written notes: they can point you somewhere but
 don't count as support. Quote the record's own words exactly in your finding.
-${pre ? "Turn 0 was run for you: searches from the question's own words, and the records they found. When they don't answer the question outright, search further yourself.\n" : ""}${last ? "\nYou have used your searches and reads: give your finding now with what you found.\n" : ""}
+${pre?.used ? "Turn 0 was run for you: searches from the question's own words, and the records they found. When they don't answer the question outright, search further yourself.\n" : ""}${last ? "\nYou have used your searches and reads: give your finding now with what you found.\n" : ""}
 QUESTION: ${question}
+${anchor?.itemId ? "Entry item:"+anchor.itemId+" at meeting:"+meeting : ""}
+Call meeting_outline with a meeting:<id> ref to see neighboring agenda items and unattached minutes. Search results are leads, not citations.
 
 WHAT IS ALREADY KNOWN:
 ${context}
 
 ${log.length ? `YOUR RESEARCH SO FAR:\n${log.join("\n\n")}` : "You have not searched yet."}`;
-    const data = await nextStep(prompt, signal);
+    const data = await nextStep(prompt, signal, deadline === undefined ? 3 : 1);
+    reviewTrace("research-turn",{turn,itemId:anchor?.itemId,meetingId:meeting,actions:data.actions.map(a=>({type:a.type,ref:a.ref})),finding:data.finding?{verdict:data.finding.verdict,ref:data.finding.ref}:null});
     if (data.finding || !data.actions.length || last) {
       const f = data.finding ?? { verdict: "not_found" as const, quote: null, ref: null, explanation: data.thought };
       return { ...f, steps: turn };
     }
-    const observations = await Promise.all(data.actions.map(async (act) => {
+    const observations = await Promise.all(data.actions.slice(0, deadline===undefined?6:4).map(async (act) => {
       try {
         if (act.type === "search" && act.query) {
+          if(tools){
+            const result=await tools.call("search",{query:act.query});
+            reviewTrace("research-search",{turn,tool:"search",refs:(result as any).rows?.map((r:any)=>r.ref),totals:(result as any).totals,incomplete:(result as any).incomplete});
+            return "SEARCH: "+JSON.stringify(result);
+          }
           const hits = await searchRecords(supabase, act.query);
           return `SEARCH "${act.query}":\n` + (hits.length
             ? hits.map((h) => `- ${h.ref} [${h.kind}, ${h.date ?? "date unknown"}] ${h.title}: ${h.preview}`).join("\n")
             : "No records matched. Try other words (fewer, or a number or address).");
         }
+        if(act.type==="meeting_outline" && tools && act.ref) return JSON.stringify(await tools.call("meeting_outline",{meeting:act.ref}));
         if (act.type === "read" && act.ref) {
           // A record already in front of the model (read this session, or the entry's own records in the context) is
           // not fetched and sent again: that doubles the prompt for nothing.

@@ -1,0 +1,661 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { readRecord, type RecordHit } from "./record-research.server";
+
+const SIZE = 25;
+const textLimit = 24000;
+/** A spoken figure often sits under a different agenda heading. Only search meetings
+ * already on the case file. Plain dates, street numbers and bylaw ids are not figures.
+ * At most three indexed SELECTs and four short leads each; never fetch a whole video. */
+export function transcriptFigureCalls(text: string, meetingIds: number[]) {
+  const scoped = [...new Set(meetingIds.filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 100);
+  if (!scoped.length) return [];
+  const figures = text.matchAll(
+    /(?:\$\s*(\d[\d,]*(?:\.\d+)?)|\b(\d+(?:\.\d+)?)\s*(?:%|per\s*cent\b)|\b(\d+\.\d+)\b)/gi,
+  );
+  const queries = new Set<string>();
+  for (const m of figures) {
+    const value = (m[1] || m[2] || m[3]).replace(/,/g, "");
+    if (/^\d{1,12}(?:\.\d{1,6})?$/.test(value)) queries.add(value);
+    if (queries.size === 3) break;
+  }
+  return [...queries].map((query) => ({
+    name: "search",
+    args: { query, kinds: ["transcript"], filedMeetings: scoped },
+  }));
+}
+const parseId = (value: unknown, kind: string) => {
+  const match = String(value ?? "").match(new RegExp("^" + kind + ":(\\d+)$"));
+  if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Expected " + kind + ":<id>");
+  return Number(match[1]);
+};
+function cursor(value: unknown): number {
+  const n = Number(value ?? 0);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid cursor");
+  return n;
+}
+function date(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+    !Number.isFinite(Date.parse(value)) ||
+    new Date(value).toISOString().slice(0, 10) !== value
+  )
+    throw new Error("Expected YYYY-MM-DD");
+  return value;
+}
+const one = (v: any) => (Array.isArray(v) ? v[0] : v);
+async function result(query: PromiseLike<{ data: any; error: any; count?: number | null }>) {
+  const r = await query;
+  if (r.error) throw new Error(r.error.message);
+  return r;
+}
+const meta = (offset: number, len: number, total: number) => ({
+  total,
+  previous: offset > 0 ? String(Math.max(0, offset - len)) : null,
+  next: offset + len < total ? String(offset + len) : null,
+});
+function pageText(ref: string, text: string, offset: number) {
+  const end = Math.min(text.length, offset + textLimit);
+  return {
+    ref,
+    text: text.slice(offset, end),
+    total: text.length,
+    unit: "characters",
+    next: end < text.length ? String(end) : null,
+    previous: offset ? String(Math.max(0, offset - textLimit)) : null,
+  };
+}
+// A single imported section can be the entire minutes PDF. Its parent cursor
+// advances by section; the section's own stable ref pages by character.
+function sectionPage(row?: {
+  id: number;
+  document_id: number;
+  section_title: string | null;
+  section_text: string | null;
+}) {
+  const text = row ? (row.section_title || "") + "\n" + (row.section_text || "") : "";
+  return {
+    section_ref: row ? "section:" + row.id : null,
+    document_ref: row ? "document:" + row.document_id : null,
+    text: text.slice(0, textLimit),
+    ...(text.length > textLimit
+      ? {
+          incomplete: true,
+          note: "Partial section; read section_ref and follow its character cursors for the full text. The parent next cursor moves to the next section.",
+        }
+      : {}),
+  };
+}
+export function rankRecordHits(hits: RecordHit[], query: string) {
+  const words = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const score = (h: RecordHit) => {
+    const t = h.title.toLowerCase(),
+      p = h.preview.toLowerCase(),
+      exact = query.toLowerCase();
+    return (
+      (t.includes(exact) ? 100 : 0) +
+      (p.includes(exact) ? 50 : 0) +
+      words.reduce((n, w) => n + (t.includes(w) ? 4 : 0) + (p.includes(w) ? 1 : 0), 0)
+    );
+  };
+  return hits.sort(
+    (a, b) => score(b) - score(a) || String(b.date).localeCompare(String(a.date)) || a.ref.localeCompare(b.ref),
+  );
+}
+
+const kinds = [
+  [
+    "minutes",
+    "document_sections",
+    "id,agenda_item_id,section_title,section_text,documents!inner(id,title,category,meeting_id,meetings!inner(meeting_date,municipality_id))",
+    "section_text",
+    "documents.meetings",
+    "documents.meeting_id",
+  ],
+  [
+    "reports",
+    "document_sections",
+    "id,agenda_item_id,section_title,section_text,documents!inner(id,title,category,meeting_id,meetings!inner(meeting_date,municipality_id))",
+    "section_text",
+    "documents.meetings",
+    "documents.meeting_id",
+  ],
+  [
+    "motions",
+    "motions",
+    "id,agenda_item_id,text_content,result,meeting_id,meetings!inner(meeting_date,municipality_id)",
+    "text_content",
+    "meetings",
+    "meeting_id",
+  ],
+  [
+    "items",
+    "agenda_items",
+    "id,matter_id,meeting_id,title,meetings!inner(meeting_date,municipality_id)",
+    "title",
+    "meetings",
+    "meeting_id",
+  ],
+  [
+    "transcript",
+    "transcript_segments",
+    "id,meeting_id,start_time,end_time,speaker_name,text_content,meetings!inner(meeting_date,municipality_id)",
+    "text_content",
+    "meetings",
+    "meeting_id",
+  ],
+  [
+    "annual_reports",
+    "public_report_pages",
+    "report_id,page,content,public_reports!inner(title,year,municipality_id)",
+    "content",
+    "public_reports",
+    "",
+  ],
+  ["bylaws", "bylaws", "id,title,bylaw_number,full_text,municipality_id", "full_text", "", ""],
+  ["sources", "sources", "id", "id", "", ""],
+] as const;
+
+export async function createMatterTools(db: SupabaseClient, matterId: number) {
+  const { data: own } = await result(
+    db
+      .from("matters")
+      .select("id,municipality_id,title,identifier")
+      .eq("id", matterId)
+      .is("merged_into", null)
+      .is("meta->>hidden", null)
+      .maybeSingle(),
+  );
+  if (!own) throw new Error("No matter");
+  const municipality = own.municipality_id;
+  // The UI cursor advances both lists, but one may have ended several pages
+  // earlier. PostgREST rejects range(25,49) on 13 rows with a 416, losing
+  // the *other* list as well. These exact counts live only for this case.
+  const counts = new Map<string, number>();
+  async function pairedPage(key: string, offset: number, query: Parameters<typeof result>[0]) {
+    const count = counts.get(key);
+    if (offset > 0 && count !== undefined && offset >= count) return { data: [], count };
+    const r = await result(query);
+    if (typeof r.count === "number") counts.set(key, r.count);
+    return r;
+  }
+  function scopedMeetings() {
+    return db
+      .from("meetings")
+      .select("id,title,type,meeting_date,has_minutes,has_transcript", { count: "exact" })
+      .eq("municipality_id", municipality);
+  }
+  async function meetingId(value: unknown, body?: unknown) {
+    if (typeof value !== "string" || !value.includes("-")) return parseId(value, "meeting");
+    let query = scopedMeetings().eq("meeting_date", date(value));
+    if (body) query = query.ilike("title", "%" + String(body).replace(/[\\%_]/g, "\\$&") + "%");
+    const { data } = await result(query.limit(2));
+    if (data.length !== 1) throw new Error("Ambiguous or unavailable meeting; look up a meeting ref instead");
+    return data[0].id;
+  }
+  async function search(args: Record<string, unknown>, history = false) {
+    const raw = String((history ? args.identifier : args.query) ?? "").trim();
+    if (!raw || raw.length > 250) throw new Error("Use a specific search of 1–250 characters");
+    const q = history ? raw.replace(/^(bylaw|file|address|name)\s+(?:no\.?\s*)?/i, "") : raw;
+    const subset =
+      Array.isArray(args.kinds) && args.kinds.length
+        ? args.kinds
+        : history
+          ? ["minutes", "motions", "items", "bylaws"]
+          : kinds.map((k) => k[0]);
+    if (!/[\p{L}\p{N}]/u.test(q) || !subset.every((s) => kinds.some((k) => s === k[0])))
+      throw new Error("Unknown search kind or missing keywords");
+    // Internal prefetch only, not an arbitrary meeting selector in the model schema.
+    const filed = args.filedMeetings;
+    if (
+      filed !== undefined &&
+      (!Array.isArray(filed) ||
+        !filed.length ||
+        filed.length > 100 ||
+        filed.some((n) => !Number.isSafeInteger(n) || n < 1) ||
+        subset.length !== 1 ||
+        subset[0] !== "transcript")
+    )
+      throw new Error("Expected filed transcript meetings");
+    const size = filed ? 4 : SIZE;
+    const meeting = args.meeting ? await meetingId(args.meeting, args.body) : null;
+    const offset = cursor(args.cursor);
+    const hits: RecordHit[] = [];
+    const totals: Record<string, number> = {};
+    const cap = filed ? size : 200;
+    await Promise.all(
+      kinds
+        .filter((k) => subset.includes(k[0]))
+        .map(async ([kind, table, fields, col, rel, meetingCol]) => {
+          if (kind === "sources") {
+            if (args.meeting) return;
+            const words = q.match(/[a-z0-9.-]+/gi) ?? [];
+            if (!words.length) return;
+            let query = db
+              .from("sources")
+              .select("id,headline,content_text,quote,happened_on", { count: "exact" })
+              .eq("hidden", false)
+              .eq("municipality_id", municipality);
+            for (const w of words)
+              query = query.or("headline.ilike.*" + w + "*,content_text.ilike.*" + w + "*,quote.ilike.*" + w + "*");
+            if (args.from) query = query.gte("happened_on", date(args.from));
+            if (args.to) query = query.lte("happened_on", date(args.to));
+            const r = await result(query.order("id").range(0, cap - 1));
+            totals[kind] = r.count ?? r.data.length;
+            hits.push(
+              ...r.data.map((s: any) => ({
+                ref: "source:" + s.id,
+                kind,
+                date: s.happened_on,
+                title: s.headline,
+                preview: String(s.quote ?? s.content_text ?? "").slice(0, 500),
+              })),
+            );
+            return;
+          }
+          if (args.meeting && !meetingCol) return;
+          if ((args.from || args.to) && !meetingCol) return;
+          let query: any = db
+            .from(table as string)
+            .select(fields as string, { count: "exact" })
+            .eq(rel ? rel + ".municipality_id" : "municipality_id", municipality);
+          if (kind === "minutes") query = query.ilike("documents.category", "%minut%");
+          if (kind === "reports") query = query.not("documents.category", "ilike", "%minut%");
+          if (meeting) query = query.eq(meetingCol, meeting);
+          if (filed) query = query.in("meeting_id", filed);
+          if (args.from) query = query.gte(rel + ".meeting_date", date(args.from));
+          if (args.to) query = query.lte(rel + ".meeting_date", date(args.to));
+          // Identifier search preserves punctuation; literal ILIKE uses escaped wildcards.
+          const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
+          if (kind === "bylaws") query = /^\d+$/.test(q) ? query.eq("bylaw_number", q) : query.ilike("title", pattern);
+          else query = query.textSearch("text_search", q, { type: "plain", config: "english" });
+          const r = await result(
+            (kind === "annual_reports" ? query.order("report_id").order("page") : query.order("id")).range(0, cap - 1),
+          );
+          totals[kind] = r.count ?? r.data.length;
+          for (const row of r.data as any[]) {
+            const doc = one(row.documents),
+              m = one(doc?.meetings ?? row.meetings);
+            const report = one(row.public_reports);
+            const value = String(row[col] ?? "");
+            // Exact numeric/file boundaries for identifier matches within a record.
+            if (
+              history &&
+              !new RegExp(
+                "(^|[^a-z0-9])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+") + "($|[^a-z0-9])",
+                "i",
+              ).test([row.section_title, row.title, value, row.bylaw_number].join(" "))
+            )
+              continue;
+            const at = Math.max(0, value.toLowerCase().indexOf(q.toLowerCase()) - 100);
+            const ref =
+              kind === "minutes" || kind === "reports"
+                ? "section:" + row.id
+                : kind === "motions"
+                  ? "motion:" + row.id
+                  : kind === "items"
+                    ? "item:" + row.id
+                    : kind === "transcript"
+                      ? "transcript:" + row.meeting_id + ":" + row.start_time
+                      : kind === "annual_reports"
+                        ? "report:" + row.report_id + ":" + row.page
+                        : "bylaw:" + row.id;
+            hits.push({
+              ref,
+              kind,
+              date: m?.meeting_date ?? (report?.year ? String(report.year) : null),
+              title: row.title ?? row.section_title ?? doc?.title ?? report?.title ?? row.result ?? kind,
+              preview: value.slice(at, at + (history ? 500 : 240)),
+              ...(history && args.includeMotionText === true && kind === "motions"
+                ? { motionText: value, result: row.result }
+                : {}),
+              ...(doc?.id ? { document_ref: "document:" + doc.id } : {}),
+              ...{
+                meeting: row.meeting_id
+                  ? "meeting:" + row.meeting_id
+                  : doc?.meeting_id
+                    ? "meeting:" + doc.meeting_id
+                    : null,
+                topic: row.matter_id ? "topic:" + row.matter_id : null,
+                item: row.agenda_item_id ? "item:" + row.agenda_item_id : null,
+              },
+            });
+          }
+        }),
+    );
+    const ordered = history
+      ? hits.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref))
+      : rankRecordHits(hits, q);
+    return {
+      rows: ordered.slice(offset, offset + size),
+      ...meta(offset, size, ordered.length),
+      totals,
+      totalCandidates: Object.values(totals).reduce((a, b) => a + b, 0),
+      incomplete: Object.values(totals).some((n) => n > cap),
+      note: filed
+        ? "Transcript leads in linked meetings only; read the discussion before drawing conclusions. Speaker names are automatic, not proof of identity."
+        : "Totals are server candidates; exact history filters and ranking apply to up to 200 candidates per kind. Narrow by meeting/date/identifier if incomplete. Matches are leads, not established identity.",
+    };
+  }
+  return {
+    async call(name: string, args: Record<string, unknown>) {
+      const offset = cursor(args.cursor);
+      if (name === "search" || name === "history") return { tool: name, ...(await search(args, name === "history")) };
+      if (name === "meetings") {
+        let query = scopedMeetings().gte("meeting_date", date(args.from)).lte("meeting_date", date(args.to));
+        if (args.body) query = query.ilike("title", "%" + String(args.body).replace(/[\\%_]/g, "\\$&") + "%");
+        const r = await result(
+          query
+            .order("meeting_date")
+            .order("id")
+            .range(offset, offset + SIZE - 1),
+        );
+        return {
+          tool: name,
+          rows: r.data.map((m: any) => ({ ...m, ref: "meeting:" + m.id })),
+          ...meta(offset, SIZE, r.count ?? r.data.length),
+        };
+      }
+      if (name === "topic") {
+        const id = parseId(args.topic ?? "topic:" + matterId, "topic");
+        const { data: t } = await result(
+          db
+            .from("matters")
+            .select("id,title,identifier,first_seen,last_seen,bylaw_id")
+            .eq("id", id)
+            .eq("municipality_id", municipality)
+            .is("merged_into", null)
+            .is("meta->>hidden", null)
+            .maybeSingle(),
+        );
+        if (!t) throw new Error("No such public topic");
+        const [items, links] = await Promise.all([
+          pairedPage(
+            "topic-items:" + id,
+            offset,
+            db
+              .from("agenda_items")
+              .select("id,meeting_id,title,meetings!inner(meeting_date,title)", { count: "exact" })
+              .eq("matter_id", id)
+              .eq("meetings.municipality_id", municipality)
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          ),
+          pairedPage(
+            "topic-links:" + id,
+            offset,
+            db
+              .from("matter_links")
+              .select("agenda_item_id,related_matter_id,kind", { count: "exact" })
+              .eq("matter_id", id)
+              .eq("hidden", false)
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          ),
+        ]);
+        return {
+          tool: name,
+          ref: "topic:" + id,
+          topic: t,
+          bylaw_ref: t.bylaw_id ? "bylaw:" + t.bylaw_id : null,
+          rows: items.data.map((i: any) => ({
+            ...i,
+            ref: "item:" + i.id,
+            meeting: "meeting:" + i.meeting_id,
+            date: one(i.meetings)?.meeting_date,
+          })),
+          links: links.data.map((l: any) => ({
+            ...l,
+            ref: l.agenda_item_id ? "item:" + l.agenda_item_id : "topic:" + l.related_matter_id,
+          })),
+          totals: { items: items.count, links: links.count },
+          ...meta(offset, SIZE, Math.max(items.count ?? 0, links.count ?? 0)),
+        };
+      }
+      if (name === "meeting_outline") {
+        const id = await meetingId(args.meeting, args.body);
+        const { data: m } = await result(scopedMeetings().eq("id", id).maybeSingle());
+        if (!m) throw new Error("Meeting not found");
+        const [items, sections] = await Promise.all([
+          pairedPage(
+            "meeting-items:" + id,
+            offset,
+            db
+              .from("agenda_items")
+              .select("id,item_order,title,matter_id,motions(count)", { count: "exact" })
+              .eq("meeting_id", id)
+              .order("item_order")
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          ),
+          pairedPage(
+            "meeting-sections:" + id,
+            offset,
+            db
+              .from("document_sections")
+              .select("id,document_id,section_title,documents!inner(title,meeting_id,category)", { count: "exact" })
+              .eq("documents.meeting_id", id)
+              .eq("municipality_id", municipality)
+              .ilike("documents.category", "%minut%")
+              .is("agenda_item_id", null)
+              .order("document_id")
+              .order("section_order")
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          ),
+        ]);
+        return {
+          tool: name,
+          ref: "meeting:" + id,
+          minutes_ref: "minutes:" + id,
+          meeting: m,
+          rows: items.data.map((i: any) => ({
+            ...i,
+            ref: "item:" + i.id,
+            topic: i.matter_id ? "topic:" + i.matter_id : null,
+          })),
+          unattached: sections.data.map((s: any) => ({
+            ...s,
+            ref: "section:" + s.id,
+            document_ref: "document:" + s.document_id,
+          })),
+          totals: { items: items.count, unattached: sections.count },
+          ...meta(offset, SIZE, Math.max(items.count ?? 0, sections.count ?? 0)),
+        };
+      }
+      if (name === "read") {
+        const ref = String(args.ref ?? "");
+        if (
+          args.part &&
+          (!ref.startsWith("item:") || !["motions", "minutes", "reports", "transcript"].includes(String(args.part)))
+        )
+          throw new Error("Invalid item part");
+        if (ref.startsWith("bylaw:")) {
+          // The legacy compact bylaw reader cuts the original at 6,000 characters. Investigators
+          // must be able to follow the cursor right through the dates and signatures at the end.
+          const { data: b } = await result(
+            db
+              .from("bylaws")
+              .select("id,title,bylaw_number,full_text")
+              .eq("municipality_id", municipality)
+              .eq("id", parseId(ref, "bylaw"))
+              .maybeSingle(),
+          );
+          if (!b) throw new Error("Bylaw outside public civic scope");
+          return { tool: name, title: b.title, number: b.bylaw_number, ...pageText(ref, b.full_text ?? "", offset) };
+        }
+        if (
+          !/^(?:item|motion|section|minutes|document|bylaw|source):\d+$|^report:\d+:\d+$|^transcript:\d+(?::\d+(?:\.\d+)?|@\d+(?:\.\d+)?-\d+(?:\.\d+)?)$/.test(
+            ref,
+          )
+        )
+          throw new Error("Invalid record ref");
+        let text = "";
+        if (ref.startsWith("minutes:") || ref.startsWith("document:")) {
+          const id = Number(ref.split(":")[1]);
+          let q = db
+            .from("document_sections")
+            .select("id,document_id,section_title,section_text,documents!inner(title,meeting_id,category)", {
+              count: "exact",
+            })
+            .eq("municipality_id", municipality);
+          q = ref.startsWith("minutes:")
+            ? q.eq("documents.meeting_id", id).ilike("documents.category", "%minut%")
+            : q.eq("document_id", id);
+          const r = await result(q.order("document_id").order("section_order").order("id").range(offset, offset));
+          return {
+            tool: name,
+            ref,
+            ...sectionPage(r.data[0]),
+            ...meta(offset, 1, r.count ?? 0),
+            unit: "sections",
+          };
+        }
+        if (ref.startsWith("transcript:") && ref.includes("@")) {
+          const [mid, start, end] = ref.match(/\d+(?:\.\d+)?/g)!.map(Number);
+          if (!(await result(scopedMeetings().eq("id", mid).maybeSingle())).data)
+            throw new Error("Meeting outside public civic scope");
+          if (end <= start || end - start > 21600) throw new Error("Invalid transcript window");
+          const r = await result(
+            db
+              .from("transcript_segments")
+              .select("start_time,end_time,speaker_name,text_content", { count: "exact" })
+              .eq("meeting_id", mid)
+              .gte("start_time", start)
+              .lte("start_time", end)
+              .order("start_time")
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          );
+          return {
+            tool: name,
+            ref,
+            note: "Speaker names are automatic; verify identity separately. Speech is not a formal vote.",
+            text: r.data.map((s: any) => s.start_time + " " + s.speaker_name + ": " + s.text_content).join("\n"),
+            ...meta(offset, SIZE, r.count ?? 0),
+            unit: "segments",
+          };
+        }
+        // Legacy ref reader returns whole record; character paging retains every byte.
+        const [kind, id] = ref.split(":");
+        const table =
+          kind === "item"
+            ? "agenda_items"
+            : kind === "motion"
+              ? "motions"
+              : kind === "section"
+                ? "document_sections"
+                : kind === "report"
+                  ? "public_reports"
+                  : kind === "bylaw"
+                    ? "bylaws"
+                    : kind === "source"
+                      ? "sources"
+                      : "meetings";
+        const relation = kind === "item" || kind === "motion" ? "meetings!inner(municipality_id)" : "municipality_id";
+        let scope = db
+          .from(table)
+          .select("id," + relation)
+          .eq("id", Number(id))
+          .eq(kind === "item" || kind === "motion" ? "meetings.municipality_id" : "municipality_id", municipality);
+        if (kind === "source") scope = scope.eq("hidden", false);
+        if (!(await result(scope.maybeSingle())).data) throw new Error("Record outside public civic scope");
+        if (kind === "item") {
+          const { data: i } = await result(
+            db
+              .from("agenda_items")
+              .select(
+                "meeting_id,item_order,title,discussion_start_time,discussion_end_time,meetings!inner(meeting_date,title),motions(id)",
+              )
+              .eq("id", Number(id))
+              .eq("meetings.municipality_id", municipality)
+              .single(),
+          );
+          const heading = {
+            meeting: "meeting:" + i.meeting_id,
+            title: i.title,
+            date: one(i.meetings)?.meeting_date,
+            body: one(i.meetings)?.title,
+            motions: i.motions?.map((m: any) => ({ ref: "motion:" + m.id })),
+            transcript_ref:
+              i.discussion_start_time != null ? "transcript:" + i.meeting_id + ":" + i.discussion_start_time : null,
+            transcript_window_ref:
+              i.discussion_start_time != null && i.discussion_end_time > i.discussion_start_time
+                ? "transcript:" + i.meeting_id + "@" + i.discussion_start_time + "-" + i.discussion_end_time
+                : null,
+          };
+          const [before, after] = await Promise.all([
+            result(
+              db
+                .from("agenda_items")
+                .select("id")
+                .eq("meeting_id", i.meeting_id)
+                .lt("item_order", i.item_order)
+                .order("item_order", { ascending: false })
+                .limit(1),
+            ),
+            result(
+              db
+                .from("agenda_items")
+                .select("id")
+                .eq("meeting_id", i.meeting_id)
+                .gt("item_order", i.item_order)
+                .order("item_order")
+                .limit(1),
+            ),
+          ]);
+          if (args.part === "motions") {
+            const r = await result(
+              db.from("motions").select("id,text_content,result").eq("agenda_item_id", Number(id)).order("id"),
+            );
+            text = r.data
+              .map(
+                (m: any) =>
+                  "MOTION motion:" + m.id + ": " + m.text_content + " | RESULT: " + (m.result || "not recorded"),
+              )
+              .join("\n");
+          } else if (args.part === "minutes" || args.part === "reports") {
+            let q = db
+              .from("document_sections")
+              .select("id,document_id,section_title,section_text,documents!inner(category)", { count: "exact" })
+              .eq("agenda_item_id", Number(id));
+            q =
+              args.part === "minutes"
+                ? q.ilike("documents.category", "%minut%")
+                : q.not("documents.category", "ilike", "%minut%");
+            const r = await result(
+              q
+                .eq("municipality_id", municipality)
+                .order("document_id")
+                .order("section_order")
+                .order("id")
+                .range(offset, offset),
+            );
+            return {
+              tool: name,
+              ref,
+              ...heading,
+              ...sectionPage(r.data[0]),
+              ...meta(offset, 1, r.count ?? 0),
+              unit: "sections",
+              before: before.data[0] ? "item:" + before.data[0].id : null,
+              after: after.data[0] ? "item:" + after.data[0].id : null,
+            };
+          } else if (args.part === "transcript") {
+            text = heading.transcript_ref ? await readRecord(db, heading.transcript_ref) : "";
+          } else text = await readRecord(db, ref);
+          return {
+            tool: name,
+            ...heading,
+            ...pageText(ref, text, offset),
+            before: before.data[0] ? "item:" + before.data[0].id : null,
+            after: after.data[0] ? "item:" + after.data[0].id : null,
+          };
+        }
+        text = await readRecord(db, ref);
+        return { tool: name, ...pageText(ref, text, offset) };
+      }
+      throw new Error("Unknown record tool");
+    },
+  };
+}

@@ -66,3 +66,24 @@ it("does not report a finished queue when the public inventory fails", async () 
   vi.mocked(sitemapEntries).mockRejectedValue(new Error("inventory unavailable"));
   await expect(precheckState(database([checked("/matters/current")]))).rejects.toThrow("inventory unavailable");
 });
+
+it("starts a local missing-entry search before a bulk Studio check, without duplicating a running search", async () => {
+  const { runPrecheckQueue } = await import("~/services/page-precheck.server");
+  for (const active of [false, true]) {
+    const inserted: any[] = [];
+    const db = { from: (table: string) => {
+      const query: any = {
+        select: () => query, eq: () => query, not: () => query, order: () => query, limit: () => query,
+        maybeSingle: async () => ({ data: table === "pipeline_jobs" ? (active ? { status: "running" } : null) : { id: 42 } }),
+        insert: async (value: any) => { inserted.push(value); return { error: null }; },
+        update: () => query,
+        then: (resolve: any) => resolve({ data: [{ path: "/matters/example" }] }),
+      };
+      return query;
+    }};
+    const result = await runPrecheckQueue(db as any, "https://openlangford.ca", true);
+    expect(result.failed).toBe(0);
+    expect(inserted.map(x => x.job_type)).toEqual(active ? ["check_page"] : ["find_matter_links", "check_page"]);
+    if (!active) expect(inserted[0]).toMatchObject({ requested_by: null, priority: 0, args: { matter_id: 42, local_only: true } });
+  }
+});

@@ -23,13 +23,15 @@ def database():
     query(connection, 'SET search_path='+schema)
     query(connection, 'CREATE TABLE organizations(id int primary key,classification text)')
     query(connection, 'CREATE TABLE people(id int primary key,name text)')
+    query(connection, 'CREATE TABLE memberships(person_id int,organization_id int,start_date date)')
     query(connection, '''CREATE TABLE meetings(id int primary key,title text,type text,meeting_date date,
         archive_path text,minutes_url text,meta jsonb,updated_at timestamptz,organization_id int,municipality_id int)''')
     query(connection, '''CREATE TABLE agenda_items(id serial primary key,meeting_id int REFERENCES meetings(id),
-        item_order text,title text,category text,slug text)''')
+        item_order text,title text,category text,slug text,meta jsonb,matter_id int)''')
+    query(connection, 'CREATE TABLE matters(id int primary key,municipality_id int,identifier text)')
     query(connection, '''CREATE TABLE motions(id serial primary key,meeting_id int REFERENCES meetings(id),
         agenda_item_id int REFERENCES agenda_items(id),text_content text,result text,mover text,seconder text,
-        mover_id int,seconder_id int,meta jsonb)''')
+        mover_id int,seconder_id int,meta jsonb,disposition text)''')
     query(connection, 'CREATE TABLE votes(id serial primary key,motion_id int REFERENCES motions(id),vote text)')
     query(connection, "INSERT INTO organizations VALUES(1,'Council')")
     for person in PEOPLE:
@@ -231,3 +233,33 @@ def test_ordinary_manifest_never_blocks_vote_writers(database,tmp_path):
         assert query(writer,'SELECT COUNT(*) n FROM votes')[0]['n']==1
     finally:
         writer.rollback();writer.close()
+
+
+def test_source_only_missing_bylaw_applies_once_with_exact_matter(database, tmp_path):
+    from ingestion.ballot_fixture import TEXT
+    from pipeline.ingestion.official_ballots import load_official_minutes
+    context = official_context(tmp_path)
+    path = tmp_path / context['source']['source_file']
+    html = path.read_text().replace(
+        '<span class="AgendaItemCounter">1.</span><span class="AgendaItemTitle">CALL TO ORDER</span>',
+        '<span class="AgendaItemCounter">12.</span><span class="AgendaItemTitle">BYLAWS</span></div>'
+        '<div class="AgendaItemTitleRow"><span class="AgendaItemCounter">12.14</span>'
+        '<span class="AgendaItemTitle">BYLAW NO. 2074</span>'
+    ).replace(TEXT, 'THAT Council adopt Bylaw No. 2074.')
+    path.write_text(html)
+    source = load_official_minutes(context['meeting'], root=tmp_path, people=PEOPLE, cache_dir=tmp_path/'cache')
+    query(database, "INSERT INTO matters VALUES(10,1,'Bylaw 2074')")
+    query(database, "INSERT INTO agenda_items(meeting_id,item_order,title,matter_id) VALUES(77,'9.5','Road Closure Bylaw 2074',10)")
+    meeting, motions, items = read_meeting(database, 77, 1)
+    plan = plan_meeting(meeting, motions, items, source)
+    assert plan['new_motions'][0]['minutes_parent']['item_order'] == '12.14'
+    manifest = {'version': 1, 'municipality_id': 1,
+                'people_sha256': digest(query(database, 'SELECT id,name FROM people ORDER BY id')),
+                'meetings': [plan]}
+    result = apply_manifest(database, manifest, lambda: deepcopy(manifest), tmp_path)
+    assert result['status'] == 'applied'
+    row, = query(database, "SELECT a.item_order,a.matter_id,m.text_content,m.disposition,m.result FROM agenda_items a JOIN motions m ON m.agenda_item_id=a.id")
+    assert row == {'item_order': '12.14', 'matter_id': 10, 'text_content': 'THAT Council adopt Bylaw No. 2074.',
+                   'disposition': 'Substantive', 'result': 'CARRIED'}
+    assert apply_manifest(database, manifest, lambda: deepcopy(manifest), tmp_path)['status'] == 'already_applied'
+    assert query(database, "SELECT * FROM votes") == []

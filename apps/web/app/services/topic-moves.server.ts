@@ -70,7 +70,7 @@ export function identifierBylaws(raw: string | null | undefined): Set<string> {
 }
 
 export function lifecycleEvidence(matter: { identifier?: string | null; title?: string | null }, motion: any) {
-  if (!["CARRIED", "PASSED", "ADOPTED"].includes(String(motion.result || "").trim().toUpperCase())) return null;
+  if (!["CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"].includes(String(motion.result || "").trim().toUpperCase())) return null;
   if (["procedural", "amended", "amendment"].includes(String(motion.disposition || "").toLowerCase())) return null;
   let identifiers = identifierBylaws(matter.identifier);
   if (!identifiers.size) identifiers = bylawIdentifiers(matter.title);
@@ -82,7 +82,7 @@ export function lifecycleEvidence(matter: { identifier?: string | null; title?: 
   let status: string | null = null;
   const clauses: any[] = [];
   for (const clause of text.split(/;|\bAND THAT\b/i)) {
-    const action = clause.match(/\bCouncil\s+(adopt|repeal)\s+([\s\S]+)/i);
+    const action = clause.match(/(?:\bCouncil|\bTHATCouncil)\s+(adopt|repeal)\s+([\s\S]+)/i);
     if (!action) continue;
     const verb = action[1];
     const directObject = action[2].split(/\b(?:and (?:further )?that|and direct|and authorize|and approve)\b/i)[0];

@@ -6,6 +6,7 @@ describe("lifecycleEvidence", () => {
   const topic = { title: "Amenity Cost Charge", identifier: "Bylaw 2275" };
   it.each([
     ["THAT Council adopt Bylaw No. 2275.", "CARRIED", "Adopted"],
+    ["THATCouncil adopt Bylaw No. 2275.", "CARRIED UNANIMOUSLY", "Adopted"],
     ["THAT Council adopt Bylaw No. 2275.", "DEFEATED", null],
     ["THAT Council give third reading to Bylaw No. 2275.", "CARRIED", null],
     ["THAT Committee recommend that Council adopt Bylaw No. 2275.", "CARRIED", null],

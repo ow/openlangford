@@ -115,6 +115,14 @@ def matter_identifiers(matter: dict) -> set[str]:
     return identifiers
 
 
+# Explicit planning prefixes; the older Z-10-14/RZ-01-11 format coexists
+# with Z17-0042, DVP 26-0001 and modern four-digit application sequences.
+PLANNING_FILE = re.compile(
+    r"\b(TUP|DVP|DP|Z|RZ|OCP|ALR|LLP|REZ|SUB)[ -]?(\d{2})-(\d{2,5}[A-Z]?)\b",
+    re.IGNORECASE,
+)
+
+
 def normalize_identifier(raw: str) -> str:
     """Normalize an identifier to a canonical short form.
 
@@ -137,9 +145,9 @@ def normalize_identifier(raw: str) -> str:
         return f"Bylaw {m.group(1)}"
 
     # Langford file numbers: "TUP16-0006 (Renewal)", "DVP 26-0001 - 2899 Sooke Lake Rd"
-    m = re.match(r"(?:Planning\s+)?(TUP|DVP|DP|Z|OCP|ALR|LLP|REZ|SUB)\s?(\d{2})-(\d{4})\b", text, re.IGNORECASE)
+    m = PLANNING_FILE.match(re.sub(r"^(?:Planning|File(?: No\.?)?)\s+", "", text, flags=re.I))
     if m:
-        return f"{m.group(1).upper()} {m.group(2)}-{m.group(3)}"
+        return f"{m.group(1).upper()} {m.group(2)}-{m.group(3).upper()}"
 
     # Rezoning: various forms -> "REZ YYYY-NN"
     m = re.match(

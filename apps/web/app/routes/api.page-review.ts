@@ -8,10 +8,10 @@ import { STUDIO_MODEL } from "../services/ai/providers/studio.server";
 import { requireModerator } from "../lib/auth.server";
 import { adminRead, privateAdminHeaders } from "../lib/admin-read.server";
 import { getSupabaseAdminClient } from "../lib/supabase.server";
-import { clearPageReview, getPageReview, reviewPath, setInternalNote, setPageReview } from "../services/page-reviews.server";
+import { COVERAGE_ACK_REQUIRED, clearPageReview, getPageReview, reviewPath, setInternalNote, setPageReview } from "../services/page-reviews.server";
 import { addEditorIssue, checkPage, rateAllFlags, rateFlag, resolveFlags, setFlagNote } from "../services/page-check.server";
 import { fixPage } from "../services/page-fix.server";
-import { unresolvedFlags } from "../lib/page-review-types";
+import { coverageAcknowledged, unresolvedFlags } from "../lib/page-review-types";
 import {
   agreeSuggestion, decideSuggestion, latestFindJob, listSuggestions, matterForPath, removableKey, removeEntry, requestFindMissing,
 } from "../services/page-links.server";
@@ -263,18 +263,14 @@ async function handleAction(request: Request, context: Route.ActionArgs["context
     } else if (intent === "clear") await clearPageReview(supabase, path);
     else if (intent === "reviewed") {
       const current = await getPageReview(supabase, path);
-      // Confirming the agent's fix with flags it couldn't finish (waiting on records, say): staff set them aside.
-      if (form.get("set_aside") === "1" && current?.status === "fixed") {
-        const flags = current.ai_flags || [];
-        for (const [index, flag] of flags.entries()) {
-          if (unresolvedFlags([flag]).length) await resolveFlags(supabase, path, { index }, user.id);
-        }
-      }
-      const open = unresolvedFlags((await getPageReview(supabase, path))?.ai_flags);
-      if (open.length) {
+      const coverageAck = String(form.get("coverage_ack") || "");
+      if (!coverageAcknowledged(path, current, coverageAck)) return bad(COVERAGE_ACK_REQUIRED);
+      const setAside = form.get("set_aside") === "1";
+      const open = unresolvedFlags(current?.ai_flags);
+      if (open.length && !(setAside && current?.status === "fixed" && open.every(f => f.verdict === "agree"))) {
         return bad(`${open.length} ${open.length === 1 ? "flag is" : "flags are"} still open. Rate each one, and fix or mark handled the ones you agree with.`);
       }
-      await setPageReview(supabase, { path, status: "reviewed", userId: user.id, title: String(form.get("title") || "") || null, note: null });
+      await setPageReview(supabase, { path, status: "reviewed", coverageAck, setAside, userId: user.id, title: String(form.get("title") || "") || null, note: null });
     } else {
       // Needs work: the fix agent starts on the server now; the bar shows "Fixing…" until it's done.
       await setPageReview(supabase, {

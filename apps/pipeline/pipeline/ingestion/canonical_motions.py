@@ -189,6 +189,44 @@ def catalog_cac_candidate(meeting):
     return named or (meeting.get('classification') in ('Committee', 'Advisory Committee') and generic)
 
 
+# A numbered Bylaws child in the minutes may have no agenda counterpart.
+# Require the heading's exact bylaw number in the formal motion itself,
+# and the printed parent heading, rather than interpreting numbered clauses.
+_BYLAW_SECTION = re.compile(r'(?im)^\s*(?:#\s*)?(\d+)\.\s+BYLAWS\s*$')
+_BYLAW_CHILD = re.compile(r'(?im)^[ \t]*(?:#+[ \t]*)?(\d+)\.(\d+)[ \t]+(BYLAW|BYlJ\^W)[ \t]+(?:NO\.?[ \t]*)?(\d{2,5})\b[^\r\n]*$')
+
+
+def minutes_bylaw_heading(source, block):
+    """A narrowly proved minutes-only item identity, not a guessed agenda number."""
+    text = source.get('text', '')
+    start = block['source_offset']
+    headings = list(_BYLAW_CHILD.finditer(text, 0, start))
+    if not headings:
+        return None
+    heading = headings[-1]
+    # Do not reach past a previous motion/outcome; another item's number may
+    # otherwise accidentally identify this decision.
+    for other in source.get('blocks', []):
+        if heading.end() < other['source_offset'] < start:
+            return None
+    sections = [h for h in _BYLAW_SECTION.finditer(text, 0, heading.start()) if h[1] == heading[1]]
+    if not sections or heading.end() < start - 800:
+        return None
+    number = heading[4]
+    # The exact number cross-check also allows the known OCR heading
+    # BYlJ^W, while retaining the raw printed quote as source evidence.
+    if not re.search(rf'\bBylaw\s+(?:No\.?\s*)?{number}\b', block['motion_text'], re.I):
+        return None
+    name = f'Bylaw No. {number}'
+    return {
+        'item_order': f'{heading[1]}.{heading[2]}', 'title': name, 'category': 'Bylaw',
+        'matter_identifier': f'Bylaw {number}',
+        '_minutes_bylaw_heading': {'heading_quote': heading[0].strip(), 'source_offset': heading.start(),
+                                   'source_sha256': source['source_sha256']},
+        '_unverified_motion_proposals': [], 'motions': [], '_new_minutes_bylaw_item': True,
+    }
+
+
 def canonical_motion_plan(items, context, existing_motions):
     """Plan unique exact legacy bindings; leave uncertain history untouched.
 
@@ -245,7 +283,35 @@ def canonical_motion_plan(items, context, existing_motions):
                    or (len(source_motion_candidates(source, row['text_content'])) == 1
                        and normalize_text(row['text_content']) in source_motion_match_keys(source, block))]
         bindings.append((block, identity, choices))
-    placements = {id(block): heading_item(source, block, items) for block in blocks}
+    placements = {}
+    for block in blocks:
+        child = minutes_bylaw_heading(source, block)
+        if child:
+            order = _order_key(child['item_order'])
+            # Exact order only: an earlier consideration of the same bylaw
+            # is not this later reading/adoption. Do not overwrite conflicting
+            # printed numbers or duplicate persisted rows.
+            candidates = [item for item in items if _order_key(item.get('item_order')) == order]
+            persisted = [item for item in context.get('agenda_items', []) if _order_key(item.get('item_order')) == order]
+            matching = [row for row in candidates if re.search(rf"\b{re.escape(child['matter_identifier'].split()[-1])}\b", row.get('title', ''))]
+            if len(candidates) == len(matching) == 1 and len(persisted) <= 1 and (
+                    not persisted or re.search(rf"\b{re.escape(child['matter_identifier'].split()[-1])}\b", persisted[0].get('title', ''))):
+                matching[0]['_minutes_bylaw_heading'] = child['_minutes_bylaw_heading']
+                placements[id(block)] = (matching[0], {'method': 'minutes_bylaw_heading', **child['_minutes_bylaw_heading'], 'item_order': child['item_order']})
+                continue
+            if not candidates and not persisted:
+                items.append(child)
+                placements[id(block)] = (child, {'method': 'minutes_bylaw_heading', **child['_minutes_bylaw_heading'], 'item_order': child['item_order']})
+                continue
+            # A persisted item omitted by the model is still an actual item.
+            if not candidates and len(persisted) == 1 and re.search(rf"\b{re.escape(child['matter_identifier'].split()[-1])}\b", persisted[0].get('title', '')):
+                items.append({**persisted[0], 'motions': [], '_unverified_motion_proposals': [], '_minutes_bylaw_heading': child['_minutes_bylaw_heading']})
+                placements[id(block)] = (items[-1], {'method': 'minutes_bylaw_heading', **child['_minutes_bylaw_heading'], 'item_order': child['item_order']})
+                continue
+            placements[id(block)] = (None, None)
+            continue
+        placements[id(block)] = heading_item(source, block, items)
+
     reservations = {}
     documentary_preservations = {}
     supplemental_preservations = {}
@@ -392,7 +458,12 @@ def canonical_motion_plan(items, context, existing_motions):
         placed_item, placed_by = placements.get(id(block)) or (None, None)
         if old and old['id'] in rebound:
             enrichments = []
-        if len(enrichments) == 1:
+        if old and placed_item is not None and placed_item.get('_new_minutes_bylaw_item'):
+            placed_item, placed_by = None, None
+        if placed_by and placed_by.get('method') == 'minutes_bylaw_heading' and not old:
+            item = placed_item
+            proposal = enrichments[0][1] if len(enrichments) == 1 and enrichments[0][0] is item else {}
+        elif len(enrichments) == 1:
             item, proposal = enrichments[0]
         elif placed_item is not None:
             item, proposal = placed_item, {}
@@ -435,7 +506,7 @@ def canonical_motion_plan(items, context, existing_motions):
                   **actor_names, '_canonical_actor_ids': actor_ids,
                   '_canonical_source_motion': identity, '_existing_motion': old,
                   '_source_motion': {**block, 'anchor_method': 'canonical_native_formal_motion', 'match_score': 1.0}}
-        if placed_by and len(enrichments) != 1 and not (old and old['id'] in rebound):
+        if placed_by and (len(enrichments) != 1 or placed_by.get('method') == 'minutes_bylaw_heading') and not (old and old['id'] in rebound):
             motion['_placed_by'] = placed_by
         if old and old['id'] in rebound:
             motion['_legacy_rebind'] = rebound[old['id']]
@@ -453,7 +524,10 @@ def canonical_motion_plan(items, context, existing_motions):
             if old_identity.get('key') and old_identity['key'] != identity['key']:
                 history.append({field: old_identity.get(field) for field in ('key', 'source_sha256', 'source_file', 'source_url', 'source_format', 'source_offset', 'source_order', 'raw_motion_text', 'source_block', 'outcome_quote')})
             identity['previous_sources'] = history[-8:]
+        if item.get('_minutes_bylaw_heading') and not old:
+            motion['disposition'] = 'Substantive'
         item['motions'].append(motion)
+    items = [item for item in items if not item.get('_new_minutes_bylaw_item') or any(not motion.get('_existing_motion') for motion in item['motions'])]
     # Count unbound native outcome markers as source-coverage leads. A clerk's
     # hearing-closure vote or an unfamiliar formal delimiter is not permission
     # to manufacture a motion, but it must not disappear from the audit either.

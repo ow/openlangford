@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { reviewTrace } from "./review-trace.server";
 import { getAiRequestContext } from "./ai/usage-sink.server";
 import { getAiClient } from "./ai/index.server";
 import { renderPage } from "../lib/page-render.server";
@@ -124,6 +125,15 @@ const CheckSchema = z.object({
   })),
 });
 
+/** A rating approves this recommendation, not a problem category. Bind it to
+ * the actual instruction and evidence; new proof or wording needs a new vote. */
+export function sameRecommendation(a: PageFlag, b: Pick<PageFlag, "key" | "problem" | "excerpt" | "fix" | "research" | "reason">) {
+  return !a.setAside && a.key === b.key && a.problem === b.problem && a.excerpt === b.excerpt &&
+    (a.fix ?? null) === (b.fix ?? null) && (!!a.fix || a.reason === b.reason) &&
+    a.research?.ref === b.research?.ref && a.research?.quote === b.research?.quote &&
+    a.research?.verdict === b.research?.verdict && a.research?.verified === b.research?.verified;
+}
+
 /** Two readings of one page as one: the first reading's summary, every distinct flag (one per entry and problem), and
  * the first page-wide issue either raised. */
 /** Flags staff agreed with that aren't fixed and that a new check didn't raise again. While the entry reads as it did
@@ -134,7 +144,7 @@ const CheckSchema = z.object({
  * flag the fix agent's re-check reopened stays open until fixed, whatever a later check raises. */
 export function agreedStillOpen(prior: PageFlag[], fresh: PageFlag[], entryText: (key: string) => string | undefined = () => undefined): PageFlag[] {
   const same = (a: PageFlag, b: PageFlag) => a.key === b.key && a.problem === b.problem && a.excerpt === b.excerpt;
-  return prior.filter((p) => p.verdict === "agree" && !p.fixed && p.problem !== "editor_issue" && !fresh.some((f) => same(f, p)))
+  return prior.filter((p) => p.verdict === "agree" && !p.setAside && !p.fixed && p.problem !== "editor_issue" && !fresh.some((f) => same(f, p)))
     .map((p) => {
       // Reopened by the fix agent's own re-check: open until fixed, whatever a later check happens to raise.
       if (p.recheck && !p.recheck.holds) return p;
@@ -344,21 +354,20 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   // rated flags the new check drops are kept as history, still teaching later checks.
   const { data: prior } = await supabase.from("page_reviews").select("ai_flags, ai_rated_history").eq("path", path).maybeSingle();
   const priorFlags = ((prior?.ai_flags || []) as PageFlag[]);
-  const decidedFlag = (f: PageFlag) => f.verdict !== null || !!f.note;
-  // The same flag: same entry, same problem, and the entry reading as it did. An entry that changed since staff rated
-  // a flag on it may have a new problem of the same kind: that is a new flag, not one they agreed with (2026-11-08: a
-  // "wrong detail" about a label inherited its 👍 onto a "wrong detail" about a video time after the label was fixed).
-  const same = (a: PageFlag, b: { key: string | null; problem: string; excerpt?: string }) =>
-    a.key === b.key && a.problem === b.problem && a.excerpt === b.excerpt;
+  const decidedFlag = (f: PageFlag) => !f.setAside && (f.verdict !== null || !!f.note);
+  const same = sameRecommendation;
+  reviewTrace("coverage", { kind, entries: page.entries.length, warning: coverage.warning,
+    readerFlags: result.data.flags.length, sourceFlags: unsupported.length, relatedFlags: relatedFlags.length });
   const flags: PageFlag[] = [
     ...result.data.flags
-      .filter(f => f.key === null || byKey.has(f.key))
+      .filter(f => (f.key === null || byKey.has(f.key)) &&
+        !unsupported.some(source => source.key === f.key && source.problem === f.problem))
       .map(f => {
-        const before = priorFlags.find(p => decidedFlag(p) && same(p, f));
+        const before = priorFlags.find(p => decidedFlag(p) && same(p, { ...f, excerpt: (f.key && byKey.get(f.key)) || page.heading }));
         return { key: f.key, problem: f.problem, reason: f.reason, fix: f.fix, excerpt: (f.key && byKey.get(f.key)) || page.heading,
           verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
       }),
-    ...unsupported.filter(f => !result.data.flags.some(c => c.key === f.key && c.problem === f.problem)).map(f => {
+    ...unsupported.map(f => {
       const before = priorFlags.find(p => decidedFlag(p) && same(p, f));
       return { ...f, verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
     }),
@@ -369,7 +378,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
     // The page as a whole: a flag like the rest (rated, sent to the agent, resolved), keeping an earlier rating.
     ...(result.data.page_issue ? [(() => {
       const f = { key: null, problem: "page_issue" as const, reason: result.data.page_issue!, excerpt: page.heading };
-      const before = priorFlags.find(p => decidedFlag(p) && p.problem === "page_issue");
+      const before = priorFlags.find(p => decidedFlag(p) && same(p, { ...f, fix: result.data.page_issue }));
       return { ...f, fix: result.data.page_issue, verdict: before?.verdict ?? null, ...(before?.note ? { note: before.note } : {}), ...(before?.fixed ? { fixed: true } : {}) };
     })()] : []),
     // Staff's own issues aren't the check's to drop.
@@ -381,9 +390,14 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   flags.push(...agreedStillOpen(priorFlags, flags, (key) => byKey.get(key)));
   const dropped = priorFlags.filter(p => decidedFlag(p) && p.problem !== "editor_issue" && !flags.some(f => same(f, p)));
   const history = [...((prior?.ai_rated_history || []) as PageFlag[]), ...dropped].slice(-50);
-  const summary = coverage.warning && !flags.length
-    ? coverage.warning.split(". ").slice(1).join(". ") || "Some statements lack supporting records. Check them against the original documents."
-    : unsupported.length ? "The source check found discrepancies. See the records below." : result.data.summary;
+  const summary = result.data.summary;
+  // "Checked" names what ran, not a certification that all outcomes were found.
+  if (kind === "matters" && !coverage.warning?.startsWith("Couldn’t verify this topic:")) {
+    const n = page.entries.length;
+    coverage.warning = coverage.warning
+      ? "Coverage incomplete: " + coverage.warning
+      : "Coverage checked: " + n + (n === 1 ? " entry" : " entries") + " compared with the available records.";
+  }
   return { coverage: coverage.warning, page, flags, history, summary, page_issue: result.data.page_issue, model: result.model, guidanceVersion: guidance.version };
 }
 
@@ -405,7 +419,7 @@ export async function rateFlag(supabase: SupabaseClient, path: string, index: nu
   const { data, error } = await supabase.from("page_reviews").select("ai_flags, ai_model, ai_guidance_version").eq("path", path).maybeSingle();
   if (error || !data?.ai_flags || !Array.isArray(data.ai_flags) || !data.ai_flags[index]) throw new Error("No such flag.");
   const flags = [...(data.ai_flags as PageFlag[])];
-  flags[index] = { ...flags[index], verdict };
+  flags[index] = { ...flags[index], verdict, setAside: false };
   const saved = await supabase.from("page_reviews").update({ ai_flags: flags }).eq("path", path);
   if (saved.error) throw new Error("Could not save the rating.");
   await remember(supabase, path, [flags[index]], data, userId);
@@ -462,7 +476,7 @@ export async function setFlagNote(supabase: SupabaseClient, path: string, index:
   const flags = [...((data?.ai_flags || []) as PageFlag[])];
   if (!flags[index]) throw new Error("No such flag.");
   const text = note.trim().slice(0, 1000) || null;
-  flags[index] = { ...flags[index], note: text, ...(text ? { verdict: "agree" as const } : {}),
+  flags[index] = { ...flags[index], setAside: false, note: text, ...(text ? { verdict: "agree" as const } : {}),
     // A staff issue is its own text: editing it rewrites the issue.
     ...(flags[index].problem === "editor_issue" && text ? { reason: text } : {}) };
   const saved = await supabase.from("page_reviews").update({ ai_flags: flags }).eq("path", path);
@@ -473,6 +487,7 @@ export async function setFlagNote(supabase: SupabaseClient, path: string, index:
 /** Every staff decision on a check's flag becomes (or updates) a permanent example the check learns from. */
 async function remember(supabase: SupabaseClient, path: string, flags: PageFlag[], row: any, userId?: string) {
   for (const flag of flags) {
+    if (flag.setAside || flag.research?.verified === false) continue;
     await recordExample(supabase, { path, kind: reviewKind(path), flag, userId, model: row?.ai_model, guidanceVersion: row?.ai_guidance_version });
   }
 }

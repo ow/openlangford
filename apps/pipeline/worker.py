@@ -702,7 +702,7 @@ def run_job(supabase, job: dict):
             "diarized_folders": sorted(diarized),
         }
 
-    if job_type == "check_page":
+    if job_type in ("check_page", "investigate_matter"):
         from pipeline.ai.page_check import run
         return run(job)
 
@@ -716,7 +716,8 @@ def run_job(supabase, job: dict):
         # "Find missing" from the page review bar: suggestions for staff, never published unseen.
         from pipeline.ingestion.matter_names import suggest_links
 
-        return suggest_links(int(args["matter_id"]))
+        return suggest_links(int(args["matter_id"]), local_only=bool(
+            args.get("local_only") or os.getenv("STAFF_GLIMMER_MODEL")))
 
     if job_type == "property_lead":
         # Check pressed on an address page whose lead is missing or older than its links: write it now.

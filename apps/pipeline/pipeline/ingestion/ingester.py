@@ -31,6 +31,8 @@ from pipeline.paths import BASE_DIR
 # document_chunker kept as fallback — imported dynamically in document_extractor.py
 from pipeline.ingestion.matter_matching import (
     MatterMatcher,
+    PLANNING_FILE,
+    normalize_identifier,
     detect_entity_cluster,
     is_matter_eligible,
     is_valid_matter_identifier,
@@ -635,7 +637,7 @@ class MeetingIngester:
                 if match.start() >= amend_idx:
                     return f"Bylaw {match.group(1)}"
 
-        # 2. General patterns
+        # 2. General patterns (bylaws first, then planning file numbers).
         patterns = [
             r"(Bylaw\s+(?:No\.?\s*)?\d+(?:-\d+)?)",
             r"((?:Rezoning|REZ)\s+(?:Application\s+)?(?:No\.?\s*)?\d{4}[\-\/]\d{2})",
@@ -655,7 +657,8 @@ class MeetingIngester:
                     if num_match:
                         return f"Bylaw {num_match.group(0)}"
                 return val
-        return None
+        planning = PLANNING_FILE.search(text)
+        return normalize_identifier(planning.group()) if planning else None
 
     def map_type_to_org(self, m_type, title=None):
         """Maps a meeting_type enum value to the official Organization name."""
@@ -2309,7 +2312,7 @@ class MeetingIngester:
         if canonical_enabled:
             if not valid_inventory(initial_claim_inventory, meeting_id):
                 raise RuntimeError("Complete current motion claims required before source writes")
-            refined["items"], canonical_report = canonical_motion_plan(refined.get("items", []), ballot_context, existing_motions)
+            refined["items"], canonical_report = canonical_motion_plan(refined.get("items", []), {**ballot_context, "agenda_items": existing_items}, existing_motions)
             if canonical_report["status"] != "source_authoritative":
                 # A worker must retry missing/invalid official documents rather
                 # than report an AI-only motion ingestion as complete.
@@ -2368,7 +2371,7 @@ class MeetingIngester:
                     # Each old motion retains its own original parent below;
                     # no cached agenda rewrite is needed to process its proof.
                     retained_item = next((old for old in existing_items if old["id"] == old_parents[0]), None)
-                if not retained_item:
+                if not retained_item and not item.get("_minutes_bylaw_heading"):
                     # A genuinely new source motion needs a parent, but a
                     # cached AI agenda title is not proof of a new agenda item.
                     item = {"item_order": "official-recorded-motions", "title": "Official recorded motions", "category": "procedural", "motions": item["motions"]}
@@ -2468,6 +2471,7 @@ class MeetingIngester:
                 "funding_source": item.get("funding_source"),
                 "keywords": tags,
                 "meta": {"key_quotes": item.get("key_quotes"),
+                         **({"minutes_heading": item["_minutes_bylaw_heading"]} if item.get("_minutes_bylaw_heading") else {}),
                          **({"agenda_sources": item_sources} if item_sources is not None else {}),
                          **({"matter_match": self.last_matter_match} if matter_id and getattr(self, "last_matter_match", None) else {}),
                          **({"unverified_motion_proposals": item.get("_unverified_motion_proposals", [])} if canonical_enabled or committee_hold else {})},

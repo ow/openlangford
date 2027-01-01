@@ -1,3 +1,4 @@
+import { latestFindJob, matterForPath, requestFindMissing } from "./page-links.server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PRECHECK_MAX, UNREVIEWED_SECTIONS, isReviewable } from "../lib/page-review-types";
 import { SITEMAP_SECTIONS, sitemapEntries, type SitemapSection } from "./sitemap.server";
@@ -89,6 +90,14 @@ export async function runPrecheckQueue(supabase: SupabaseClient, origin: string,
   const work = async () => {
     for (let path = paths.shift(); path; path = paths.shift()) {
       try {
+        if (path.startsWith("/matters/")) {
+          const id = await matterForPath(supabase, path);
+          if (!id) throw new Error("Could not resolve this matter for a missing-record search.");
+          const job = await latestFindJob(supabase, id);
+          if (!job || !["queued", "running"].includes(job.status)) {
+            await requestFindMissing(supabase, id, null, 0, studio);
+          }
+        }
         if (studio) {
           // The persistent job owns retries after successful dispatch.
           await enqueueStudioCheck(supabase, path, null, 0);

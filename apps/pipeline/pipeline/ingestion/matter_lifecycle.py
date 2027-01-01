@@ -11,7 +11,7 @@ RULE_VERSION = "bylaw-final-action-v1"
 
 
 def lifecycle_evidence(matter: dict, motion: dict) -> dict | None:
-    if (motion.get("result") or "").strip().upper() not in {"CARRIED", "PASSED", "ADOPTED"}:
+    if (motion.get("result") or "").strip().upper() not in {"CARRIED", "CARRIED UNANIMOUSLY", "PASSED", "ADOPTED"}:
         return None
     if (motion.get("disposition") or "").lower() in {"procedural", "amended", "amendment"}:
         return None
@@ -31,7 +31,7 @@ def lifecycle_evidence(matter: dict, motion: dict) -> dict | None:
     for clause in re.split(r";|\bAND THAT\b", text, flags=re.I):
         # Read only the direct object of an explicit final Council action.
         # A resolution adopting a report *about* a bylaw is not bylaw adoption.
-        action = re.search(r"\bCouncil\s+(adopt|repeal)\s+(.+)", clause, re.I)
+        action = re.search(r"(?:\bCouncil|\bTHATCouncil)\s+(adopt|repeal)\s+(.+)", clause, re.I)
         if not action:
             continue
         verb, direct_object = action.groups()

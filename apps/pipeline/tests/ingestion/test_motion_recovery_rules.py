@@ -264,3 +264,55 @@ def test_duplicate_body_stays_held():
     assert len(source['blocks']) == 2
     motion = {'motion_text': ok, 'result': 'CARRIED'}
     assert transcription_text(source, source['blocks'][0], motion, {'status': None}, []) is None
+
+
+def test_minutes_only_bylaw_heading_keeps_distinct_final_step():
+    from pipeline.ingestion.matter_lifecycle import lifecycle_evidence
+    earlier = {"id": 100, "item_order": "9.5", "title": "Bylaw No. 2074", "matter_id": 88}
+    source = _source("""9.5 Road Closure Bylaw 2074
+MOVED BY: WADE
+SECONDED: SAHLSTROM
+THAT Council consider adopting Road Closure Bylaw No. 2074.
+Motion CARRIED.
+
+12. BYLAWS
+
+12.14   BYlJ^W NO. 2074
+MOVED BY: WADE
+SECONDED: SEATON
+THATCouncil adopt Bylaw No. 2074.
+Motion CARRIED UNANIMOUSLY.
+""")
+    meeting = {"id": 824, "meeting_date": "2010-12-20", "title": "Regular Council", "classification": "Council"}
+    context = {"status": "available", "meeting": meeting, "source": source, "agenda_items": [earlier]}
+    proposed, report = canonical_motion_plan([earlier], context, [])
+    child = next(i for i in proposed if i["item_order"] == "12.14")
+    assert child["title"] == "Bylaw No. 2074"
+    assert child["_minutes_bylaw_heading"]["heading_quote"] == "12.14   BYlJ^W NO. 2074"
+    motion = child["motions"][0]
+    assert motion["motion_text"] == "THATCouncil adopt Bylaw No. 2074."
+    assert motion["disposition"] == "Substantive"
+    assert lifecycle_evidence({"identifier": "Bylaw 2074"}, {"result": motion["result"], "text_content": motion["motion_text"]})["status"] == "Adopted"
+    from pipeline.ingestion.agenda_identity import existing_agenda_item
+    assert existing_agenda_item(child, [earlier]) is None
+    persisted = {"id": 102, "item_order": child["item_order"], "title": child["title"]}
+    assert existing_agenda_item(child, [earlier, persisted])["id"] == 102
+    # A successful retry retains the actual persisted item and source motion ID.
+    old = {"id": 101, "meeting_id": 824, "agenda_item_id": 102, "text_content": motion["motion_text"],
+           "result": motion["result"], "meta": {"canonical_source_motion": motion["_canonical_source_motion"]}}
+    context["agenda_items"] = [earlier, persisted]
+    retry, _ = canonical_motion_plan([earlier, persisted], context, [old])
+    matching = [m for i in retry if i["item_order"] == "12.14" for m in i["motions"]]
+    assert len(matching) == 1 and matching[0]["_existing_motion"]["id"] == 101
+
+
+def test_minutes_bylaw_heading_does_not_invent_item_without_exact_body_number():
+    from pipeline.ingestion.canonical_motions import minutes_bylaw_heading
+    source = _source("""12. BYLAWS
+12.14 BYLAW NO. 2074
+MOVED BY: WADE
+SECONDED: SEATON
+THAT Council adopt Bylaw No. 2075.
+Motion CARRIED.
+""")
+    assert minutes_bylaw_heading(source, source["blocks"][0]) is None

@@ -16,7 +16,7 @@ const MONTHS = ["january", "february", "march", "april", "may", "june", "july", 
 
 /** "18th day of April, 2016" (OCR tolerant: '2"d day of May, 2016', 'this 18th  day of April 2016') → "April 18, 2016". */
 function dateAfter(text: string, at: number): string | undefined {
-  const m = text.slice(at, at + 90).match(/(\d{1,2})\s*\S{0,3}\s*day\s+of\s+([A-Za-z]+)[,.]?\s*(\d{4})/i);
+  const m = text.slice(at, at + 90).match(/^\s*(?:(?:this|on|the)\s+)*(\d{1,2})\s*\S{0,3}\s*day\s+of\s+([A-Za-z]+)[,.]?\s*(\d{4})/i);
   if (!m) return undefined;
   const month = m[2].toLowerCase();
   const idx = MONTHS.findIndex((name) => name.startsWith(month.slice(0, 3)));
@@ -59,11 +59,17 @@ export function bylawDatesLine(d: BylawDates): string {
 type BylawRow = { id: number; bylaw_number: string | null; title: string | null; full_text: string | null };
 
 export function bylawRecordLine(b: BylawRow): string {
-  return `SIGNED BYLAW bylaw:${b.id} (Bylaw No. ${b.bylaw_number || "?"}, "${b.title || "untitled"}"): ${bylawDatesLine(parseBylawDates(b.full_text))}`;
+  const dates = parseBylawDates(b.full_text);
+  // A PDF may be a draft circulated in the agenda. Even an adoption date in
+  // its text cannot authenticate a handwritten signature. Report the evidence
+  // actually present and never promote an undated copy to final law.
+  const label = dates.adopted ? "DATED BYLAW" : "BYLAW COPY (adoption not established)";
+  const line = bylawDatesLine(dates).replaceAll("signed copy", "copy");
+  return `${label} bylaw:${b.id} (Bylaw No. ${b.bylaw_number || "?"}, "${b.title || "untitled"}"): ${line}`;
 }
 
-export const SIGNED_BYLAW_NOTE = "SIGNED BYLAW lines come from the certified bylaw on file, the City's own record of when it was read and adopted. "
-  + "They outrank a motion's wording in the minutes: when the minutes say \"first reading\" on the day the signed bylaw says it was adopted, the bylaw was adopted.";
+export const SIGNED_BYLAW_NOTE = "DATED BYLAW lines report the dates printed on the copy on file. BYLAW COPY lines with no legible adoption date may be drafts; neither authenticity nor adoption is established by such a copy. "
+  + "A dated adoption line is evidence of adoption; check it against conflicting records. Never infer a completed adoption or signature from an undated draft or from missing text.";
 
 /** Bylaw numbers named in a topic's title and identifier ("Bylaw No. 1628; Bylaw No. 1629"). */
 export function bylawNumbersIn(...texts: (string | null | undefined)[]): string[] {

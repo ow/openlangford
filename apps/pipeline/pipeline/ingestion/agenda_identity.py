@@ -106,6 +106,9 @@ def existing_agenda_item(item, existing_items, claimed=()):
         return exact[0]
     if not title:
         return None
+    if item.get("_minutes_bylaw_heading"):
+        # Same bylaw title can occur at two distinct legal steps at one meeting.
+        keyed = [(old, old_order, old_title) for old, old_order, old_title in keyed if old_order == order]
 
     open_rows = [(old, old_order, old_title) for old, old_order, old_title in keyed if old['id'] not in claimed]
     same_title = [old for old, _, old_title in keyed if old_title == title]

@@ -42,7 +42,7 @@ it("doesn't carry a 👍 over to a different flag when Check again replaces the 
     stored = review([flag("mention-7", "New flag"), flag("mention-8", "Another new flag"), flag("mention-9", "Third")], "2026-11-03T21:05:00Z");
     return Response.json({ ok: true, review: stored, links: null, message: null });
   }));
-  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }], { initialEntries: [PATH] });
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }, { path: "/admin/reviews/next", element: h("div", null, "Next") }], { initialEntries: [PATH] });
   await act(async () => root.render(h(RouterProvider, { router })));
   await settle();
 
@@ -67,7 +67,7 @@ it("shows a failed save in the bar instead of throwing to the page's error bound
     if ((init.body as FormData).get("intent") === "rate") return new Response("{}", { status: 200 });
     throw new TypeError("Load failed");  // what iOS Safari says when it cancels a request
   }));
-  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }], { initialEntries: [PATH] });
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }, { path: "/admin/reviews/next", element: h("div", null, "Next") }], { initialEntries: [PATH] });
   await act(async () => root.render(h(RouterProvider, { router })));
   await settle();
   await act(async () => byText("Check again")!.click());
@@ -102,4 +102,60 @@ it.each([null, "queued", "running", "succeeded", "failed"])("keeps an icon-only 
   await act(async () => next[0].click());
   expect(router.state.location.pathname).toBe("/admin/reviews/next");
   expect(new URLSearchParams(router.state.location.search).get("from")).toBe(PATH);
+});
+
+it.each([
+  [null, "Checked"],
+  ["Coverage checked: 3 claims compared.", "Checked"],
+  ["Couldn’t verify this topic: no records", "Unverified"],
+  ["Coverage incomplete: 3 claims compared; later outcomes not examined.", "Incomplete"],
+  ["Coverage verified: source records and later outcomes examined.", "Verified"],
+])("shows %s without overstating coverage and requires explicit acknowledgement where needed", async (issue, label) => {
+  const stored = { ...review([], "2026-11-03T21:00:00Z"), ai_page_issue: issue };
+  const post = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "POST") { post(init.body); return Response.json({ ok: true, review: stored }); }
+    return Response.json({ path: PATH, review: stored, links: null });
+  }));
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }, { path: "/admin/reviews/next", element: h("div", null, "Next") }], { initialEntries: [PATH] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  expect(byText(label)).toBeTruthy();
+  await act(async () => buttons("Mark reviewed")[0].click());
+  await settle();
+  if (label === "Unverified") {
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => byText("Acknowledge and mark Reviewed")!.click());
+    await settle();
+    expect(post.mock.calls[0][0].get("coverage_ack")).toBe(stored.ai_checked_at);
+  }
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("exposes research quotes as text with a safe record link", async () => {
+  const stored = review([{...flag("mention-1","A finding"),research:{verdict:"contradicted",quote:"Original record text",ref:"motion:42",explanation:"It says otherwise.",verified:true}}], "2026-11-03T21:00:00Z");
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: PATH, review: stored, links: null })));
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }, { path: "/admin/reviews/next", element: h("div", null, "Next") }], { initialEntries: [PATH] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  expect(host.textContent).toContain("Original record text");
+  expect(host.querySelector('a[href="/admin/reviews/evidence?path=%2Fmatters%2Fa-topic&ref=motion%3A42"]')).toBeTruthy();
+});
+
+it.each([
+  [true, true, "Fixed · checked against the records"],
+  [true, false, "Fixed · change seen on page"],
+  [false, false, "Applied · not fully verified"],
+])("labels applied fixes based on the source check result (%s, %s)", async (holds, checked, label) => {
+  const stored = review([{...flag("mention-1","A finding"),verdict:"agree",fixed:true,recheck:{holds,checked,at:"2026-11-03T21:00:00Z",reason:"Recheck detail"}}], "2026-11-03T21:00:00Z");
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: PATH, review: stored, links: null })));
+  const router = createMemoryRouter([{ path: "/matters/:slug", element: h(PageReviewBar) }], { initialEntries: [PATH] });
+  await act(async () => root.render(h(RouterProvider, { router })));
+  await settle();
+  expect(host.textContent).toContain(label);
+  expect(host.textContent).toContain("Recheck detail");
+  const heading = host.querySelector(".font-semibold.text-zinc-900");
+  expect(heading?.textContent).toBe(holds ? "1 flag resolved" : "Applied · not fully verified");
+  expect(byText("Fix 1")).toBeUndefined();
+  expect(host.textContent).not.toContain("The agent's fix didn’t hold");
 });

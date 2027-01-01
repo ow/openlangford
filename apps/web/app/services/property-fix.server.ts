@@ -4,7 +4,7 @@ import { getAiClient } from "./ai/index.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { recheckClaims, type Claim } from "./page-verify.server";
 import { findingText, investigate, investigatedRecords, investigationLine, needsInvestigation } from "./fix-investigation.server";
-import { applyRecheck, recheckSummary, flagLabel } from "../lib/page-recheck";
+import { applyRecheck, recheckSummary, markRecheckIncomplete, flagLabel } from "../lib/page-recheck";
 import { logStaffAction } from "./staff.server";
 import { splitLead, withClosing } from "../lib/property-lead";
 import { rewriteSummaries } from "./topic-summaries.server";
@@ -193,7 +193,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
     const slug = path.match(/^\/properties\/([^/]+)$/)?.[1];
     const { data: row } = await supabase.from("page_reviews").select("ai_flags, note").eq("path", path).maybeSingle();
     const flags = ((row?.ai_flags || []) as PageFlag[]);
-    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed);
+    const agreed = flags.filter((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
     const { data: property } = slug ? await supabase.from("properties").select("id, slug, address, civic_number, street, meta").eq("slug", slug).maybeSingle() : { data: null };
     if (!property) return finish("needs_work", "The agent couldn't find this address. This one needs a person.");
     if (!agreed.length && !row?.note) {
@@ -497,7 +497,14 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
       progress("Checking that the fixes hold…");
       try {
         const scopes = new Map<number, string[]>();
-        for (const i of newlyFixed) if (!flags[i].key) scopes.set(i, claims.map((c) => c.id));
+        for (const i of newlyFixed) {
+          if (!flags[i].key) scopes.set(i, claims.map(c => c.id));
+          else if (result.data.actions.some(step => step.key === flags[i].key && ["rewrite_entry", "rewrite_summary", "edit_source"].includes(step.action))) {
+            // These edits happen on the linked row or topic, outside the lead claims supplied here.
+            // Do not call them source-checked simply because they have no lead claim.
+            scopes.set(i, [`missing-recheck-${i}`]);
+          }
+        }
         const verdicts = scopes.size ? await recheckClaims(claims, records, budget) : new Map();
         const outcome = applyRecheck(updated, newlyFixed, scopes, verdicts, new Date().toISOString());
         updated = outcome.flags;
@@ -509,6 +516,11 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
         console.error("[property-fix] re-check failed:", error instanceof Error ? error.message : error);
         checkedNote = "Not re-checked: the check itself failed. Press Check to look again.";
       }
+    } else if (newlyFixed.length) {
+      checkedNote = "Not re-checked: no factual recheck was completed. Press Check to look again.";
+    }
+    if (newlyFixed.length && checkedNote.startsWith("Not re-checked:")) {
+      updated = markRecheckIncomplete(updated, newlyFixed, new Date().toISOString(), checkedNote);
     }
     const note = [
       done.length ? `Changed:\n${done.map((d) => `• ${d}`).join("\n")}` : answered.length ? "" : result.data.actions.length ? "Changed nothing." : "Changed nothing: the agent didn't say what to do.",
@@ -517,7 +529,7 @@ export async function fixPropertyPage(supabase: SupabaseClient, origin: string, 
       retry.length ? `Ready to retry:\n${retry.map((d) => `• ${d}`).join("\n")}` : "",
       lookedInto, checkedNote,
     ].filter(Boolean).join("\n\n");
-    const unresolved = updated.some((f) => f.verdict === "agree" && !f.fixed);
+    const unresolved = updated.some((f) => f.verdict === "agree" && !f.fixed && !f.setAside);
     await finish(!recheckFailed && !leadUnmet && !left.length && !retry.length && !unresolved && (done.length || answered.length) ? "fixed" : "needs_work", note, updated);
   } catch (error) {
     console.error("[property-fix]", error instanceof Error ? error.message : error);
