@@ -193,3 +193,87 @@ def test_minutes_body_rejects_a_challenge_wrong_date_or_empty_shell():
     assert official_minutes_section(HTML, date(2026, 11, 17)) is None
     assert official_minutes_section(HTML.replace(b"AgendaItemContainer", b"unrelated"), DAY) is None
     assert official_minutes_section(HTML, DAY) is not None
+
+
+def test_separate_minutes_pdf_on_revised_later_agenda(monkeypatch):
+    """Dec 1: no PostMinutes, no embedded packet. Dec 8's consent item links a separate file."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from pipeline.ingestion import late_attendance as late
+    from pipeline.ingestion import escribe_attachments
+
+    target = dict(id=992, meeting_date="2026-12-01", type="Special Council", title="Special Council",
+                  status="Planned", has_minutes=False, calendar={"source_id": "earlier"})
+    later = dict(target, id=991, meeting_date="2026-12-08", type="Regular Council",
+                 title="Regular Council", calendar={"source_id": MID}, has_minutes=True)
+    url = BASE + f"/Meeting.aspx?Id={MID}&Agenda=Agenda&lang=English"
+    source = SimpleNamespace(base_url=BASE, session=MagicMock(), _fetch_meetings_for_type=lambda *a, **k: [])
+    html = b"""<section class="Agenda"><header class="AgendaHeader">
+        <h1 class="AgendaHeaderTitle">Council Agenda</h1>
+        <div class="AgendaHeaderDetails">December 8, 2026</div></header>
+        <div class="AgendaItem AgendaItem8"><div class="AgendaItemTitle">CONSENT AGENDA</div>
+        <a href="filestream.ashx?DocumentId=19646">20261124 - Council Minutes.pdf</a>
+        <a href="filestream.ashx?DocumentId=19647">20261201 - SP Council Minutes.pdf</a></div></section>"""
+    source.session.get.return_value.content = html
+    source.session.get.return_value.status_code = 200
+    fetcher = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = fetcher
+    monkeypatch.setattr(escribe_attachments, "AttachmentFetcher", factory)
+    data = b"%PDF-test"
+    fetcher.fetch_pdf.return_value = data
+    native = "Special Council Minutes\nDecember 1, 2026, 5:30 p.m.\nPRESENT: Mayor S. Young\nREGRETS: Councillor W. Hobbs\nATTENDING: Staff"
+    monkeypatch.setattr(late, "first_page_text", lambda path: native)
+    db = MagicMock()
+    rows = []
+    def table(name):
+        q = MagicMock()
+        for attr in ("select", "eq", "gte", "lt", "order", "limit", "in_"):
+            getattr(q, attr).return_value = q
+        def execute():
+            return SimpleNamespace(data={
+                "organizations": [{"id": 1}], "meetings": [later, target],
+                "memberships": [dict(person_id=p["person_id"], people=p, start_date=None, end_date=None)
+                                for p in PEOPLE[1:]],
+                "attendance": rows, "extracted_documents": [],
+                "documents": [{"meeting_id": 991}] if q.select.call_args.args[0] == "meeting_id" else
+                             [dict(id=2646, meeting_id=991, source_url=url)],
+            }[name])
+        q.execute.side_effect = execute
+        q.upsert.side_effect = lambda payload, **kwargs: rows.extend(payload) or MagicMock()
+        return q
+    db.table.side_effect = table
+    def run():
+        late.reconcile_recent(db, source, 1, date(2027, 1, 1))
+    run()
+    assert len(rows) == 2
+    assert all(r["meeting_id"] == 992 and verified(r, 992, "2026-12-01") for r in rows)
+    notes = [json.loads(r["notes"]) for r in rows]
+    assert {n["person_id"]: n["state"] for n in notes} == {143: "present", 60: "absent"}
+    assert all(n["source_sha256"] == sha256(data).hexdigest() and n["source_page"] == 1
+               and n["source_url"] == BASE + "/filestream.ashx?DocumentId=19647" for n in notes)
+    run()
+    assert len(rows) == 2
+    fetcher.fetch_pdf.assert_called_once_with("19647")
+    rows.clear()
+    for wrong in (native.replace("December 1,", "December 2,"), native.replace("Special", "Regular"),
+                  native.replace("Minutes", "Agenda")):
+        monkeypatch.setattr(late, "first_page_text", lambda path: wrong)
+        run()
+        assert not rows
+    monkeypatch.setattr(late, "first_page_text", lambda path: native)
+    fetcher.fetch_pdf.return_value = b"<html>Verifying your browser</html>"
+    run()
+    assert not rows
+    fetcher.reset_mock()
+    fetcher.fetch_pdf.return_value = data
+    for wrong in (html.replace(b"December 8,", b"December 9,"), html.replace(b"20261201", b"20261202"),
+                  html.replace(b"</div></section>", b'<a href="filestream.ashx?DocumentId=99">20261201 - SP Council Minutes.pdf</a></div></section>')):
+        source.session.get.return_value.content = wrong
+        run()
+        assert not rows
+    source.session.get.return_value.content = html
+    later["calendar"]["source_id"] = "other"
+    run()
+    assert not rows
+    fetcher.fetch_pdf.assert_not_called()
