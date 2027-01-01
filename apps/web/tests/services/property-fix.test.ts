@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PageFlag } from "../../app/lib/page-review-types";
 import { hidePropertySteps, isHiddenPropertyStep, stepHideProblem } from "../../app/services/property-timeline-edits.server";
-import { propertyPlanPrompt, propertyRecords, propertySummaryApproval, resumablePropertySummary, withClosing } from "../../app/services/property-fix.server";
+import { UNMERGE_ASKED, propertyPlanPrompt, propertyRecords, propertySummaryApproval, resumablePropertySummary, withClosing } from "../../app/services/property-fix.server";
 import { updateSource } from "../../app/services/sources.server";
 
 const property = { id: 771, slug: "3094-jacklin-road", address: "3094 Jacklin Road", civic_number: "3094", street: "Jacklin Road", meta: {} };
@@ -56,7 +56,16 @@ describe("what the planner can see and do beyond unlinking", () => {
   });
   it("offers the new actions and tells the planner when an entry counts as passing", () => {
     const prompt = propertyPlanPrompt(property as any, [], null, "", [], null);
-    for (const a of ["edit_source", "rewrite_entry", "rewrite_summary", "one of them"]) expect(prompt).toContain(a);
+    for (const a of ["edit_source", "rewrite_entry", "rewrite_summary", "merge_address", "unmerge_address", "one of them"]) expect(prompt).toContain(a);
+  });
+});
+
+describe("undoing an address merge needs staff's own words", () => {
+  it("accepts a note that asks for it and nothing that merely mentions a merge", () => {
+    for (const asked of ["Unmerge 2844 Millstream Avenue, it's a different lot", "Please undo the merge with the Avenue spelling", "That merge was wrong and should be reversed"])
+      expect(UNMERGE_ASKED.test(asked)).toBe(true);
+    for (const asked of ["The lead is vague", "Merge this with 2844 Millstream Road", "This page was merged last week. The summary is out of date; undo nothing", "Two lots were consolidated here"])
+      expect(UNMERGE_ASKED.test(asked)).toBe(false);
   });
 });
 
