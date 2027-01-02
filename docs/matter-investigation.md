@@ -102,6 +102,8 @@ For a local stack instead of the public site, add `--origin http://127.0.0.1:518
 This change wires the investigation to the toolbar because editors could not see its work any other way. It was not preceded by the blind comparison on fresh pages this document used to require, so treat the first weeks as that trial, with an editor's rating on every finding as the measurement.
 
 * How often real Glimmer finds the later decision, how often it cites correctly, and how long it takes on the Studio are not measured by anything in this repository's tests. The tests and the local replay prove the wiring, the gates and the states, with a scripted stand-in for the model.
+* What real Glimmer plans at Fix for an investigation's finding is not measured either. The replay carries an approved "status out of date" finding through Fix to the edit with scripted answers for the planner, the citation judge and the summary writer: that proves the hand-off, the re-proof, the gates and the writes, and nothing about the model's plan.
+* Fix has no action that adds a cited record to the timeline on its own. For a status that stops short it rewrites the summary, status line and badge from the cited decision. The decision's own entry appears in the timeline only if the missing-entry search offered that item and the editor accepted it.
 * Trusting a clean result is a separate decision and is not made here. It needs zero missed material outcomes among at least 100 fresh, independently labelled clean pages. Until then the bar keeps saying what was and was not reached.
 * Pre-filling or auto-applying fixes stays off. That would need at least 98 accepted of 100 independently judged suggestions.
 

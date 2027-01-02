@@ -7,7 +7,7 @@ investigation's findings in the review bar runs on one machine with no productio
 | --- | --- |
 | `stack.sh up\|web\|down` | The replay's own local stack and the web app against it. |
 | `seed.sql` | Two invented topics. Every name, number and date is made up. It refuses to load into a database that already holds records. |
-| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. |
+| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. At Fix it also plays the planner, the citation judge, the summary writer and the checks after it, for the Rockland finding only. |
 | `workers.sh` | The check, investigation and quick consumers against the replay's stack. It never reads the checkout's `.env`. |
 | `supabase/config.toml` | The Supabase CLI project for the replay's stack (`langford-replay`). |
 
@@ -80,13 +80,27 @@ The states below need SQL on the replay's database. Open it with
   `update motions set text_content = 'That Council defer consideration of Bylaw No. 3011.' where id = 3802;` and
   press Fix. The bar reports "Changed nothing… Needs a person" and the log shows no model call.
 
-The stand-in proposes no fix plan, so an agreed finding that still holds ends at "the agent didn't say what to do".
-Fix with a real plan needs the real model.
+## From the finding to the edit
+
+On the Rockland topic, after Check has returned its finding:
+
+1. The finding is an unrated flag with its suggested fix and the two records it rests on. There is no Fix button yet.
+2. Press the thumbs-up ("Yes, fix it"). That is the approval: the wrench in the toolbar now reads "Fix 1".
+3. Press it. Fix reads the cited records again, plans, has the plan's quote judged blind, rewrites the summary and
+   checks the result. The page then shows the change as tracked text: the badge (Third Reading to Adopted), the
+   summary and the status line. The timeline entry is untouched, and so is every other topic.
+4. The review is left at "fixed" with "Looks good" and "Still needs work". The agent never marks it reviewed.
+
+With the stand-in, the planner, the citation judge, the summary writer and the checks are fixed rules over this seed
+(see the top of `glimmer_stand_in.py`). They prove that an approved finding travels through the real Fix, its gates
+and its writes, and that a changed record stops it. They say nothing about what the real model would plan. The
+stand-in plans only this finding; for the Harvest finding it answers that it cannot fix it, and Fix changes nothing.
 
 ## What was and was not run
 
 Every step above was run in an Amp orb on the Docker-free stack (`scripts/local-db/native.sh`), with bash 3.2.57
-first on the `PATH` for every script, from `stack.sh up` to the findings in the review bar. A full dump of the
+first on the `PATH` for every script, from `stack.sh up` to the findings in the review bar, the approved Fix and its
+edit, and the refusal after a cited record changed. A full dump of the
 development database, which held records at the time, was identical before and after.
 
 The Docker path (`supabase start` for a second project beside `langford-local`) was not executed: an orb cannot run

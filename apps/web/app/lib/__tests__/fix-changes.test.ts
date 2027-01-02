@@ -78,6 +78,11 @@ it("reads the summary and the status line under its label from the rendered topi
     `<div id="topic-status" class="mt-4"><p class="text-xs">Status</p><p class="mt-0.5">Council agreed to consider <!-- -->adopting it.</p></div><p>Reference: BYLAW NO. 2074</p>`;
   expect(topicText(html)).toEqual({ summary: "The bylaw would close 47m2 of Strandlund Avenue.", status: "Council agreed to consider adopting it." });
   expect(topicText("<main><h1>No topic here</h1></main>")).toEqual({ summary: null, status: null });
+  // A glossary link inside the sentence adds no space: the text must match what the browser shows, or the page
+  // reports the agent's own wording as "edited again since the fix".
+  const linked = `<p id="topic-summary">Council gave the bylaw <a class="underline" href="/how-council-works#readings">third reading</a>.<br/>It is not final.</p>` +
+    `<div id="topic-status"><p>Status</p><p><a href="/how-council-works#adoption" data-state="closed">Adopted</a>: Council adopted the bylaw on April 19, 2022.</p></div>`;
+  expect(topicText(linked)).toEqual({ summary: "Council gave the bylaw third reading. It is not final.", status: "Adopted: Council adopted the bylaw on April 19, 2022." });
 });
 
 it("sums a run up in one line", () => {

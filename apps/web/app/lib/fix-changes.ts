@@ -26,7 +26,9 @@ export type SnapshotEntry = {
 export type PageSnapshot = { summary: string | null; status: string | null; badge: string | null; entries: SnapshotEntry[] };
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
-const plain = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, " ")
+// The text a reader sees, as the browser gives it (textContent): a link or emphasis inside a sentence adds no space,
+// so "<a>Adopted</a>: Council…" is "Adopted: Council…". Only a line break separates words.
+const plain = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<br\b[^>]*>/gi, " ").replace(/<[^>]+>/g, "")
   .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) =>
     code[0] === "#" ? String.fromCodePoint(code[1].toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10))
       : ENTITIES[code.toLowerCase()] ?? whole)

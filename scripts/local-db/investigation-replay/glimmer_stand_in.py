@@ -12,6 +12,12 @@ It is careless on purpose in one way a real run was: it records every decision i
 that is not the page's own as a missing step of this page. The program, not the model, has to refuse that.
 With --reader-flags its page reader also flags an entry that shares no word with the heading, as the real reader
 did for an unrelated request, so the investigation's record is shown beside that flag instead of as a second one.
+
+For Fix it plays each model the agent asks, again as fixed rules over the seed: the planner (one action for an agreed
+"status out of date" finding, resting on the adopting motion with its result; cannot_fix for anything else), the blind
+citation judge (a motion proves a decision only with its result in the quoted passage), the summary writer, and the
+checks that follow (a reading or adoption is supported only by a carried, dated motion it was given). The edit itself,
+the gates and the refusals are the program's.
 """
 from __future__ import annotations
 
@@ -145,6 +151,94 @@ def judge(prompt):
     return {"findings": findings}
 
 
+def plan(prompt, action_schema):
+    """The fix planner for the two seeded findings: one action per agreed problem, resting on the record the agent
+    read for it. A status that stops short is corrected from the adopting motion's own words; nothing else is touched."""
+    blank = minimal(action_schema)
+    problems = prompt.split("agreed these problems are real:\n", 1)[-1].split("\nA search that did not find", 1)[0]
+    read = dict(re.findall(r"^RECORD (item:\d+) \(read by the fix agent\):\n(.*?)(?=^RECORD |^DECISIONS ON THIS PAGE|^Timeline entries:|\Z)",
+                           prompt, re.M | re.S))
+    actions = []
+    for key, text in re.findall(r"^- \[([^\]]+)\] (.*?)(?=^- \[|\Z)", problems, re.M | re.S):
+        approved = re.search(r"Approved fix \(do this\): (.*)", text)
+        cited = re.findall(r"\((item:\d+)\): “MOTION motion:\d+: (.*?) \| RESULT: (\w+)”", text)
+        if key == "whole page" and approved and approved.group(1).startswith("Update the current status") and cited:
+            ref, wording, result = cited[-1]
+            date = re.search(r"\(.*?, (\d{4}-\d{2}-\d{2})\)", read.get(ref, ""))
+            if wording in read.get(ref, "") and result == "CARRIED" and date:
+                did = re.sub(r"^That Council adopt .*", "Council adopted the bylaw", wording)
+                # The motion with its result, as the record prints it: a motion alone does not show it passed.
+                actions.append({**blank, "action": "rewrite_summary", "key": None, "source": f"{wording} | RESULT: {result}",
+                                "new_text": f"Say where it stands now: {did} on {date.group(1)}. Keep the earlier steps as history.",
+                                "reason": "The status stopped one step short; the record shows Council adopted the bylaw."})
+                continue
+        actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
+                        "reason": "Stand-in: no scripted fix for this problem."})
+    return {"actions": actions}
+
+
+MONTHS = "January February March April May June July August September October November December".split()
+
+
+def plain_date(iso):
+    year, month, day = (int(x) for x in iso.split("-"))
+    return f"{MONTHS[month - 1]} {day}, {year}"
+
+
+def write_summary(matter):
+    """The summary writer: the topic's own history, plus an editor's note when it carries the record's words for a
+    carried decision. Without such a note it restates the history and nothing more."""
+    steps = []
+    for entry in matter.get("history", []):
+        for motion in (entry.get("record") or {}).get("motions", []):
+            done = re.match(r"That Council give Bylaw No\. \d+ (\w+) reading", motion.get("text", ""))
+            if done and motion.get("result") == "CARRIED":
+                # The step's headline stays the item's own title, as the page already shows it.
+                title = re.sub(r"\(([A-Z ]+)\)", lambda m: f"({m.group(1).title()})", entry.get("agenda_item", ""))
+                steps.append((entry["date"], entry["item"], f"gave the bylaw {done.group(1)} reading", title))
+    place = re.search(r"\d+ [A-Z]\w+ (?:Road|Avenue|Street)", " ".join(e.get("agenda_item", "") for e in matter.get("history", [])))
+    purpose = re.search(r"\bfor (an? [a-z -]+ building)\b", " ".join((e.get("notes") or {}).get("summary", "") for e in matter.get("history", [])))
+    subject = (f"the rezoning of {place.group(0)}" if place else "the bylaw") + (f" for {purpose.group(1)}" if purpose else "")
+    adopted = next((m.group(1) for note in matter.get("editor_notes", [])
+                    for m in [re.search(r"Council adopted the bylaw on (\d{4}-\d{2}-\d{2})", note)]
+                    if m and re.search(r"That Council adopt Bylaw No\. \d+\. \| RESULT: CARRIED", note)), None)
+    earlier = "; ".join(f"Council {what} on {plain_date(date)}" for date, _, what, _ in steps)
+    if adopted:
+        status, line = "Adopted", f"Adopted: Council adopted the bylaw on {plain_date(adopted)}."
+        summary = f"Council adopted {subject} on {plain_date(adopted)}." + (f" Earlier, {earlier}." if earlier else "")
+    else:
+        status, line = "Active", (f"Council {steps[-1][2]} on {plain_date(steps[-1][0])}." if steps else "No decision is recorded yet.")
+        summary = f"A proposal for {subject}." + (f" {earlier}." if earlier else "")
+    return {"id": matter["id"], "display_title": matter["title"], "summary": summary, "status_line": line, "category": "Development",
+            "status": status, "timeline": [{"item": item, "headline": title} for _, item, _, title in steps]}
+
+
+def unmet(instruction, text):
+    """What an instruction to state an adoption still needs from the text, or "" when the text says it."""
+    asked = re.search(r"Council adopted the bylaw on (\d{4}-\d{2}-\d{2})", instruction)
+    if asked and not ("adopted" in text.lower() and plain_date(asked.group(1)) in text):
+        return f"It does not say Council adopted the bylaw on {plain_date(asked.group(1))}."
+    return ""
+
+
+def check_summaries(matters):
+    """The check after the writer: an adoption the text states must be in a carried motion the writer was given
+    (the topic's history, or the record an editor's instruction quotes), and each instruction must be followed."""
+    problems, notes = [], []
+    for matter in matters:
+        text = matter["text"]
+        written = " ".join([text.get("summary", ""), text.get("where_it_stands", "")])
+        records = matter["records"]
+        motions = [f"{m.get('text')} | RESULT: {m.get('result')}" for e in records.get("history", [])
+                   for m in (e.get("record") or {}).get("motions", [])] + records.get("editor_notes", [])
+        if "adopted" in written.lower() and not any(re.search(r"That Council adopt .*\| RESULT: CARRIED", m) for m in motions):
+            problems.append({"matter": matter["id"], "statement": "adopted", "verdict": "not_in_record", "record_says": ""})
+        for instruction in matter.get("editor_instructions", []):
+            missing = unmet(instruction["text"], written)
+            notes.append({"matter": matter["id"], "n": instruction["n"], "followed": not missing, "missing": missing})
+    return {"problems": problems, "notes": notes}
+
+
 def answer(payload):
     schema = payload.get("format")
     prompt = payload["messages"][-1]["content"]
@@ -159,16 +253,43 @@ def answer(payload):
     if fields == {"findings"}:
         reply = judge(prompt)
         return f"judge: {len(reply['findings'])} findings", reply
+    if fields == {"verdicts"} and "states" in schema["properties"]["verdicts"]["items"]["properties"]["verdict"].get("enum", []):
+        # The blind citation judge at Fix: it sees the claim and the quoted passage only. A motion proves a decision
+        # only with its result in the passage, and only the decision it words.
+        cases = json.loads(prompt.split("\nCASES\n", 1)[-1])
+        verdicts = []
+        for case in cases:
+            passage, claim = case.get("passage") or "", case.get("claim", "").split("Proposed change:", 1)[-1].lower()
+            carried = bool(re.search(r"\bCARRIED\b", passage))
+            same = any(verb in passage.lower() and done in claim for verb, done in (("adopt", "adopted"), ("third reading", "third reading"), ("approve", "approved")))
+            verdicts.append({"id": case["id"], "verdict": "states" if carried and same else "does_not_state"})
+        return "citation judge: " + ", ".join(v["verdict"] for v in verdicts), {"verdicts": verdicts}
     if fields == {"verdicts"}:
-        # The ordinary statement check: the stand-in judges nothing, so every statement stays unverified.
-        # That is the case the investigation must survive: a check that raises no flags of its own.
-        statements = prompt.split("\nSTATEMENTS\n", 1)[-1].split("\n\nRECORDS\n", 1)[0]
-        ids = re.findall(r"^\[([^\]\n]+)\]", statements, re.M)
+        # The ordinary statement check. The stand-in judges one kind of statement, a reading or the adoption of the
+        # page's own bylaw, and only from a carried motion dated in the records it was given. Every other statement
+        # stays unverified, and it never raises a flag: the investigation has to find what this check cannot.
+        statements, records = prompt.split("\nSTATEMENTS\n", 1)[-1].split("\n\nRECORDS\n", 1)
+        own = set(re.findall(r"Bylaw No\. (\d+)", " ".join(re.findall(r"^ITEM \d+ \(.*$", records, re.M))))
+        decisions = []  # (step, plain date, the record's own line)
+        for record in re.split(r"^(?=(?:RECORD item:|ITEM )\d+ )", records, flags=re.M):
+            date = re.search(r"^(?:ITEM \d+ \((\d{4}-\d{2}-\d{2})\)|Agenda item \d+: .*, (\d{4}-\d{2}-\d{2})\)$)", record, re.M)
+            for line, verb, number, reading in re.findall(
+                    r"MOTION(?: motion:\d+)?: (That Council (adopt|give) Bylaw No\. (\d+)(?: (\w+) reading)?\. \| RESULT: CARRIED)", record):
+                if date and number in own:
+                    decisions.append(("adopted" if verb == "adopt" else f"{reading} reading", plain_date(date.group(1) or date.group(2)), line))
         extra = {k: minimal(v) for k, v in schema["properties"]["verdicts"]["items"].get("properties", {}).items()
                  if k not in {"id", "verdict", "source", "reason", "fix"}}
-        return f"statement check: {len(ids)} left unverified", {"verdicts": [
-            {"id": i, "verdict": "cannot_check", "source": None, "reason": "Stand-in: not judged.", "fix": None, **extra}
-            for i in ids]}
+        verdicts = []
+        for i, text in re.findall(r"^\[([^\]\n]+)\] (.*)$", statements, re.M):
+            said = [step for step in ("adopted", "third reading") if step in text.lower()]
+            quote = next((line for step, date, line in decisions
+                          if said and step == said[0] and (date in text or not re.search(r"\d{4}", text))), None)
+            if quote:
+                verdicts.append({"id": i, "verdict": "supported", "source": quote, "reason": f"The record shows this step: {said[0]}.", "fix": None, **extra})
+            else:
+                verdicts.append({"id": i, "verdict": "cannot_check", "source": None, "reason": "Stand-in: not judged.", "fix": None, **extra})
+        left = sum(v["verdict"] == "cannot_check" for v in verdicts)
+        return f"statement check: {len(verdicts) - left} supported, {left} left unverified", {"verdicts": verdicts}
     if fields == {"summary", "page_issue", "flags"}:  # a reader with nothing to flag, unless asked to be the real one
         flags = []
         if READER_FLAGS:
@@ -180,6 +301,19 @@ def answer(payload):
                                   "fix": "Remove this entry from the page"})
         return f"reader: {len(flags)} flags", {"summary": "Stand-in reader: the entries read as one story." if not flags
                                                else "Stand-in reader: one entry looks like another story.", "page_issue": None, "flags": flags}
+    if fields == {"actions"} and "You fix problems on a page" in prompt:
+        reply = plan(prompt, schema["properties"]["actions"]["items"])
+        return "fix plan: " + (", ".join(a["action"] for a in reply["actions"]) or "no action"), reply
+    if fields == {"matters"} and prompt.startswith("Write context for each matter"):
+        reply = {"matters": [write_summary(m) for m in json.loads(prompt.split("\n\n", 1)[1])]}
+        return "summary writer: " + "; ".join(m["status_line"] for m in reply["matters"])[:120], reply
+    if fields == {"problems", "notes"}:
+        reply = check_summaries(json.loads(prompt[prompt.rindex("\n\n[{") + 2:]))
+        return f"summary check: {len(reply['problems'])} problems, {sum(not n['followed'] for n in reply['notes'])} instructions not followed", reply
+    if fields == {"followed", "missing"}:
+        asked, now = prompt.split("The page now reads:\n", 1)
+        missing = unmet(asked, now.split("\n\nThe page's dates", 1)[0])
+        return "instruction check: " + ("followed" if not missing else "not followed"), {"followed": not missing, "missing": missing}
     return "other: " + ",".join(sorted(fields))[:80], minimal(schema)
 
 

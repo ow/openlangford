@@ -17,13 +17,13 @@ insert into meetings (id, organization_id, municipality_id, title, meeting_date,
 
 -- 1. A rezoning whose page stops at third reading. Its adoption is filed under another item, beside another bylaw.
 insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
-  (101, 1, 'Rockland Road rezoning (Bylaw No. 3011)', 'Bylaw 3011', 'rockland-road-rezoning-bylaw-3011', 'Land Use', 'Third Reading', '2022-03-01', '2022-03-01',
+  (101, 1, 'Rockland Road rezoning (Bylaw No. 3011)', 'Bylaw 3011', 'rockland-road-rezoning-bylaw-3011', 'Development', 'Third Reading', '2022-03-01', '2022-03-01',
    'A proposal to rezone 410 Rockland Road for a four-storey apartment building.',
    '{"status_line": "One step from final approval: Council gave the bylaw third reading on March 1, 2022."}'),
   (102, 1, 'Bylaw adoptions, April 19, 2022', null, 'bylaw-adoptions-2022-04-19', 'Administration', 'Adopted', '2022-04-19', '2022-04-19',
    'Council adopted bylaws at its April 19, 2022 meeting.', '{}');
 insert into agenda_items (id, meeting_id, matter_id, item_order, title, plain_english_summary, slug) values
-  (21,   2, 101, '8.1', 'Bylaw No. 3011: 410 Rockland Road (THIRD READING)', 'Council gave Bylaw No. 3011 third reading.', '8-1-bylaw-3011-third-reading'),
+  (21,   2, 101, '8.1', 'Bylaw No. 3011: 410 Rockland Road (THIRD READING)', 'Council gave third reading to Bylaw No. 3011, which rezones 410 Rockland Road for a four-storey apartment building.', '8-1-bylaw-3011-third-reading'),
   (3802, 9, 102, '9.2', 'Bylaws for adoption', 'Council adopted two bylaws.', '9-2-bylaws-for-adoption');
 insert into motions (id, meeting_id, agenda_item_id, text_content, result, disposition, slug) values
   (21,   2, 21,   'That Council give Bylaw No. 3011 third reading.', 'CARRIED', 'Carried', 'm-21'),
