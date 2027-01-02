@@ -956,7 +956,8 @@ Do not guess. When in doubt answer unclear.`,
         unmet.push(`Unplaced decision: ${last.date} (${last.ref})`);
       const moved = f.key === "page" ? f : { ...f, key: "page", from: f.key };
       const first = { ...moved, kind: moved.from && f.kind === "superseded_detail" && offTimeline ? ("missing_outcome" as const) : f.kind };
-      return first.kind === "stale_status" && offTimeline
+      // A decision on another bylaw is reported once, as that bylaw's: no step is derived from it for this page.
+      return first.kind === "stale_status" && offTimeline && !belongsElsewhere(first, chain, result.ownInstruments ?? [])
         ? [first, { ...first, kind: "missing_outcome" as const, detail: short(`The timeline has no entry for this decision: ${last.date}: ${last.action}`, 500) }]
         : [first];
     };

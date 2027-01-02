@@ -1390,7 +1390,8 @@ describe("the handoff to the review toolbar", () => {
     const adoption = "That Council adopt Bylaw 4916.\nCARRIED.";
     const report = "This report is for Council to consider Bylaw 5095, which will amend Bylaw 4916 by changing the road closure plan.";
     const amended = "THAT Council adopt Bylaw No. 5095.\nMotion CARRIED.";
-    const tools = (proven: Record<string, string> = { "section:11654": "item:6001" }) => library(
+    // Each adoption is proved to be under its own agenda item, and neither item is on the page.
+    const tools = (proven: Record<string, string> = { "section:11654": "item:6001", "section:16905": "item:6003" }) => library(
       { topic: { title: "Harbour Lane road closure", identifier: "Bylaw 4916" }, rows: [{ meeting: "meeting:4", ref: "item:41", title: "Bylaw No. 4916 (First, Second and Third Reading)" }] },
       { "item:41": "MOTION motion:41: " + readings, "section:11654": "9. BYLAWS\n" + adoption, "section:20574": report, "section:16905": "10. BYLAWS\n" + amended },
       [{ ref: "section:11654", date: "2020-06-29", meeting: "meeting:5", kind: "adoption" }, { ref: "section:20574", date: "2022-06-06", meeting: "meeting:7", kind: "report" },
@@ -1429,7 +1430,7 @@ describe("the handoff to the review toolbar", () => {
       expect(flags.every((f) => f.verdict === null && f.research?.verified === false)).toBe(true);
       // Whether the page is out of date was asked of this topic's decision, never of the amending bylaw's.
       expect(asked(requests)).toEqual(["Council adopted Bylaw No. 4916."]);
-      // The judge's own finding is still reported, with its records, as another bylaw's.
+      // The judge's own finding is still reported, once and with its records, as another bylaw's.
       expect(investigationReport(result, flags).findings!.map((f) => [f.kind, f.flagged, f.elsewhere ?? null, f.sources.map((x) => x.ref)])).toEqual([
         ["stale_status", false, "This decision is on Bylaw 5095, which nothing filed under this topic names.", ["item:41", "section:11654", "section:20574", "section:16905"]],
         ["stale_status", true, null, ["item:41", "section:11654"]],
