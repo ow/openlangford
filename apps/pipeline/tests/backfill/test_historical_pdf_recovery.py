@@ -24,6 +24,9 @@ def paragraph(label):
 @pytest.fixture
 def db():
     url=os.environ.get("HISTORY_TEST_DATABASE_URL")
+    ci_server = "postgresql://postgres@127.0.0.1:54329/postgres"
+    if not url and os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("LEDGER_TEST_DATABASE_URL") == ci_server:
+        url = ci_server  # CI's disposable server; the fixture rolls back its private schema.
     if not url:
         pytest.skip("Requires disposable localhost PostgreSQL")
     if urlsplit(url).hostname not in ("localhost","127.0.0.1"):
@@ -331,3 +334,56 @@ def test_receipt_blocks_retry_after_source_identity_changed(db,source):
     with pytest.raises(ValueError,match="source identity changed"):
         apply(db,manifest,source[0],"test-project",1)
     assert query(db,"SELECT count(*) AS n FROM document_sections")==[{"n":3}]
+
+
+def test_reviewed_scan_replayed_searchable_and_reversible(db, source, tmp_path, monkeypatch):
+    from pipeline.ingestion import page_ocr
+
+    def recognition(page):
+        assert page.number == 2
+        text = paragraph("Scanned engineering evidence") + "\nprivate@example.invalid"
+        return text, {"text_sha256": sha(text.encode()), "render_sha256": "a" * 64}
+
+    monkeypatch.setattr(page_ocr, "recognize_page", recognition)
+    stage = tmp_path / "ocr"
+    new_private_stage(stage)
+    inv, _, texts = audit(db, [5], source[0], "test-project", 1, stage, retain_text=True, ocr_pages=[(5, 3)])
+    page = next(p for p in inv["documents"][0]["pages"] if p["page"] == 3)
+    assert page["native_sha256"] == sha(b"")
+    assert (stage / "doc-5/page-0003.txt").read_text() == ""
+    assert (stage / "doc-5/page-0003.ocr.txt").read_text() == texts[5][3]
+    assert "Scanned engineering" not in json.dumps(inv)
+    review = approved_review(inv, texts)
+    selected = review["ranges"][0]
+    assert 3 in selected["exclude_pages"]
+    selected["exclude_pages"].remove(3)
+    selected["include_visual_text"] = True
+    with pytest.raises(ValueError, match="transcription hash"):
+        prepare(db, inv, review, source[0], "test-project", 1)
+    selected["reviewed_ocr"] = {"3":page["ocr"]["text_sha256"]}
+    manifest = prepare(db, inv, review, source[0], "test-project", 1)
+    assert "private@example.invalid" not in json.dumps(manifest)
+    assert "Scanned engineering" not in json.dumps(manifest)
+    with monkeypatch.context() as patch:
+        def drift(pg):
+            text, receipt = recognition(pg)
+            return text, dict(receipt, render_sha256="b" * 64)
+        patch.setattr(page_ocr, "recognize_page", drift)
+        with pytest.raises(ValueError, match="original page hashes"):
+            apply(db, manifest, source[0], "test-project", 1)
+    assert verify(db, manifest)["status"] == "not_applied"
+    result = apply(db, manifest, source[0], "test-project", 1)
+    assert result["sections"] == 3 and apply(db, manifest, source[0], "test-project", 1) == result
+    rows = query(db, """SELECT section_title, section_text FROM document_sections
+        WHERE page_start=3 AND page_end=3 AND text_search @@ websearch_to_tsquery('scanned engineering')""")
+    assert len(rows) == 1 and "(OCR)" in rows[0]["section_title"]
+    assert "private@example.invalid" not in rows[0]["section_text"]
+    assert "[redacted]" in rows[0]["section_text"]
+    rollback(db, manifest)
+    assert query(db,"SELECT count(*) AS n FROM document_sections") == [{"n":1}]
+
+
+@pytest.mark.parametrize("page",[1,2,7,8])
+def test_ocr_never_overwrites_native_or_missing_sources(db,source,page):
+    inv,_,_ = audit(db, [5], source[0], "test-project", 1, ocr_pages=[(5,page)])
+    assert inv["documents"][0]["status"]=="held"

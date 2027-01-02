@@ -51,8 +51,31 @@ Only aggregate counts/status are emitted to stdout.
 Native text is a source transcription, not a complete semantic extraction.
 `sparse`, `scanned_or_image`, and `visual_or_map_review` distinguish pages
 needing visual/OCR review; the visual label is an engineering diagnostic, not
-proof that a page is a map. No images, OCR, analyses, or model calls are made by
-audit. It neither changes existing data nor labels such pages complete.
+proof that a page is a map. By default audit makes no images, OCR, analyses or model calls. It neither changes existing data nor labels such pages complete.
+
+### Recover scanned pages on a Mac
+
+For an uncovered scan in a mixed packet, add an explicit physical page to the
+audit above, e.g. `--documents 136 --ocr-page 136:118 --ocr-page 136:127`.
+Use a **new** staging directory. Only missing image-dominant or sparse pages
+are eligible. Native, already covered and blank pages cannot be replaced.
+Vision runs locally using the Swift toolchain. An unavailable engine, unreadable
+result or bad page selection holds that document, never silently accepts part
+of it. The original native text stays in `page-NNNN.txt`. The proposed text is
+in `page-NNNN.ocr.txt`; both are private, and neither is a writable input to
+the importer.
+
+Compare the transcription to the physical page, especially numbers, names,
+layout, contact blocks and signatures. Leave low-quality pages excluded. For a
+verified page only, remove its number from `exclude_pages`, set
+`include_visual_text` to true and map its page number as a string in
+`reviewed_ocr` to the exact `ocr.text_sha256` from that page in the inventory.
+Redaction offsets refer to the OCR text on that page. The normal privacy,
+boundary and link review rules still apply. The receipt binds the original,
+physical page, renderer, helper, Vision revision, pixels and transcription.
+Prepare and apply independently re-render and recognize selected scans and
+refuse drift. The section title identifies OCR. Searchable text does not imply
+that the original image or map was interpreted.
 
 ## 2. Review ranges, privacy and optional logical report boundaries
 
@@ -90,8 +113,8 @@ For each range:
 * `include_visual_text: true` acknowledges that verified native text on a
   visual/sparse page is worth retrieving, **not** that its drawing, scan,
   table, or image has been completely interpreted. Unreadable or blank
-  pages remain held. Handle them in a separately reviewed local OCR/image
-  workflow; this tool cannot assert their missing contents.
+  pages remain held. Use the reviewed OCR workflow above for legible scans.
+  Do not claim image or map coverage from the resulting transcription.
 * `include_covered_text: true` is required for the separate suspicious
   covered-page ranges. Verify the apparent omission independently; never
   treat the five-word overlap as a hard semantic truth gate.

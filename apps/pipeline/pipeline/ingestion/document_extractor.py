@@ -31,6 +31,7 @@ def extract_and_store_documents(
         detect_boundaries_from_package, extract_content_from_package, package_needs_pdf_fallback,
     )
     from pipeline.ingestion.local_pdf_package import build_pdf_package
+    from pipeline.ingestion.page_ocr import enrich_mixed_packet
 
     src = pdf_store.Source.read(document_id, meeting_id, municipality_id, pdf_path)
     skipped = dict(already_extracted=True, boundaries_found=0, documents_extracted=0,
@@ -45,6 +46,12 @@ def extract_and_store_documents(
             if p.quality.label in {"empty", "scanned_or_ocr_needed", "image_dominant"}]
     if weak:
         logger.warning("PDF %d: visual/empty pages require separate text review: %s", document_id, weak)
+    recovered = enrich_mixed_packet(package)
+
+    def public_images(first, last):
+        # Keep the same filtered sequence at prompt and upload time.
+        return [img for img in extract_images(pdf_path, first, last) if img.get("page") not in recovered]
+
     if package.has_usable_text:
         boundaries = detect_boundaries_from_package(package)
     else:
@@ -66,7 +73,7 @@ def extract_and_store_documents(
             return scrub((text or "").replace("\x00", ""), address_lines=letter)[0].strip()
 
         # Never re-publish embedded contact blocks or raw scans from correspondence.
-        images = [] if letter else extract_images(pdf_path, lo, hi)
+        images = [] if letter else public_images(lo, hi)
         if package_needs_pdf_fallback(package, lo, hi):
             markdown = pdf_extractor.extract_content(pdf_path, lo, hi, title, images=images or None)
         else:
@@ -88,7 +95,7 @@ def extract_and_store_documents(
         plan["images"] = []
         if b["type"] == "correspondence":
             continue
-        images = extract_images(pdf_path, b["page_start"], b["page_end"])
+        images = public_images(b["page_start"], b["page_end"])
         local_sections = [dict(section_id=s["section_order"], section_text=s["section_text"])
                           for s in plan["sections"]]
         kept = assign_images_by_number(local_sections, images)
