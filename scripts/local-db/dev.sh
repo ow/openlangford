@@ -26,7 +26,7 @@ export AI_USAGE_LOGGING=false
 export AI_GATEWAY_ID=""
 export EMAIL_ALERT_DISPATCH_ENABLED=false DISCORD_POSTS_ENABLED=false
 export VITE_POSTHOG_KEY="" POSTHOG_PROJECT_ID=""
-echo "Web app -> local Supabase at $SUPABASE_URL (Studio: http://127.0.0.1:54323)"
+echo "Web app -> local Supabase at $SUPABASE_URL (Studio: http://127.0.0.1:$((LOCAL_API_PORT + 2)))"
 echo "Local admin login: $ADMIN_EMAILS / ${LOCAL_ADMIN_PASSWORD:-local-admin-password}"
 # Cloudflare runs the Worker's cron in production; here dev.sh runs the five-minute jobs every five minutes while the
 # server is up (LOCAL_CRON=false to leave them to cron.sh).

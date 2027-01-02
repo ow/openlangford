@@ -5,9 +5,21 @@ investigation's findings in the review bar runs on one machine with no productio
 
 | File | What it is |
 | --- | --- |
-| `seed.sql` | Two invented topics. Every name, number and date is made up. It needs an **empty** database with the migrations applied. |
+| `stack.sh up\|web\|down` | The replay's own local stack and the web app against it. |
+| `seed.sql` | Two invented topics. Every name, number and date is made up. It refuses to load into a database that already holds records. |
 | `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. |
-| `workers.sh` | The check, investigation and quick consumers against a local stack. It never reads the checkout's `.env`. |
+| `workers.sh` | The check, investigation and quick consumers against the replay's stack. It never reads the checkout's `.env`. |
+| `supabase/config.toml` | The Supabase CLI project for the replay's stack (`langford-replay`). |
+
+## It has its own database
+
+The replay never uses the development database (`langford-local`, API on 54321, database on 54322). It runs in a
+second stack, `langford-replay`, with its own containers and data volume, API on 55321, database on 55322, Studio on
+55323 and the web app on 5183. Every script in this directory selects that stack itself (`LOCAL_DB_STACK=replay`), so
+there is no step here that starts, empties, migrates or writes to `langford-local`, and the two can run side by side.
+With Docker it needs room for a second set of Supabase containers.
+
+The scripts run on the bash 3.2 that macOS ships.
 
 The two topics mirror real cases without copying them:
 
@@ -24,35 +36,41 @@ investigation.
 
 ## Steps
 
-**This empties the local database**, including any copy of the public data you loaded. `data/` must hold no export,
-or `reset.sh` loads it and the seed's ids collide (in an orb there is none).
-
 ```bash
-scripts/local-db/reset.sh                                                                 # empty schema and the local admin
-source scripts/local-db/lib.sh && lpsql -q < scripts/local-db/investigation-replay/seed.sql
-
-python3 scripts/local-db/investigation-replay/glimmer_stand_in.py --log /tmp/model-calls.jsonl &   # or real Ollama
-STAFF_GLIMMER_MODEL=muse-glimmer-1.5:latest LOCAL_CRON=false scripts/local-db/dev.sh &             # web on :5173
-scripts/local-db/investigation-replay/workers.sh                                                    # the three consumers
+scripts/local-db/investigation-replay/stack.sh up        # the replay's stack: schema, synthetic records, local admin
+scripts/local-db/investigation-replay/stack.sh web &     # web app on http://127.0.0.1:5183
+scripts/local-db/investigation-replay/workers.sh         # the three consumers, reading pages from :5183
 ```
 
-In an Amp orb, run the three long-lived commands as supervised services instead of background jobs:
+The model is whatever answers on 127.0.0.1:11434. On the Studio that is Ollama serving `muse-glimmer-1.5:latest`;
+the two findings then depend on the model, which is the point of that run. Anywhere without the model, start the
+stand-in first: `python3 scripts/local-db/investigation-replay/glimmer_stand_in.py --log /tmp/model-calls.jsonl &`.
+
+On the Studio, run this from a checkout of its own (a `git worktree` is enough), not the one the launchd check worker
+runs from: `workers.sh` rebuilds `apps/web/node_modules/.studio-check.mjs`, the runner that worker uses.
+
+`stack.sh up` empties the replay's database each time. `stack.sh down` stops the stack and deletes its data.
+
+In an Amp orb, run the long-lived commands as supervised services instead of background jobs:
 
 ```bash
 amp orb service start glimmer-stand-in --port 11434 --command 'exec python3 scripts/local-db/investigation-replay/glimmer_stand_in.py --log /tmp/model-calls.jsonl'
-amp orb service start langford-web --port 5173 --command 'STAFF_GLIMMER_MODEL=muse-glimmer-1.5:latest LOCAL_CRON=false exec scripts/local-db/dev.sh --port 5173 --host 127.0.0.1'
-amp orb service start langford-review-workers --command 'exec scripts/local-db/investigation-replay/workers.sh'
+amp orb service start langford-replay-web --port 5183 --command 'exec scripts/local-db/investigation-replay/stack.sh web'
+amp orb service start langford-replay-workers --command 'exec scripts/local-db/investigation-replay/workers.sh'
 ```
 
 Then, in a browser:
 
-1. Log in at `http://localhost:5173/login` as `admin@langford.local` / `local-admin-password`.
+1. Log in at `http://127.0.0.1:5183/login` as `admin@langford.local` / `local-admin-password`.
 2. Open one of the two topics and press **Check** in the review toolbar.
 3. The pill reads "Investigating…" once the check is saved. Leave the page.
 4. Come back after the worker log shows `investigate_matter` finished. The bar shows the investigation's report and
    its finding, with the records it rests on.
 
 To see the other states:
+
+The states below need SQL on the replay's database. Open it with
+`LOCAL_DB_STACK=replay bash -c 'source scripts/local-db/lib.sh && lpsql'`.
 
 * **Page changed:** press Check again and, while the investigation is queued, change the page:
   `update matters set meta = jsonb_set(meta, '{status_line}', '"Edited."') where id = 201;`
@@ -67,9 +85,9 @@ Fix with a real plan needs the real model.
 
 ## What was and was not run
 
-Every step above was run in an Amp orb on the Docker-free stack (`scripts/local-db/native.sh`), from `reset.sh` to
-the findings in the review bar. On a machine with Docker the same commands use the Supabase CLI stack; that path
-was not executed here.
+Every step above was run in an Amp orb on the Docker-free stack (`scripts/local-db/native.sh`), with bash 3.2.57
+first on the `PATH` for every script, from `stack.sh up` to the findings in the review bar. A full dump of the
+development database, which held records at the time, was identical before and after.
 
-With real Glimmer, skip the stand-in and have Ollama serve `muse-glimmer-1.5:latest` on its usual port. The seed's
-two findings then depend on the model, which is the point of that run.
+The Docker path (`supabase start` for a second project beside `langford-local`) was not executed: an orb cannot run
+containers. Neither was anything on macOS itself.

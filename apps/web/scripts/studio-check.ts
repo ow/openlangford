@@ -3,9 +3,9 @@ import { setTimeout as wait } from "node:timers/promises";
 import { readOnlyFetch } from "./gold-readonly";
 /** Local worker entrypoint, not an HTTP server. Python owns the lease, retries and guarded write. */
 import { createClient } from "@supabase/supabase-js";
-import { runCheck } from "../app/services/page-check.server";
+import { readPage, runCheck } from "../app/services/page-check.server";
 import { reviewPath, reviewKind } from "../app/services/page-reviews.server";
-import { setPageRenderer } from "../app/lib/page-render.server";
+import { renderPage, setPageRenderer } from "../app/lib/page-render.server";
 import { runWithAiRequestContext } from "../app/services/ai/usage-sink.server";
 import { STUDIO_MODEL } from "../app/services/ai/providers/studio.server";
 import { local } from "./studio-local";
@@ -26,13 +26,34 @@ async function main() {
   const snapshot = studioSnapshot(url);
   setPageRenderer(snapshot.render);
   const endpoint = process.env.SUPABASE_URL!;
-  if (process.argv[3] === "--investigate") {
+  const mode = process.argv[3];
+  if (mode === "--investigate" || mode === "--snapshot") {
     // The separate investigator process gets only the public RLS key. The parent
     // checks priority without granting the investigator access to private jobs.
     if (process.env.SUPABASE_SECRET_KEY) throw new Error("The investigator must not have staff access");
     const db = createClient(endpoint, process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY!, {
       auth: { persistSession: false }, global: { fetch: readOnlyFetch(endpoint) },
     });
+    if (mode === "--snapshot") {
+      // What a check keeps for its investigation (the page as read, and its topic), without the check: for a
+      // read-only run of the investigation, which has no staff key to run the check with. With "-" the page is
+      // one kept from an earlier check instead, to investigate the page as it read then.
+      const matter = await matterForPath(db, path);
+      if (!matter) throw new Error("Not a topic the public can read");
+      let page, digest;
+      if (process.argv[4] === "-") {
+        const kept = JSON.parse(readFileSync(0, "utf8"));
+        if (kept.matter !== matter) throw new Error("That snapshot is of another topic's page");
+        page = kept.page;
+        if (!page?.heading || !Array.isArray(page.entries)) throw new Error("That is not a page snapshot");
+        digest = createHash("sha256").update(JSON.stringify(page)).digest("hex");
+      } else {
+        page = readPage(await renderPage(origin, path));
+        digest = await snapshot.checkedDigest();
+      }
+      process.stdout.write(JSON.stringify({ snapshot: JSON.stringify({ page, matter }), digest, trace: {}, ai_model: STUDIO_MODEL }));
+      return;
+    }
     const yieldToInteractive = async (signal: AbortSignal) => {
       const marker = process.env.REVIEW_PAUSE_FILE;
       while (marker && existsSync(marker)) await wait(1000, undefined, { signal });
@@ -74,4 +95,8 @@ async function main() {
 }
 
 console.log = console.debug = () => {};
-main().catch(error => { process.exitCode = error instanceof PageChangedError ? 75 : 1; });
+main().catch(error => {
+  // The worker discards this; a person running the read-only check reads it.
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = error instanceof PageChangedError ? 75 : 1;
+});

@@ -1,5 +1,12 @@
 -- Synthetic records for the end-to-end run. Every name, number and date is invented; none is Langford data.
 begin;
+-- Only into an empty database. On one that holds records (a local copy of the public data, say) these ids would
+-- collide with, or sit among, real ones: this stops before the first row.
+do $$ begin
+  if exists (select from matters) or exists (select from meetings) then
+    raise exception 'The replay seed is for an empty database, and this one has records. Nothing was loaded.';
+  end if;
+end $$;
 -- The worker builds a scraper for every job; the base URL is a closed local port so nothing can reach the City's site.
 insert into municipalities (id, slug, name, short_name, province, source_config) values (1, 'langford', 'City of Langford', 'Langford', 'BC', '{"type": "civicweb", "base_url": "http://127.0.0.1:9"}');
 insert into organizations (id, name, classification, municipality_id) values (1, 'Council', 'Council', 1);

@@ -159,6 +159,110 @@ def test_a_timed_out_investigation_is_saved_as_failed_with_its_reason(monkeypatc
     assert saved.args[1][6].adapted["findings"] == []
 
 
+def unsaved_run(monkeypatch, snapshot_code=0, investigate_code=0, stale=False, argv=()):
+    """Runs the read-only command with the runner mocked. Returns (exit code, the runner's calls)."""
+    import json
+    from pipeline.ai import page_check as check
+    # Everything a shell on the Studio may hold. None of it may reach the runner.
+    for k in ("SUPABASE_SECRET_KEY", "DATABASE_URL", "OPENAI_API_KEY"):
+        monkeypatch.setenv(k, "staff-only")
+    for k, v in (("SUPABASE_URL", "https://other.example"), ("VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY", "from-env"),
+                 ("REVIEW_ORIGIN", "http://127.0.0.1:5173"), ("STAFF_GLIMMER_MODEL", "")):
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(check, "connect", MagicMock(side_effect=AssertionError("no database connection")))
+    monkeypatch.setattr(check, "watch_priority", MagicMock())
+    digest = "b" * 64
+    snapshot = json.dumps({"page": {"heading": "One"}, "matter": 1})
+    calls = []
+
+    def process(cmd, **kwargs):
+        if cmd[0] != "node":
+            return MagicMock(returncode=0)  # building the runner
+        calls.append((cmd, kwargs))
+        if "--snapshot" in cmd:
+            out = {"snapshot": snapshot, "digest": digest, "trace": {}, "ai_model": check.MODEL}
+            return MagicMock(returncode=snapshot_code, stdout=json.dumps(out), stderr=b"noise\nCould not load the public page.")
+        return MagicMock(returncode=investigate_code, stderr=b"Local page inference failed",
+                         stdout=json.dumps({**investigated([finding()], stale=stale), "report": {
+                             "version": 1, "status": "complete", "digest": digest, "counts": {"searches": 2, "reads": 2},
+                             "findings": [{"key": None, "kind": "stale_status", "detail": "Council adopted the bylaw.", "flagged": True},
+                                          {"key": None, "kind": "missing_outcome", "detail": "Council adopted Bylaw No. 3027.",
+                                           "elsewhere": "This decision is on Bylaw 3027.", "sources": []}]}}))
+
+    monkeypatch.setattr(check.subprocess, "run", process)
+    return check.main(["/matters/one", *argv]), calls
+
+
+def test_the_read_only_run_uses_the_worker_runner_with_the_public_key_and_touches_no_database(monkeypatch, capsys):
+    import tomllib
+    from pipeline.ai import page_check as check
+    code, calls = unsaved_run(monkeypatch)
+    assert code == 0
+    check.connect.assert_not_called()
+    check.watch_priority.assert_not_called()
+    (first, snap), (second, investigate) = calls
+    # Its own build of the same runner: the snapshot a check would keep, then the investigation of exactly that page.
+    assert first[1].endswith(check.UNSAVED_RUNNER) and first[2:] == ["/matters/one", "--snapshot"]
+    assert second[1] == first[1] and second[2:] == ["/matters/one", "--investigate", "b" * 64]
+    assert investigate["input"] == b'{"page": {"heading": "One"}, "matter": 1}' and snap["input"] is None
+    public = tomllib.loads((check.WEB / "wrangler.toml").read_text())["vars"]
+    for env in (snap["env"], investigate["env"]):
+        # The site's public settings, whatever the shell holds, and the public origin.
+        assert env["SUPABASE_URL"] == public["VITE_SUPABASE_URL"]
+        assert env["VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY"] == public["VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY"]
+        assert env["OPENAI_API_KEY"] == "" and "staff-only" not in env.values()
+        assert not {"SUPABASE_SECRET_KEY", "DATABASE_URL", "REVIEW_ORIGIN", "REVIEW_PAUSE_FILE"} & set(env)
+    said = capsys.readouterr().out
+    assert "https://openlangford.ca/matters/one" in said and "nothing is saved" in said
+    assert "would add 1 unrated flag(s)" in said and "stale_status: Council adopted the bylaw." in said
+    assert "2022-04-19 item:3802" in said
+    assert "not proposed for this page (1)" in said and "This decision is on Bylaw 3027." in said
+
+
+def test_the_read_only_run_says_which_step_failed_and_what_a_changed_page_means(monkeypatch, capsys):
+    assert unsaved_run(monkeypatch, snapshot_code=1)[0] == 1
+    assert "could not read the page as a check would: Could not load the public page." in capsys.readouterr().out
+    code, calls = unsaved_run(monkeypatch, investigate_code=1)
+    said = capsys.readouterr().out
+    assert code == 1 and len(calls) == 2
+    assert "did not finish: Local page inference failed" in said and "add no flag" in said
+    assert unsaved_run(monkeypatch, stale=True)[0] == 0
+    said = capsys.readouterr().out
+    assert "would add no flag while the page differs" in said and "unrated flag(s)" not in said
+
+
+@pytest.mark.parametrize("wrap", [lambda text: text, lambda text: __import__("json").dumps(text),
+                                  lambda text: __import__("json").dumps({"snapshot": text, "flags": []})])
+def test_the_read_only_run_can_investigate_a_page_an_earlier_check_kept(monkeypatch, capsys, tmp_path, wrap):
+    # As a check stored it (not as Python would write it again): the fingerprint is of this text's page.
+    text = '{"page":{"heading":"One","entries":[]},"matter":1}'
+    kept = tmp_path / "kept.json"
+    kept.write_text(wrap(text))
+    code, calls = unsaved_run(monkeypatch, stale=True, argv=["--snapshot", str(kept)])
+    assert code == 0
+    (first, snap), _ = calls
+    assert first[2:] == ["/matters/one", "--snapshot", "-"] and snap["input"] == text.encode()
+    assert "the one in the snapshot, which reads differently from the public page now" in capsys.readouterr().out
+    kept.write_text('{"flags": []}')
+    with pytest.raises(SystemExit, match="page snapshot"):
+        unsaved_run(monkeypatch, argv=["--snapshot", str(kept)])
+
+
+def test_the_read_only_run_is_for_one_topic_and_never_overwrites_a_file(monkeypatch, tmp_path):
+    from pipeline.ai import page_check as check
+    monkeypatch.setattr(check.subprocess, "run", MagicMock(side_effect=AssertionError("nothing may run")))
+    kept = tmp_path / "kept.json"
+    kept.write_text("{}")
+    for argv in (["/meetings/one"], ["/matters/one", "/matters/two"], ["/matters/one?x=1"], ["/matters/one", "--save"],
+                 ["/matters/one", "--output", str(kept)], ["/matters/one", "--origin", "https://openlangford.ca"]):
+        with pytest.raises(SystemExit):
+            check.main(argv)
+    assert kept.read_text() == "{}"
+    monkeypatch.setenv("STAFF_GLIMMER_MODEL", check.MODEL)
+    with pytest.raises(ValueError, match="Only a topic"):
+        read_page("/meetings/one", unsaved=True)
+
+
 def test_every_check_of_a_topic_queues_one_investigation_of_the_page_it_read(monkeypatch):
     from pipeline.ai import page_check as check
     monkeypatch.delenv("MATTER_INVESTIGATOR_SHADOW", raising=False)

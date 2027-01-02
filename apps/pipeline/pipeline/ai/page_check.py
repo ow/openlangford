@@ -26,6 +26,9 @@ FIELDS = ("kind", "title", "ai_flags", "ai_rated_history", "ai_page_issue",
           "ai_summary", "ai_guidance_version", "ai_entries", "ai_model")
 # Replaying a check against a local dev server and database. Anything else reads the public site.
 LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost):\d{2,5}")
+# Built from apps/web/scripts/studio-check.ts. The read-only run builds its own copy, so trying a branch
+# never replaces the runner a working consumer is using.
+RUNNER, UNSAVED_RUNNER = ".studio-check.mjs", ".studio-check-unsaved.mjs"
 
 
 class ReviewRetry(RuntimeError):
@@ -102,32 +105,39 @@ def investigation_output(data):
                     and isinstance(f.get("excerpt"), str) and isinstance(f.get("reason"), str) for f in flags))
 
 
-def read_page(path, *, investigation_digest=None, snapshot=None, capture=False):
+def read_page(path, *, investigation_digest=None, snapshot=None, capture=False, unsaved=False):
+    """One run of the Node runner. `unsaved` is the read-only run (main, below): it takes the page's snapshot
+    with the public key instead of running the check, and never looks at the job queue."""
     if not PATH.fullmatch(path) or path.split("/")[-1] in {".", "..", "closed"}:
         raise ValueError("Invalid review path")
     if os.environ.get("STAFF_GLIMMER_MODEL") != MODEL:
         raise RuntimeError("Local checks not configured")
+    investigating = investigation_digest is not None
+    if unsaved and not path.startswith("/matters/"):
+        raise ValueError("Only a topic is investigated")
     # The Node runner needs public data reads and review examples, not cloud
     # model credentials, a DB password or permission to send mail.
-    key = "SUPABASE_SECRET_KEY" if investigation_digest is None else "VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY"
+    key = "VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY" if investigating or unsaved else "SUPABASE_SECRET_KEY"
     env = {k: os.environ[k] for k in ("PATH", "SUPABASE_URL", key)}
     if LOOPBACK.fullmatch(os.environ.get("REVIEW_ORIGIN", "")):
         env["REVIEW_ORIGIN"] = os.environ["REVIEW_ORIGIN"]
     env.update(PIPELINE_PYTHON=sys.executable, PYTHONPATH=str(PIPELINE),
                STAFF_GLIMMER_MODEL=MODEL, AI_USAGE_LOGGING="false", OPENAI_API_KEY="", PYTHON_DOTENV_DISABLED="1")
-    cmd = ["node", str(WEB / "node_modules/.studio-check.mjs"), path]
-    if investigation_digest is not None:
+    cmd = ["node", str(WEB / "node_modules" / (UNSAVED_RUNNER if unsaved else RUNNER)), path]
+    if investigating:
         if not path.startswith("/matters/") or not re.fullmatch("[a-f0-9]{64}", investigation_digest):
             raise ValueError("Invalid investigation inputs")
         if not snapshot:
             raise ValueError("Missing investigation snapshot")
         cmd.extend(["--investigate", investigation_digest])
+    elif unsaved:
+        cmd.extend(["--snapshot", "-"] if snapshot else ["--snapshot"])
     elif capture:
         cmd.append("--capture")
     with tempfile.TemporaryDirectory(prefix="review-run-") as tmp:
         stop = threading.Event()
         watcher = None
-        if investigation_digest is not None:
+        if investigating and not unsaved:
             marker = Path(tmp) / "pause"
             marker.touch()
             env["REVIEW_PAUSE_FILE"] = str(marker)
@@ -143,14 +153,20 @@ def read_page(path, *, investigation_digest=None, snapshot=None, capture=False):
     if result.returncode == 75 and path.startswith("/properties/"):
         raise ReviewRetry("Address changed while checking")
     if result.returncode:
-        raise RuntimeError("Studio page check failed; previous review preserved")
+        failure = RuntimeError("Studio page check failed; previous review preserved")
+        # Shown only by the read-only run, to the person at the terminal. The worker never passes it on.
+        failure.detail = (result.stderr or b"").decode(errors="replace").strip()[-2000:]
+        raise failure
     data = json.loads(result.stdout)
     if (data.get("ai_model") != MODEL or not isinstance(data.get("trace"), dict)
             or not re.fullmatch("[a-f0-9]{64}", data.get("digest", ""))):
         raise ValueError("Missing review trace or fingerprint")
-    if investigation_digest is not None:
+    if investigating:
         if data["digest"] != investigation_digest or not investigation_output(data):
             raise ValueError("Investigation did not match its page")
+    elif unsaved:
+        if set(data) != {"snapshot", "digest", "trace", "ai_model"} or not isinstance(data["snapshot"], str):
+            raise ValueError("Invalid page snapshot")
     elif set(data) != set(FIELDS) | {"trace", "digest", "snapshot"} or not data["ai_summary"]:
         raise ValueError("Invalid local page check result")
     return data
@@ -330,3 +346,124 @@ def run(job):
         return {"model": MODEL, "entries": data["ai_entries"], "flags": len(data["ai_flags"])}
 
     return run_write(persist, opener=connect)
+
+
+def main(argv):
+    """Investigate one topic the way a check of it would, and save nothing.
+
+        .venv/bin/python -m pipeline.ai.page_check /matters/<slug> [--output FILE] [--snapshot FILE]
+
+    Reads the public page and the public records with the site's publishable key (from apps/web/wrangler.toml; no
+    .env value is used), asks only the local model, and prints what the worker would add to the review. With
+    --origin http://127.0.0.1:5173 it reads a local dev server and the local stack in SUPABASE_URL instead.
+
+    The same runner, limits and refusals as the worker's (read_page). It holds the public key only and opens no
+    database connection, so it cannot read a review, a job or a staff rating: whether a finding repeats a flag
+    already on the review is not decided here.
+    """
+    import tomllib
+    usage = ("usage: python -m pipeline.ai.page_check /matters/<slug> [--output FILE] [--snapshot FILE]"
+             " [--origin http://127.0.0.1:PORT]")
+    options = {"--output": None, "--origin": None, "--snapshot": None}
+    paths = []
+    rest = list(argv)
+    while rest:
+        arg = rest.pop(0)
+        if arg in options and rest:
+            options[arg] = rest.pop(0)
+        elif arg.startswith("-"):
+            raise SystemExit(usage)
+        else:
+            paths.append(arg)
+    if len(paths) != 1 or not re.fullmatch(r"/matters/[a-z0-9-]+", paths[0]):
+        raise SystemExit(usage)
+    path, output, origin = paths[0], options["--output"], options["--origin"]
+    if output and Path(output).exists():
+        raise SystemExit(f"{output} exists; name a new file.")
+    kept = None
+    if options["--snapshot"]:
+        # A page kept by an earlier check (review_runs.page_snapshot), or an earlier --output of this command.
+        try:
+            kept = Path(options["--snapshot"]).read_text()
+            for _ in range(3):  # the text itself, a JSON string holding it, or a result that carries it
+                value = json.loads(kept)
+                inner = value if isinstance(value, str) else value.get("snapshot") if isinstance(value, dict) else None
+                if not isinstance(inner, str):
+                    break
+                kept = inner  # passed on as written: the fingerprint is of this text's page
+            if not isinstance(value, dict) or not {"page", "matter"} <= set(value):
+                raise ValueError
+        except (OSError, ValueError):
+            raise SystemExit("--snapshot needs a file holding a check's page snapshot: {\"page\": …, \"matter\": …}.")
+    if origin:
+        if not LOOPBACK.fullmatch(origin) or not LOOPBACK.fullmatch(os.environ.get("SUPABASE_URL", "")):
+            raise SystemExit("--origin is for a local dev server, with SUPABASE_URL set to the local stack.")
+        if not os.environ.get("VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY"):
+            raise SystemExit("Set VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY to the local stack's publishable key.")
+        os.environ["REVIEW_ORIGIN"] = origin
+    else:
+        public = tomllib.loads((WEB / "wrangler.toml").read_text())["vars"]
+        os.environ.update(SUPABASE_URL=public["VITE_SUPABASE_URL"],
+                          VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY=public["VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY"])
+        os.environ.pop("REVIEW_ORIGIN", None)
+        origin = "https://openlangford.ca"
+    os.environ["STAFF_GLIMMER_MODEL"] = MODEL
+    subprocess.run(["node_modules/.bin/esbuild", "scripts/studio-check.ts", "--bundle", "--platform=node", "--format=esm",
+                    "--packages=external", f"--outfile=node_modules/{UNSAVED_RUNNER}", "--define:import.meta.env={}",
+                    "--log-level=warning"], cwd=WEB, check=True)
+    print(f"{origin}{path}\n  read-only: public key, local model ({MODEL}), nothing is saved", flush=True)
+    started = datetime.now(timezone.utc)
+    failures = (OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError)
+    said = lambda exc: (getattr(exc, "detail", "").splitlines() or [str(exc)])[-1]
+    try:
+        # The snapshot a check keeps for its investigation: the page as it reads now, and its topic.
+        page = read_page(path, unsaved=True, snapshot=kept)
+    except failures as exc:
+        print(f"  could not {'use that snapshot' if kept else 'read the page as a check would'}: {said(exc)}")
+        return 1
+    try:
+        data = {"snapshot": page["snapshot"], **read_page(
+            path, investigation_digest=page["digest"], snapshot=page["snapshot"], unsaved=True)}
+    except failures as exc:
+        # What the worker saves as "did not finish", with the runner's own words for the person at the terminal.
+        why = "it ran past the 30-minute limit" if isinstance(exc, subprocess.TimeoutExpired) else said(exc)
+        print(f"  the investigation did not finish: {why}\n  the review bar would say so and add no flag")
+        return 1
+    report, flags = data["report"], data["flags"]
+    counts = report.get("counts") or {}
+    took = round((datetime.now(timezone.utc) - started).total_seconds())
+    cited = lambda sources: "".join(f"\n        {s['date']} {s['ref']} “{s['quote'][:160]}”" for s in sources or [])
+    print(f"  page fingerprint {data['digest'][:12]}")
+    print(f"  investigation {report['status']}: {counts.get('searches')} lookups, {counts.get('reads')} records read, "
+          f"{len(report.get('timeline') or [])} dated steps, {took} s")
+    if kept:
+        print("  the page investigated is the one in the snapshot" + (
+            ", which reads differently from the public page now" if data["stale"]
+            else ", and the public page still reads the same"))
+    if data["stale"]:
+        # The worker reports findings for a page that has changed since, and adds none of them as flags.
+        print(f"  would add no flag while the page differs; proposed for the page as investigated ({len(flags)}):")
+    else:
+        print(f"  would add {len(flags)} unrated flag(s) to the review bar"
+              " (before dropping any that repeat a flag already on the review):")
+    for f in flags:
+        print(f"    [{f.get('key') or 'page'}] {f.get('finding')}: {f['reason']}\n      fix: {f.get('fix')}"
+              f"{cited(f['research'].get('sources'))}")
+    apart = [f for f in report.get("findings") or [] if not f.get("flagged")]
+    if apart:
+        print(f"  found, not proposed for this page ({len(apart)}):")
+    for f in apart:
+        elsewhere = f"\n      {f['elsewhere']}" if f.get("elsewhere") else ""
+        print(f"    [{f.get('key') or 'page'}] {f.get('kind')}: {f.get('detail')}{elsewhere}{cited(f.get('sources'))}")
+    if report.get("gaps"):
+        print("  not finished:\n" + "\n".join(f"    - {gap}" for gap in report["gaps"]))
+    if output:
+        # Everything the worker would keep: the snapshot, every lookup, the flags and the report.
+        with open(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            json.dump(data, out, indent=2)
+        print(f"  full result: {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

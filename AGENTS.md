@@ -49,7 +49,7 @@ scripts/local-db/start.sh     # local Postgres, PostgREST and auth with the sche
 amp orb service start langford-web --port 5173 --command 'exec scripts/local-db/dev.sh --port 5173 --host 127.0.0.1' --portal
 LEDGER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:54322/postgres uv run pytest -q --no-cov   # from apps/pipeline, with the Postgres-backed tests
 ```
-The database starts empty: load synthetic records (`scripts/local-db/investigation-replay/`), never production data.
+The database starts empty: never load production data. `scripts/local-db/investigation-replay/` replays Check on synthetic records in a second stack of its own (`stack.sh up`).
 The web suites that `docker exec` into a Postgres container stay skipped. See `scripts/local-db/README.md`.
 
 ## Visual review for pull requests

@@ -18,8 +18,9 @@ source "$(dirname "$0")/lib.sh"
 PG_BIN="${PG_BIN:-/usr/lib/postgresql/17/bin}"
 POSTGREST_VERSION=v18.0
 AUTH_VERSION=v2.201.0
-DATA="$NATIVE_DIR/pgdata" BIN="$NATIVE_DIR/bin"
-API_PORT=54321 DB_PORT=54322 REST_PORT=54331 AUTH_PORT=54332
+DATA="$NATIVE_DIR/pgdata" BIN="$NATIVE_HOME/bin"
+API_PORT="$LOCAL_API_PORT" DB_PORT="$LOCAL_DB_PORT" REST_PORT=$((LOCAL_API_PORT + 10)) AUTH_PORT=$((LOCAL_API_PORT + 11))
+SERVICE="${LOCAL_DB_PROJECT%-local}"  # langford-db, or langford-replay-db for the replay's stack
 admin_psql() { psql -X -q -h 127.0.0.1 -p "$DB_PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 wait_for() { local what="$1"; shift; for _ in $(seq 1 100); do "$@" && return 0; sleep 0.3; done; echo "Timed out waiting for $what" >&2; return 1; }
@@ -49,7 +50,7 @@ install() {
     curl -fsSL "https://github.com/supabase/auth/releases/download/$AUTH_VERSION/auth-$AUTH_VERSION-$auth.tar.gz" | tar -xz -C "$BIN/auth"
     echo "$AUTH_VERSION" > "$BIN/auth/.version"
   fi
-  touch "$NATIVE_DIR/installed"
+  touch "$NATIVE_HOME/installed"
 }
 
 # One JWT secret per machine, and the two API keys signed with it. Generated here, never committed.
@@ -91,13 +92,13 @@ run() {
 svc_start() {
   local name="$1" port="$2"
   listening "$port" && return 0
-  if in_orb; then amp orb service start "langford-$name" --port "$port" --command "exec '$LOCAL_DB_DIR/native.sh' run $name" >/dev/null
+  if in_orb; then amp orb service start "$SERVICE-$name" --port "$port" --command "LOCAL_DB_STACK=$LOCAL_DB_STACK exec '$LOCAL_DB_DIR/native.sh' run $name" >/dev/null
   else nohup "$LOCAL_DB_DIR/native.sh" run "$name" >"$NATIVE_DIR/$name.log" 2>&1 & echo $! > "$NATIVE_DIR/$name.pid"; fi
   wait_for "$name on port $port" listening "$port"
 }
 svc_stop() {
   local name="$1"
-  if in_orb; then amp orb service stop "langford-$name" >/dev/null 2>&1 || true
+  if in_orb; then amp orb service stop "$SERVICE-$name" >/dev/null 2>&1 || true
   elif [ -s "$NATIVE_DIR/$name.pid" ]; then kill "$(cat "$NATIVE_DIR/$name.pid")" 2>/dev/null || true; rm -f "$NATIVE_DIR/$name.pid"; fi
 }
 
@@ -129,7 +130,7 @@ SQL
 auth_ready() { [ "$(admin_psql -d postgres -Atc "select to_regprocedure('auth.uid()') is not null and to_regclass('auth.users') is not null" 2>/dev/null)" = t ]; }
 
 up() {
-  [ -e "$NATIVE_DIR/installed" ] || install
+  [ -e "$NATIVE_HOME/installed" ] || install
   keys
   if [ ! -s "$DATA/PG_VERSION" ]; then
     echo "Creating the local database cluster in $DATA"
@@ -167,7 +168,7 @@ status() {
   echo "Database   postgresql://postgres:postgres@127.0.0.1:$DB_PORT/postgres"
 }
 
-mkdir -p "$NATIVE_DIR"
+mkdir -p "$NATIVE_DIR" "$NATIVE_HOME"
 case "${1:-}" in
   install | up | down | reset | status) "$1" ;;
   run) shift; run "$@" ;;

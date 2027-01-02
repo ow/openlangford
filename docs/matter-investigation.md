@@ -69,21 +69,33 @@ To roll back, check out the previous revision on the Studio and restart both wor
 
 ## Checking a page without saving anything
 
-To see what the investigation would hand the review bar for a page, with real Glimmer and the public records, and write nothing:
+To see what a check's investigation would hand the review bar for a topic, with real Glimmer and the public records, and write nothing:
 
 ```sh
-cd apps/web
-node_modules/.bin/esbuild scripts/gold-checks.ts --bundle --platform=node --format=esm --packages=external \
-  --outfile=node_modules/.gold-checks.mjs '--define:import.meta.env={}'
-PIPELINE_PYTHON="$PWD/../pipeline/.venv/bin/python" PYTHONPATH="$PWD/../pipeline" \
-  node node_modules/.gold-checks.mjs --arm investigator --paths /matters/<slug> --output "/tmp/investigation-$(date +%s).json"
+cd apps/pipeline
+.venv/bin/python -m pipeline.ai.page_check /matters/<slug> --output "/tmp/investigation-$(date +%s).json"
 ```
 
-It reads the page from openlangford.ca and the records through `SUPABASE_URL` with the public key from `.env` (it drops the service key before it starts), through a transport that refuses every write. It calls only the local model, never a paid one. It prints the flags that would be added with their records, what was found and not proposed, and why a run is incomplete; the output file holds the full result, including every lookup. No job is queued and no review is touched, so the review bar will not show this run. Add more paths separated by commas. `--arm quick` does the same for the ordinary check (it needs the service key for staff ratings, still read-only).
+This is the worker's own path, not a separate harness. It builds the worker's Node runner from the checkout (as a second file, so a running consumer's runner is not replaced), takes the snapshot a check keeps for its investigation (the page as it reads now, fetched past the cache, and its topic), and hands that snapshot to the same `--investigate` run the `investigate_matter` job makes. The result passes the worker's own checks: the fingerprint must match, and every flag must be an unrated, unverified, sourced proposal. It prints the flags the worker would add with their records, what was found and not proposed, why a run is incomplete, and whether the page changed while it ran (the worker then adds nothing). `--output` keeps the whole result: the snapshot, every lookup, the flags and the report.
+
+What it can reach:
+
+* The only key is the site's publishable one, read from `apps/web/wrangler.toml` together with the public database address. No `.env` value is used, and the runner starts with nothing else in its environment: no service key, no database password, no paid-model key. It refuses to start if a service key is present.
+* Every database request goes through `readOnlyFetch`, which allows reads of the public tables and three search functions and refuses everything else.
+* It opens no database connection of its own, queues no job and saves no run, so the review bar will not show this run.
+* It asks only the local model on the loopback port. If that is not running, it says the investigation did not finish.
+
+What it cannot show: the flags already on the page's review are staff-only, so it does not drop a finding that repeats one (the worker does), and it does not run the ordinary check that comes first.
+
+To investigate a page as an earlier check read it, add `--snapshot FILE`. The file holds that check's page snapshot, `{"page": …, "matter": …}`: the text of `langford_inference.review_runs.page_snapshot`, or an earlier `--output` of this command (which carries it). The snapshot must be of the same topic. The run says whether the public page still reads the same; if it does not, the findings are for the snapshot's page and the worker would add none of them. Without `--snapshot` the command takes the snapshot itself, so a topic with no earlier one needs nothing more.
+
+For a local stack instead of the public site, add `--origin http://127.0.0.1:5183` (the dev server) with `SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY` set to that stack's values; both addresses must be loopback.
+
+`apps/web/tests/gold/README.md` has the comparison harness (`gold-checks.ts --arm investigator`), which prints the same flags for several pages and can record and replay the records it read. It reads `.env` and does not go through the worker.
 
 ## Replaying locally
 
-`scripts/local-db/investigation-replay/` has synthetic records for two cases and a stand-in for the model, so the whole path runs from the toolbar with no production data and no inference. See its README.
+`scripts/local-db/investigation-replay/` has synthetic records for two cases and a stand-in for the model, so the whole path runs from the toolbar with no production data and, where the model is not installed, no inference. It runs in a local stack of its own (`langford-replay`), never in the development database, and its scripts run on macOS's bash 3.2. See its README.
 
 ## What is not established
 

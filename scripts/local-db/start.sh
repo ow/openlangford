@@ -11,7 +11,7 @@ fi
 # A fresh database has no recorded migrations yet: build it.
 if [ "$(lpsql -At -c "select to_regclass('supabase_migrations.schema_migrations') is null or not exists (select 1 from supabase_migrations.schema_migrations)")" = t ]; then
   "$LOCAL_DB_DIR/apply-migrations.sh"
-  if [ -f "$LOCAL_DB_DIR/data/tables.txt" ]; then "$LOCAL_DB_DIR/load-seed.sh"; fi
+  if [ "$LOCAL_DB_STACK" = local ] && [ -f "$LOCAL_DB_DIR/data/tables.txt" ]; then "$LOCAL_DB_DIR/load-seed.sh"; fi
   "$LOCAL_DB_DIR/create-admin.sh"
 else
   # Pick up migrations added since the last run.
