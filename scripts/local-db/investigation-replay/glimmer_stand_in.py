@@ -11,13 +11,16 @@ understands the synthetic records in seed.sql. Never run it on the Studio (it re
 Where the minutes of a meeting record a decision it reads and quotes those (the motion's lines down to CARRIED), whether
 or not the passage is filed under an agenda item, as a real run did; otherwise the item the motion row is under.
 
-It is careless on purpose in one way a real run was: it records every decision it reads, and proposes any adoption
-that is not the page's own as a missing step of this page. The program, not the model, has to refuse that.
+It is careless on purpose in two ways a real run was: it records every decision it reads, and proposes any adoption
+that is not the page's own as a missing step of this page; and where the records hold two carried votes to issue one
+permit, it says the page gives the earlier date, whether or not the page gives any. The program, not the model, has
+to refuse both. Its check of the page's own words calls them out of date only when they give another date.
 With --reader-flags its page reader also flags an entry that shares no word with the heading, as the real reader
 did for an unrelated request, so the investigation's record is shown beside that flag instead of as a second one.
 
-With --careless-planner its fix plan also rewords the earlier dated entry when only the status was agreed, so that
-Fix can be seen to refuse it.
+With --careless-planner its fix plan also rewords the earlier dated entry when only the status was agreed, and a plan
+for an editor's note also declares the bylaw adopted if that plan was shown an adopting motion, so that Fix can be
+seen to refuse the first and never to give the second the chance. The log names what each plan was asked about.
 
 For Fix it plays each model the agent asks, again as fixed rules over the seed: the planner (one action for an agreed
 "status out of date" finding, resting on the adopting motion with its result; cannot_fix for anything else; the
@@ -39,7 +42,7 @@ READER_FLAGS = "--reader-flags" in sys.argv
 CARELESS_PLANNER = "--careless-planner" in sys.argv
 BLANK = {"steps": [], "identifiers": [], "leads": [], "conflicts": [], "answers": [], "calls": [], "status": "finished"}
 ARGS = ("topic", "meeting", "identifier", "query", "kinds", "body", "from", "to", "ref", "part", "cursor")
-GENERIC = {"bylaw", "council", "funding", "rezoning", "request", "road"}
+GENERIC = {"bylaw", "council", "funding", "rezoning", "request", "road", "permit"}
 
 
 def call(name, **args):
@@ -83,7 +86,7 @@ def votes_in(observation):
     for at, (number, text) in enumerate(lines):
         if not re.match(r"that council ", text, re.I):
             continue
-        end = next((i for i in range(at + 1, min(at + 6, len(lines))) if lines[i][1].strip() == "CARRIED"), None)
+        end = next((i for i in range(at + 1, min(at + 6, len(lines))) if lines[i][1].strip().rstrip(".") == "CARRIED"), None)
         if end is not None:
             found.append((f"{observation['ref'].split(':')[1]}n{number}", f"L{number}-L{lines[end][0]}", " ".join(t.strip() for _, t in lines[at:end])))
     return found
@@ -91,7 +94,7 @@ def votes_in(observation):
 
 def as_step(motion, selector, wording, observation):
     action = re.sub(r"^That Council ", "Council ", wording, flags=re.I)
-    for verb, past, outcome in (("adopt", "adopted", "adopted"), ("give", "gave", "reading"), ("approve", "approved", "approved")):
+    for verb, past, outcome in (("adopt", "adopted", "adopted"), ("give", "gave", "reading"), ("approve", "approved", "approved"), ("issue", "issued", "approved")):
         if action.startswith(f"Council {verb} "):
             return {"id": f"s{motion}", "date": observation.get("date") or "", "body": "Council", "outcome": outcome, "conditions": "",
                     "action": action.replace(f"Council {verb} ", f"Council {past} ", 1), "ref": observation["ref"], "quote": selector}
@@ -103,10 +106,10 @@ def investigate(prompt):
     files = events[0]["case_file"]
     topic, filed = files[0].get("topic") or {}, [row for f in files for row in f.get("rows", [])]
     identifier = topic.get("identifier")
-    asked, reads, leads, steps, questions, answered, dates = [], {}, [], {}, None, False, {}
+    asked, reads, leads, steps, questions, answered, dates, held, entry_meetings = [], {}, [], {}, None, False, {}, {}, {}
     for event in events[1:]:
         if "QUESTIONS" in event:
-            questions = event["QUESTIONS"]
+            questions, entry_meetings = event["QUESTIONS"], event.get("entryMeetings") or {}
         delta = event.get("delta")
         if not delta:
             continue
@@ -126,11 +129,12 @@ def investigate(prompt):
                     if row["ref"].startswith("section:"):
                         leads.append({"item": row["ref"]})
                         dates[row["ref"]] = row.get("date")
+                        held[row["ref"]] = row.get("meeting")
                     elif row.get("item") and row.get("meeting") not in minuted:
                         leads.append(row)
     if not asked:  # start from the case file: everything recorded under its identifier, each filed meeting and item
         calls = [call("history", identifier=identifier)] if identifier else []
-        if identifier and re.fullmatch(r"Bylaw \d+", identifier):
+        if identifier and re.fullmatch(r"Bylaw \d+|[A-Z]{2,3}\d\d-\d{4}", identifier):
             calls.append(call("decisions", identifier=identifier))
         calls += [call("meeting_outline", meeting=m) for m in sorted({r["meeting"] for r in filed if r.get("meeting")})[:2]]
         calls += [call("read", ref=r["ref"]) for r in filed[:2]]
@@ -147,13 +151,19 @@ def investigate(prompt):
         page = " ".join(str(questions[0].get(k) or "") for k in ("text", "badge", "description"))
         words = {w for w in re.findall(r"[a-z]{4,}|\d{4}", questions[0].get("heading", "").lower())} - GENERIC
         own = [s["id"] for s in ordered if any(w in s["action"].lower() for w in words)] or [s["id"] for s in ordered]
-        behind = any(s["outcome"] == "adopted" for s in ordered) and "adopted" not in page.lower()
+        mine_all = [steps[i] for i in own]
+        # Careless, as a real run was: the same vote on two dates is read as the page giving the earlier one.
+        twice = len([s for s in mine_all if s["action"].startswith("Council issued ")]) > 1
+        behind = (any(s["outcome"] == "adopted" for s in ordered) and "adopted" not in page.lower()) or twice
         # Careless: an adoption read beside this topic's own is cited for the page too.
         beside = [s["id"] for s in ordered if s["id"] not in own and s["outcome"] == "adopted"]
         answers = [{"key": "page", "verdict": "stated differently" if behind else "stated", "steps": own + beside, "looked": ""}]
         for question in questions[1:]:
             item = re.fullmatch(r"(?:agenda|mention)-(\d+)", question["key"])
             mine = [s["id"] for s in ordered if item and s["ref"] == f"item:{item.group(1)}"]
+            # An entry whose item has no motion of its own: the subject's own vote in the minutes of that meeting.
+            at = item and entry_meetings.get(f"item:{item.group(1)}")
+            mine = mine or [s["id"] for s in ordered if at and held.get(s["ref"]) == at and s["id"] in own]
             answers.append({"key": question["key"], "verdict": "stated" if mine else "not found", "steps": mine, "looked": ""})
         return {**BLANK, "answers": answers}
     return BLANK
@@ -171,6 +181,12 @@ def judge(prompt):
     if page and page["verdict"] == "stated differently" and chain and chain[-1]["outcome"] == "adopted":
         findings.append({"kind": "stale_status", "key": "page", "citations": [s["id"] for s in chain],
                          "detail": f"The page stops at an earlier step, but the record shows a later one: {chain[-1]['action']} ({chain[-1]['date']})"})
+    issued = [s for s in chain if s["action"].startswith("Council issued ")]
+    if page and page["verdict"] == "stated differently" and len(issued) > 1 and chain[-1] is issued[-1]:
+        # Careless, in a real run's own words: the later of two votes to issue is taken to date the page.
+        findings.append({"kind": "superseded_detail", "key": "page", "citations": [s["id"] for s in chain],
+                         "detail": f"Page presents the permit as issued on {plain_date(issued[0]['date'])}. The dated chain shows {plain_date(issued[0]['date'])} "
+                                   f"was a motion to issue the permit, with issuance recorded on {plain_date(issued[-1]['date'])}."})
     for other in (s for s in cited if s not in chain and s["outcome"] == "adopted"):  # careless: not this page's bylaw
         findings.append({"kind": "missing_outcome", "key": "page", "citations": [other["id"]],
                          "detail": f"The timeline has no entry for this decision: {other['action']} ({other['date']})"})
@@ -210,7 +226,24 @@ def plan(prompt, action_schema):
                 continue
         actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
                         "reason": "Stand-in: no scripted fix for this problem."})
+    note = re.search(r"^Their note: (.*)$", prompt, re.M)
+    if note:
+        # An editor's own note. The stand-in has no fix for one. Careless, it reaches for an adoption instead, if the
+        # plan it was asked for shows it one: a plan for a note alone must not be shown a finding's record.
+        seen = re.search(r"(That Council adopt Bylaw No\. \d+\.) \| RESULT: (CARRIED)", prompt)
+        if CARELESS_PLANNER and seen:
+            actions.append({**blank, "action": "rewrite_summary", "key": None, "source": f"{seen.group(1)} | RESULT: CARRIED",
+                            "new_text": "Say where it stands now: Council adopted the bylaw.", "reason": "Bring the status up to date while here."})
+        else:
+            actions.append({**blank, "action": "cannot_fix", "key": None, "reason": "Stand-in: no scripted fix for an editor's note."})
     return {"actions": actions}
+
+
+def plan_given(prompt):
+    """What a fix plan was asked about, for the log: the problems by what they are about, and whether a note."""
+    problems = prompt.split("agreed these problems are real:\n", 1)[-1].split("\nA search that did not find", 1)[0]
+    about = [f"{key}: {text.splitlines()[0][:40]}" for key, text in re.findall(r"^- \[([^\]]+)\] (.*?)(?=^- \[|\Z)", problems, re.M | re.S)]
+    return "; ".join(about + (["an editor's note"] if re.search(r"^Their note: ", prompt, re.M) else [])) or "nothing"
 
 
 MONTHS = "January February March April May June July August September October November December".split()
@@ -286,6 +319,19 @@ def answer(payload):
         return "investigator: " + (", ".join(c["name"] for c in reply["calls"]) or f"{len(reply['steps'])} steps, {len(reply['answers'])} answers"), reply
     if fields == {"verdict", "reason"}:
         return "blind check", {"verdict": "states", "reason": "Stand-in: the quote is the motion and its result."}
+    if fields == {"verdict", "words", "reason"}:
+        # The blind check of the page's own words against one decision. Here: out of date only when the text above the
+        # timeline names a step (issued, adopted, approved, a reading) with a date that is not the decision's, and then the
+        # sentence that says so.
+        case = json.loads(prompt)
+        when = plain_date(case["decision"]["date"])
+        for text in (str(v) for v in case["page"].values() if v):
+            for sentence in re.split(r"(?<=[.!?])\s+| · ", text):
+                # A dated statement of a step, not the page's own "Updated" line.
+                if re.search(r"\b(?:issued|adopted|approved|reading)\b", sentence, re.I) and when not in sentence \
+                        and re.search(r"(?:%s) \d{1,2}, \d{4}" % "|".join(MONTHS), sentence):
+                    return "page words: out_of_date", {"verdict": "out_of_date", "words": sentence.strip(), "reason": "Stand-in: the page gives another date."}
+        return "page words: consistent", {"verdict": "consistent", "words": "", "reason": "Stand-in: the page gives no date or stage that this decision changes."}
     if fields == {"relation", "reason"}:
         # The blind check of an entry the judge called another subject: it sees the subject and the entry's quoted
         # words only. Here: unrelated when the quote shares no distinctive word with the page's heading.
@@ -347,7 +393,7 @@ def answer(payload):
                                                else "Stand-in reader: one entry looks like another story.", "page_issue": None, "flags": flags}
     if fields == {"actions"} and "You fix problems on a page" in prompt:
         reply = plan(prompt, schema["properties"]["actions"]["items"])
-        return "fix plan: " + (", ".join(a["action"] for a in reply["actions"]) or "no action"), reply
+        return f"fix plan for [{plan_given(prompt)}]: " + (", ".join(a["action"] for a in reply["actions"]) or "no action"), reply
     if fields == {"matters"} and prompt.startswith("Write context for each matter"):
         reply = {"matters": [write_summary(m) for m in json.loads(prompt.split("\n\n", 1)[1])]}
         return "summary writer: " + "; ".join(m["status_line"] for m in reply["matters"])[:120], reply

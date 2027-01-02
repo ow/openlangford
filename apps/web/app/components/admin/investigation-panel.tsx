@@ -90,7 +90,7 @@ const ownFlag = (f: ReportFinding, flags: PageFlag[]) =>
 const open = (flag: PageFlag) => !flag.fixed && !flag.setAside;
 /** Findings with no flag of their own that are about the entry a flag of the check is on. */
 const besideFlag = (report: InvestigationReport, flag: PageFlag, flags: PageFlag[]) =>
-  (report.findings ?? []).filter((f) => !f.elsewhere && f.key === flag.key && !ownFlag(f, flags));
+  (report.findings ?? []).filter((f) => !f.elsewhere && !f.shown && f.key === flag.key && !ownFlag(f, flags));
 /** A flag of the check that says a statement is wrong or unsupported. */
 const DENIES = new Set<PageFlag["problem"]>(["unsupported", "wrong_detail", "page_issue"]);
 
@@ -134,7 +134,9 @@ export function InvestigationPanel({ path, report, state, flags }: { path: strin
     && open(flag) && besideFlag(report, flag, flags).includes(f));
   // A true decision on another topic's bylaw or file: shown, and never proposed for this page.
   const elsewhere = state === "stale" ? [] : apart.filter((f) => f.elsewhere);
-  const unflagged = apart.filter((f) => !elsewhere.includes(f) && !beside(f));
+  // A decision the page already shows, with nothing above the timeline for it to change.
+  const shown = state === "stale" ? [] : apart.filter((f) => f.shown && !f.elsewhere);
+  const unflagged = apart.filter((f) => !elsewhere.includes(f) && !shown.includes(f) && !beside(f));
   const leadsOpen = (report.leads ?? []).filter((l) => l.status === "open");
   const counts = report.counts;
   return (
@@ -170,6 +172,20 @@ export function InvestigationPanel({ path, report, state, flags }: { path: strin
                 <span className="font-semibold text-amber-700">{INVESTIGATION_FINDING_LABELS[f.kind]}</span>
                 <p className="text-zinc-800">{f.detail}</p>
                 {f.sources.length > 0 && <Sources path={path} sources={f.sources} />}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {shown.length > 0 && (
+        <details className="mt-2" data-already-shown>
+          <summary className="cursor-pointer select-none font-medium">Already on this page ({shown.length})</summary>
+          <p className="mt-1 text-zinc-500">Nothing is proposed for these. The records below are what it read.</p>
+          <ul className="mt-1 space-y-2">
+            {shown.map((f, i) => (
+              <li key={i}>
+                <p className="text-zinc-800">{f.shown}</p>
+                {f.sources.length > 0 && <Sources path={path} sources={f.sources.slice(-1)} />}
               </li>
             ))}
           </ul>

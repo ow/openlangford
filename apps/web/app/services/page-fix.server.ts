@@ -85,6 +85,24 @@ const PlanSchema = z.object({
   })),
 });
 
+/**
+ * What each approval in a Fix run covers. A finding of the investigation approves one kind of change and no other:
+ * "missing decision" the one entry it was shown with, which the program adds itself; "status out of date" (or a
+ * superseded detail of the page) a new summary and status line. Neither becomes grounds for anything else because an
+ * editor's note or a flag of the ordinary check was agreed in the same run: those are planned on their own, and the
+ * status findings get a plan of their own that may only rewrite the summary (`mixed`).
+ */
+export function approvalScopes(agreed: PageFlag[], note: string | null | undefined, found: number) {
+  const page = (f: PageFlag) => f.source === "investigation" && !f.key;
+  const missing = agreed.filter((f) => page(f) && f.finding === "missing_outcome");
+  const status = agreed.filter((f) => page(f) && (f.finding === "stale_status" || f.finding === "superseded_detail"));
+  const ordinary = agreed.filter((f) => !missing.includes(f) && !status.includes(f));
+  const others = ordinary.length > 0 || !!note?.trim() || found > 0;
+  return { missing, status, ordinary, findingsOnly: agreed.length > 0 && !others, mixed: status.length > 0 && others };
+}
+/** All a plan for a status finding may do. */
+export const STATUS_PLAN_ACTIONS = ["rewrite_summary", "no_change", "cannot_fix"];
+
 type Candidate = { id: number; title: string; dates: string; related?: boolean; sameSite?: boolean;
   /** Holds an entry staff accepted for this page (a found entry, or a mention staff kept). */
   owner?: boolean };
@@ -419,9 +437,12 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // date approves a new summary and status line, never a timeline change. Agreeing that a decision is missing
     // approves that one entry, never a new status. So a run with only such findings never lets the planner touch the
     // timeline, and one with only missing decisions asks no model and rewrites nothing.
-    const lacksStep = (f: PageFlag) => f.source === "investigation" && f.finding === "missing_outcome" && !f.key;
-    const statusOnly = (f: PageFlag) => f.source === "investigation" && !f.key && (f.finding === "stale_status" || f.finding === "superseded_detail");
-    const findingsOnly = agreed.length > 0 && agreed.every((f) => lacksStep(f) || statusOnly(f)) && !row?.note?.trim() && !agreedFound.length;
+    // With a note or a flag of the ordinary check agreed as well, that work is planned apart from the status
+    // findings (approvalScopes), so it is never done on the strength of a finding that did not approve it.
+    const scopes = approvalScopes(agreed, row?.note, agreedFound.length);
+    const lacksStep = (f: PageFlag) => scopes.missing.includes(f);
+    const statusOnly = (f: PageFlag) => scopes.status.includes(f);
+    const { findingsOnly, mixed } = scopes;
     const stepOnPage = new Set<PageFlag>();
     const stepMissing: string[] = [];
     const stepsDone: string[] = [];
@@ -533,8 +554,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const lookedInto = found.length ? `Evidence, from the City's records:\n${found.map((i) =>
       `• ${capital(entryLabel(i.key, flags))}: ${brief(i.finding!.explanation, 220)} (${i.finding!.ref})`).join("\n")}` : "";
     const researchedRecordText = await investigatedRecords(supabase, investigations);
-    const researchText = [investigations.map(investigationLine).filter(Boolean).join("\n"),
-      researchedRecordText].filter(Boolean).join("\n\n");
+    const researchOf = async (list: Investigation[]) => [list.map(investigationLine).filter(Boolean).join("\n"),
+      list.length === investigations.length ? researchedRecordText : await investigatedRecords(supabase, list)].filter(Boolean).join("\n\n");
     const [heldBack, unfiled] = await Promise.all([heldBackMotions(supabase, ids), containerMotions(supabase, ids)]);
     // A mention that links only a section heading: the items under it, with their records (repoint_mention).
     const headings = new Map<string, Awaited<ReturnType<typeof headingChildren>>>();
@@ -547,8 +568,10 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const headingText = headings.size ? [`SECTION HEADINGS ON THIS PAGE (repoint_mention):\n${[...headings].map(([key, children]) =>
       `- [${key}] is only a heading; under it: ${children.map((c) => `${c.id} "${c.item_order} ${c.title}"${c.matter_id ? ` (filed on topic ${c.matter_id}${c.matter_id === matterId ? ", this one" : ""})` : ""}`).join("; ")}`).join("\n")}`,
       (await itemRecords(supabase, [...headings.values()].flat().map((c) => c.id))).text].join("\n") : "";
-    const records = [itemText, bylawText, sourceText, heldBack, unfiled, headingText, ...((reports || []) as any[]).map((r) => `REPORT ENTRY report-${r.id} (annual report page ${r.page}): ${r.quote}`),
-      evidenceText, researchText].filter(Boolean).join("\n\n");
+    const recordsWith = (research: string) => [itemText, bylawText, sourceText, heldBack, unfiled, headingText, ...((reports || []) as any[]).map((r) => `REPORT ENTRY report-${r.id} (annual report page ${r.page}): ${r.quote}`),
+      evidenceText, research].filter(Boolean).join("\n\n");
+    // Everything that was read: what a quote is looked up in and what a fix is checked against afterwards.
+    const records = recordsWith(await researchOf(investigations));
     // Topics holding entries staff accepted for this page (found entries just added, mentions kept earlier) are often
     // a topic of their own that's really this one (a lone 2019 extension of an agreement this page already has, a
     // 2024 amendment of the same policy): offered for merging with their records, like Related topics.
@@ -568,21 +591,33 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       mappedAddresses(supabase, matterId)]);
     const pageParts = [decisionsBlock(decisions, entryKeyOf), addressesBlock(addresses)].filter(Boolean).join("\n\n");
     progress("Planning the fix…");
-    const result = await getAiClient().json({
-      stage: "review",
-      prompt: planPrompt(heading, page.entries, planned, [row?.note, addedNote].filter(Boolean).join("\n\n") || null, candidates,
-        [records, relatedRecords, pageParts].filter(Boolean).join("\n\n"), lookalikes, suggestions,
-        (row as { internal_note?: string | null } | null)?.internal_note ?? null, attachmentLines.join("\n"),
-        planned.map((f) => findingFor(investigations.find((i) => i.index === flags.indexOf(f)))),
-        findingFor(investigations.find((i) => i.index === null))),
-      schema: PlanSchema,
-      schemaName: "page_fix_plan",
-      signal: budget,
-    });
-    // Only findings about the status were agreed (with or without a missing decision, settled above): whatever the
-    // plan says, nothing but the summary and status line may change.
-    const beyondStatus = findingsOnly ? result.data.actions.filter((step) => !["rewrite_summary", "no_change", "cannot_fix"].includes(step.action)) : [];
-    if (beyondStatus.length) result.data.actions = result.data.actions.filter((step) => !beyondStatus.includes(step));
+    // One plan for the problems it is given, with what the agent read for those problems and for no others.
+    const planFor = async (problems: PageFlag[], note: string | null, noteToo: boolean) => {
+      const read = investigations.filter((i) => (i.index === null ? noteToo : problems.includes(flags[i.index])));
+      return (await getAiClient().json({
+        stage: "review",
+        prompt: planPrompt(heading, page.entries, problems, note, candidates,
+          [recordsWith(await researchOf(read)), relatedRecords, pageParts].filter(Boolean).join("\n\n"), lookalikes, suggestions,
+          (row as { internal_note?: string | null } | null)?.internal_note ?? null, attachmentLines.join("\n"),
+          problems.map((f) => findingFor(investigations.find((i) => i.index === flags.indexOf(f)))),
+          noteToo ? findingFor(investigations.find((i) => i.index === null)) : ""),
+        schema: PlanSchema,
+        schemaName: "page_fix_plan",
+        signal: budget,
+      })).data.actions;
+    };
+    const editorNote = [row?.note, addedNote].filter(Boolean).join("\n\n") || null;
+    // A status finding approves a new summary and status line and nothing else, whatever else was agreed in the run.
+    // Alone (with or without a missing decision, settled above) it is the whole plan. Beside a note or a flag of the
+    // ordinary check it is planned on its own, and that other work is planned without it: neither plan is given the
+    // other's problems or what was read for them.
+    const ordinaryPlan = mixed ? await planFor(planned.filter((f) => !statusOnly(f)), editorNote, true) : [];
+    const statusPlan = mixed ? await planFor(planned.filter(statusOnly), null, false) : findingsOnly ? await planFor(planned, editorNote, true) : [];
+    const fromStatus = new Set<object>(statusPlan);
+    const beyondStatus = statusPlan.filter((step) => !STATUS_PLAN_ACTIONS.includes(step.action));
+    const result = { data: { actions: mixed || findingsOnly ? [...ordinaryPlan, ...statusPlan.filter((step) => !beyondStatus.includes(step))] : await planFor(planned, editorNote, true) } };
+    // Whether the status findings' own plan rewrote the summary, or answered that nothing needs changing.
+    let statusSummary = false, statusAnswered = false;
 
     // A successful research search, or the planner repeating its conclusion, isn't proof.
     // Guard every action that would change factual text, remove text/entries, or store a durable
@@ -677,7 +712,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const waiting: string[] = [];
     // What the plan proposed beyond a status finding's approval is reported, not done, and is nobody's task.
     const answered: string[] = beyondStatus.map((step) =>
-      `${step.reason} (not done: only the status was agreed, so the timeline and its entries stay as they are)`);
+      `${step.reason} (not done: ${mixed ? "agreeing that the status is out of date approves a new summary and status line only" : "only the status was agreed"}, so the timeline and its entries stay as they are)`);
     const answeredKeys = new Set<string | null>();
     const hidden: Record<string, { keep: number; reason: string; by: string; at: string }> = {};
     // Kept on the item (agenda_items.meta.staff_stage), so it follows the item if it is moved or re-filed.
@@ -726,6 +761,12 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         // pipeline marks it fixed once the merge is done.
         merges.push(other ? { matter_id: other, with_matter_id: step.to_matter_id, reason: step.reason, key: step.key ?? null }
           : { with_matter_id: step.to_matter_id, reason: step.reason, key: step.key ?? null });
+        continue;
+      }
+      if (step.action === "no_change" && mixed && fromStatus.has(step)) {
+        // An answer to the status finding settles that finding, not the page's other whole-page problems.
+        answered.push(step.reason);
+        statusAnswered = true;
         continue;
       }
       if (step.action === "no_change") {
@@ -807,6 +848,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       }
       if (step.action === "rewrite_summary" && (step.new_text || "").trim()) {
         summaryNotes.push(summaryInstruction(step.new_text, step.source)!);
+        if (fromStatus.has(step)) statusSummary = true;
         done.push(`Rewrote the summary: ${brief(step.reason, 200)}`);
         continue;
       }
@@ -1166,7 +1208,11 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // A finding of the investigation is resolved only by a fix staff approved for it, never as a side effect of
     // another flag's fix on the same entry.
     const updated = flags.map((f) => !blockedKeys.has(f.key ?? null) && !(f.source === "investigation" && (f.verdict !== "agree" || unproved.has(f))) &&
-      ((f.key && fixedKeys.has(f.key)) || (lacksStep(f) ? stepOnPage.has(f) : !f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || (!lacksStep(f) && settled(f)))
+      ((f.key && fixedKeys.has(f.key)) || (lacksStep(f) ? stepOnPage.has(f)
+        // Beside other approvals, a status finding is fixed by its own plan's rewrite, and the page's other
+        // whole-page problems by theirs.
+        : mixed && !f.key ? f.verdict === "agree" && (statusOnly(f) ? statusAnswered || (statusSummary && !summaryUnfollowed) : (summaryNotes.length > (statusSummary ? 1 : 0) && !summaryUnfollowed) || settled(f))
+        : (!f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || settled(f)))
       ? { ...f, key: renamed.get(f.key!) ?? f.key, fixed: true } : { ...f, key: renamed.get(f.key!) ?? f.key });
     if (refiles.length) {
       // The pipeline's quick worker re-files these items, rewrites the summaries they leave and join, then finishes the

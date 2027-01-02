@@ -423,6 +423,23 @@ it("lists a reported finding that is not in the flag list, so a lost flag is nev
   expect(panel()!.textContent).toContain(found.reason);
 });
 
+it("lists a decision the page already shows under its own heading, with nothing to approve and not as a lost flag", async () => {
+  const why = "The timeline already shows this decision (January 17, 2022 · Council · TUP21-0005), and the summary and status above it say nothing that it changes.";
+  const stored = investigated([], report({ status: "complete", added: 0,
+    findings: [{ kind: "superseded_detail", key: null, detail: "Page presents the permit as issued on December 20, 2021.", suggestion: "", sources: [adoption], flagged: false, shown: why }] }));
+  const post = await topicBar(() => ({ review: stored, investigation: "complete" }));
+  const text = panel()!.textContent!;
+  expect(text).toContain("Already on this page (1)");
+  expect(text).toContain("Nothing is proposed for these.");
+  expect(text).toContain(why);
+  expect(text).toContain(adoption.quote);
+  // The model's own claim about the page did not hold, so it is not repeated to the editor.
+  expect(text).not.toContain("Page presents the permit as issued");
+  expect(text).not.toContain("not in the flag list");
+  expect(buttons("Yes, fix it")).toHaveLength(0);
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("keeps asking while the investigation runs and opens the panel with its flags when it finishes", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

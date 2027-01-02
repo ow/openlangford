@@ -15,7 +15,9 @@ insert into meetings (id, organization_id, municipality_id, title, meeting_date,
   (9,  1, 1, 'Regular Council Meeting', '2022-04-19', 'Regular Council', 'Occurred', true, true, '2022-04-19-regular-council'),
   (30, 1, 1, 'Regular Council Meeting', '2010-02-01', 'Regular Council', 'Occurred', true, true, '2010-02-01-regular-council'),
   (11, 1, 1, 'Regular Council Meeting', '2022-04-05', 'Regular Council', 'Occurred', true, true, '2022-04-05-regular-council'),
-  (12, 1, 1, 'Regular Council Meeting', '2022-05-17', 'Regular Council', 'Occurred', true, true, '2022-05-17-regular-council');
+  (12, 1, 1, 'Regular Council Meeting', '2022-05-17', 'Regular Council', 'Occurred', true, true, '2022-05-17-regular-council'),
+  (13, 1, 1, 'Regular Council Meeting', '2021-12-20', 'Regular Council', 'Occurred', true, true, '2021-12-20-regular-council'),
+  (14, 1, 1, 'Regular Council Meeting', '2022-01-17', 'Regular Council', 'Occurred', true, true, '2022-01-17-regular-council');
 
 -- 1. A rezoning whose page stops at third reading. Its adoption is filed under another item, beside another bylaw.
 insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
@@ -63,4 +65,24 @@ insert into documents (id, meeting_id, municipality_id, title, category, file_pa
 insert into document_sections (id, document_id, municipality_id, agenda_item_id, section_order, section_title, section_text) values
   (18499, 12, 1, null, 10, '10. BYLAWS',
    E'10.3 Bylaw No. 4011 (12 Cedar Lane)\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\nThat Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nTHAT Council adopt Bylaw No. 4027.\nCARRIED');
+
+-- 4. A permit Council voted to issue at two meetings. Both items are on the page's timeline. The second has no motion
+--    row: its vote is only in the minutes, in a section filed under no agenda item, under the item's printed heading
+--    and beside the next item's vote. The page's summary gives no date.
+insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
+  (401, 1, 'Temporary use permit for a climbing school', 'TUP21-0005', 'temporary-use-permit-for-a-climbing-school', 'Development', 'Issued', '2021-12-20', '2022-01-17',
+   'Council issued a temporary use permit that lets a climbing school operate at 40-120 Quarry Road for 12 months.',
+   '{"status_line": "Issued: a 12-month temporary use permit for a climbing school."}');
+insert into agenda_items (id, meeting_id, matter_id, item_order, title, plain_english_summary, slug) values
+  (51, 13, 401,  '9.1', 'TUP21-0005 – 40-120 Quarry Road', 'Council voted to issue a 12-month temporary use permit for a climbing school at 40-120 Quarry Road, once public notice has been given.', '9-1-tup21-0005'),
+  (52, 14, 401,  'a)',  'TUP21-0005 – 40-120 Quarry Road', 'Council issued Temporary Use Permit TUP21-0005 for a climbing school at 40-120 Quarry Road, for 12 months.', 'a-tup21-0005'),
+  (53, 14, null, 'b)',  'DP21-0042 – 8 Quarry Road', null, 'b-dp21-0042');
+insert into motions (id, meeting_id, agenda_item_id, text_content, result, disposition, slug) values
+  (51, 13, 51, 'That Council issue Temporary Use Permit No. TUP21-0005 to allow a climbing school at 40-120 Quarry Road for a period of 12 months, subject to public notice being given.', 'CARRIED', 'Carried', 'm-51'),
+  (53, 14, 53, 'That Council issue Development Permit No. DP21-0042.', 'CARRIED', 'Carried', 'm-53');
+insert into documents (id, meeting_id, municipality_id, title, category, file_path) values
+  (14, 14, 1, 'Regular Council Minutes, January 17, 2022', 'Minutes', 'synthetic/2022-01-17-minutes.pdf');
+insert into document_sections (id, document_id, municipality_id, agenda_item_id, section_order, section_title, section_text) values
+  (40451, 14, 1, null, 8, '8. PERMITS',
+   E'a) TUP21-0005 – 40-120 Quarry Road\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\nThat Council issue Temporary Use Permit No. TUP21-0005 to allow a climbing school at 40-120 Quarry Road for a period of 12 months.\nCARRIED.\nb) DP21-0042 – 8 Quarry Road\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nThat Council issue Development Permit No. DP21-0042.\nCARRIED.');
 commit;

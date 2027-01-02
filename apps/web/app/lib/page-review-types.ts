@@ -116,7 +116,9 @@ export type InvestigationReport = {
   gaps?: string[];
   findings?: { kind: InvestigationFindingKind; key: string | null; detail: string; suggestion: string; sources: InvestigationSource[]; flagged: boolean;
     /** Why it is not proposed for this page: the decision is on another topic's bylaw or file. Never a flag. */
-    elsewhere?: string }[];
+    elsewhere?: string;
+    /** Why nothing is proposed: the page already shows this decision and says nothing that it changes. Never a flag. */
+    shown?: string }[];
   /** Entries (null: the page as a whole) whose statements it found stated in the records, with up to three of them. */
   confirmed?: { key: string | null; sources: InvestigationSource[] }[];
 };

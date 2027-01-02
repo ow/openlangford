@@ -21,7 +21,7 @@ With Docker it needs room for a second set of Supabase containers.
 
 The scripts run on the bash 3.2 that macOS ships.
 
-The three topics mirror real cases without copying them:
+The four topics mirror real cases without copying them:
 
 * `/matters/rockland-road-rezoning-bylaw-3011`: the page says the bylaw is one step from final approval. The adoption
   is filed under another topic, in an item that also adopts Bylaw 3027. Expect one "Status out of date" finding that
@@ -40,12 +40,30 @@ The three topics mirror real cases without copying them:
   change the records in the replay database first: file the section under the neighbour
   (`update document_sections set agenda_item_id = 4101 where id = 18499`) and the entry is still item 4102; move the
   motion after approving (`update motions set agenda_item_id = 4101 where id = 4102`) and Fix adds nothing; reword
-  the motion row before Check so the minutes no longer hold it, and the run comes back incomplete: "It could not tell
-  which agenda item records the decision of 2022-05-17 (section:18499), so it did not check whether the timeline
-  shows it." No entry is offered.
+  the motion row before Check so the minutes no longer hold it
+  (`update motions set text_content = 'Adoption of Bylaw No. 4027 was moved and carried.' where id = 4102`) and the
+  entry is still item 4102, now with "Why this item: The quoted minutes name Bylaw 4027, which only this item at the
+  meeting is about. None of the meeting's motion rows holds these words." Give the neighbouring item that number as
+  well (`update agenda_items set title = 'Bylaw No. 4011 and Bylaw No. 4027: Cedar Lane (ADOPTION)' where id = 4101`)
+  and the run comes back incomplete: "It could not tell which agenda item records the decision of 2022-05-17
+  (section:18499), so it did not check whether the timeline shows it." No entry is offered.
+* `/matters/temporary-use-permit-for-a-climbing-school`: Council carried a motion to issue one permit at two
+  meetings, and both items are on the timeline. The second has no motion row: its vote is only in the minutes, in a
+  "8. PERMITS" section filed under no agenda item, under the item's printed heading and beside the next item's vote.
+  The summary gives no date. The stand-in's judge says, as a real run did, that the page presents the permit as issued
+  on the first date. Expect a finished run with no flag and nothing for Fix, and the January vote under "Already on
+  this page". Give the summary the first date
+  (`update matters set plain_english_summary = 'Council issued a temporary use permit on December 20, 2021 that lets a climbing school operate at 40-120 Quarry Road for 12 months.' where id = 401`)
+  and Check again: the finding now stands as one "Superseded detail" flag to rate.
 
-Without `--reader-flags` the ordinary check raises no flag on either page, so a finding can only come from the
+Without `--reader-flags` the ordinary check raises no flag on these pages, so a finding can only come from the
 investigation.
+
+To see approvals kept apart when an editor's own issue is in the same run, start the stand-in with
+`--careless-planner`, add an issue of your own on the Rockland page ("Add an issue of your own for the agent to fix"),
+agree with one finding and press Fix. With "Status out of date" agreed the summary and status change and no entry is
+added; with "Missing decision" agreed the entry is added and the status stays. The model log names what each plan
+was asked about: the editor's issue and the status finding are never in the same plan.
 
 ## Steps
 

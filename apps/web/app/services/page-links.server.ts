@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PageFlag } from "../lib/page-review-types";
 import { mentionLabel } from "../lib/timeline-story";
 import { normalizeCitation } from "./citation-gate.server";
-import { instruments } from "./record-decisions.server";
+import { decisionBlocks, instruments } from "./record-decisions.server";
 
 /**
  * Staff fixes to a topic page's timeline from the page review bar: remove an entry that doesn't belong, ask the
@@ -235,6 +235,11 @@ function wholeSpans(text: string, words: string): [number, number][] {
   return found;
 }
 
+/** Lower case, single spaces, one kind of dash, no closing punctuation: a heading the minutes print, beside an item's title. */
+const foldedTitle = (text: string) => normalizeCitation(text).replace(/[\u2010-\u2015\u2212]/g, "-").replace(/\s*-\s*/g, " - ").replace(/[\s.:;,]+$/, "");
+/** A line of minutes without the list marker in front of a heading: "a)", "(b)", "8.", "10.3". */
+const unmarked = (line: string) => line.replace(/^\s*(?:\(?[a-z]\)|\(?\d{1,3}\)|\d{1,3}(?:\.\d{1,3})*\.?)\s+/i, "");
+
 /**
  * The agenda item a cited decision is recorded under, proven from the quoted words, or an error (in words for the
  * editor) when the records do not single one out. Nothing is guessed and nothing is written.
@@ -246,6 +251,12 @@ function wholeSpans(text: string, words: string): [number, number][] {
  * or file of this topic's own (read by the record rules, as everywhere else). A quote that touches no motion leaves
  * only the filing, which stands when nothing speaks against it: no other item's motion is in that record, and the
  * quote names no bylaw or file that the item's own title and motions lack. Otherwise it is left for a person.
+ *
+ * Not every vote has a motion row. When none of the meeting's rows holds the quoted words, the minutes can still say
+ * whose decision it is: the quote holds one motion the minutes print (from its operative words to its result), and
+ * the words from the vote before it down to that motion, or the motion itself, name exactly one of the meeting's
+ * agenda items. An item is named by its title standing as a heading line, or by a bylaw or file number that its title
+ * alone among the meeting's items carries. Two items named, or none, proves nothing.
  * `proof` says, for the editor, which of these identified the item; `words` are the proving motion's own.
  */
 export async function citedItem(supabase: SupabaseClient, matterId: number, ref: string, quote: string | null):
@@ -277,7 +288,7 @@ export async function citedItem(supabase: SupabaseClient, matterId: number, ref:
   }
   // The cited record as one text, with the part of it that is a given motion's own line (an item prints its motions).
   let stored: number | null, meeting: number | null;
-  let text = "";
+  let text = "", minutes = "";
   const lines = new Map<number, [number, number]>();
   const add = (piece: string, motion?: number) => {
     const from = text.length + (text ? 1 : 0);
@@ -290,7 +301,8 @@ export async function citedItem(supabase: SupabaseClient, matterId: number, ref:
     const doc = (Array.isArray((data as any).documents) ? (data as any).documents[0] : (data as any).documents) as { meeting_id: number | null } | null;
     stored = (data as any).agenda_item_id ?? null;
     meeting = doc?.meeting_id ?? null;
-    add(`${(data as any).section_title ?? ""}\n${(data as any).section_text ?? ""}`);
+    minutes = `${(data as any).section_title ?? ""}\n${(data as any).section_text ?? ""}`;
+    add(minutes);
   } else {
     const [{ data: item }, { data: own }, { data: sections }] = await Promise.all([
       supabase.from("agenda_items").select("id, meeting_id").eq("id", id).maybeSingle(),
@@ -312,14 +324,17 @@ export async function citedItem(supabase: SupabaseClient, matterId: number, ref:
   const held = placed.filter((p) => inCited(p.spans, text)).map((p) => p.m);
   const items = [...new Set(held.map((m) => m.agenda_item_id!))];
   const left = "so which item to add is left for a person";
+  const ownNamesOf = async () => {
+    const [{ data: topic }, { data: filed }] = await Promise.all([
+      supabase.from("matters").select("title, identifier").eq("id", matterId).maybeSingle(),
+      supabase.from("agenda_items").select("title").eq("matter_id", matterId),
+    ]);
+    return [(topic as any)?.title, (topic as any)?.identifier, ...((filed || []) as any[]).map((i) => i.title)].flatMap((t) => instruments(t ? String(t) : ""));
+  };
   if (items.length) {
     let chosen = held;
     if (items.length > 1 || held.length > 1) {
-      const [{ data: topic }, { data: filed }] = await Promise.all([
-        supabase.from("matters").select("title, identifier").eq("id", matterId).maybeSingle(),
-        supabase.from("agenda_items").select("title").eq("matter_id", matterId),
-      ]);
-      const ownNames = [(topic as any)?.title, (topic as any)?.identifier, ...((filed || []) as any[]).map((i) => i.title)].flatMap((t) => instruments(t ? String(t) : ""));
+      const ownNames = await ownNamesOf();
       const mine = held.filter((m) => instruments(m.text_content).some((name) => ownNames.includes(name)));
       if (items.length > 1 && new Set(mine.map((m) => m.agenda_item_id)).size !== 1)
         throw new Error(`the quoted passage covers the motions of ${items.length} agenda items and the records do not show which is this topic's, ${left}`);
@@ -335,7 +350,47 @@ export async function citedItem(supabase: SupabaseClient, matterId: number, ref:
         : `The quoted words are this item's motion (${chosen.map((m) => "motion:" + m.id).join(", ")}), in minutes filed under another item.`,
     };
   }
-  if (!stored) throw new Error(`the cited minutes passage is filed under no agenda item and the quoted words are not part of any item's motion, ${left}`);
+  if (minutes && meeting) {
+    // The motions the minutes print, each with the words that lead up to it since the vote before.
+    let cursor = 0, before = 0;
+    const printed = decisionBlocks(minutes).flatMap((block, i, blocks) => {
+      const body = normalizeCitation(block.body ?? "");
+      const at = body.length >= 10 ? text.indexOf(body, cursor) : -1;
+      if (at < 0) return [];
+      const lead = minutes.slice(i ? blocks[i - 1].end : 0, block.start);
+      cursor = at + body.length;
+      const found = { block, span: [at, cursor] as [number, number], lead, after: before };
+      before = cursor;
+      return [found];
+    });
+    let quoted = printed.filter((p) => inCited([p.span], text));
+    if (quoted.length > 1) {
+      const ownNames = await ownNamesOf();
+      quoted = quoted.filter((p) => instruments(p.block.body).some((name) => ownNames.includes(name)));
+    }
+    if (quoted.length === 1) {
+      const [{ block, lead }] = quoted;
+      const { data: agenda } = await supabase.from("agenda_items").select("id, title, item_order").eq("meeting_id", meeting);
+      const listed = ((agenda || []) as { id: number; title: string | null; item_order: string | null }[])
+        .map((i) => ({ ...i, heading: foldedTitle(String(i.title ?? "").split("\n")[0]), names: instruments(i.title) }));
+      const headings = lead.split("\n").map((line) => foldedTitle(unmarked(line))).filter(Boolean);
+      const byHeading = listed.filter((i) => i.heading && !isHeadingOrder(i.item_order) && headings.includes(i.heading));
+      // A bylaw or file number is evidence for an item only when no other item at the meeting carries it.
+      const numbers = [...new Set([...instruments(lead), ...instruments(block.body)])].filter((name) => listed.filter((i) => i.names.includes(name)).length === 1);
+      const byNumber = listed.filter((i) => i.names.some((name) => numbers.includes(name)));
+      const namedItems = [...new Set([...byHeading, ...byNumber].map((i) => i.id))];
+      if (namedItems.length > 1) throw new Error(`the minutes around the quoted motion name ${namedItems.length} agenda items and no motion row holds these words, ${left}`);
+      if (namedItems.length === 1) {
+        if (stored && stored !== namedItems[0]) throw new Error(`the minutes around the quoted motion name another agenda item than the one this passage is filed under, ${left}`);
+        const why = byHeading.length ? "The minutes print this item's heading over the quoted motion" : `The quoted minutes name ${numbers.join(" and ")}, which only this item at the meeting is about`;
+        // The motion's own words, without the seconder's name the minutes print in front of them.
+        const body = (block.body ?? "").trim();
+        const words = body.slice(/\bthat\b/i.exec(body)?.index ?? 0).slice(0, 600) || null;
+        return { item: namedItems[0], words, proof: `${why}. None of the meeting's motion rows holds these words.` };
+      }
+    }
+  }
+  if (!stored) throw new Error(`the cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, ${left}`);
   if (placed.some((p) => p.m.agenda_item_id !== stored))
     throw new Error(`the cited record also holds another agenda item's motion and the quoted words are not part of any motion, ${left}`);
   const named = instruments(quote);
@@ -401,7 +456,8 @@ export async function linkCitedStep(supabase: SupabaseClient, matterId: number, 
   if (!approved) throw new Error("no entry was shown for approval with this finding; press Check to investigate again");
   const { step, onPage, link } = await citedStep(supabase, matterId, ref, quote);
   if (onPage) return { key: onPage, title: step.title, added: false };
-  if ((["item", "date", "label", "title", "quote"] as const).some((field) => step[field] !== approved[field]))
+  // The reason the item was chosen is part of what was approved: if the records now prove it another way, check again.
+  if ((["item", "date", "label", "title", "quote", "proof"] as const).some((field) => (step[field] ?? null) !== (approved[field] ?? null)))
     throw new Error("the record now gives a different entry from the one that was approved; press Check to investigate again");
   // An earlier "no" to this item (removed, or a rejected suggestion) is overtaken by the editor's approval of the
   // finding that cites it: the latest decision stands, and is recorded on the link like every other.

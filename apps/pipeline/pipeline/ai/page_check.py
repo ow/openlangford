@@ -461,7 +461,7 @@ def main(argv):
     if apart:
         print(f"  found, not proposed for this page ({len(apart)}):")
     for f in apart:
-        elsewhere = f"\n      {f['elsewhere']}" if f.get("elsewhere") else ""
+        elsewhere = f"\n      {f.get('elsewhere') or f.get('shown')}" if f.get("elsewhere") or f.get("shown") else ""
         print(f"    [{f.get('key') or 'page'}] {f.get('kind')}: {f.get('detail')}{elsewhere}{cited(f.get('sources'))}")
     if report.get("gaps"):
         print("  not finished:\n" + "\n".join(f"    - {gap}" for gap in report["gaps"]))

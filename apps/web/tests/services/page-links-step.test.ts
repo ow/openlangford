@@ -3,21 +3,36 @@ import { citedStep, linkCitedStep, proposeSteps } from "../../app/services/page-
 import type { PageFlag } from "../../app/lib/page-review-types";
 
 const bylaws = `10.3 Bylaw No. 4011 (12 Cedar Lane)
-MOVED BY: COUNCILLOR A
-SECONDED: COUNCILLOR B
+MOVED BY: COUNCILLOR ALDER
+SECONDED: COUNCILLOR BIRCH
 That Council adopt Bylaw No. 4011.
 CARRIED
 10.4 Bylaw No. 4027 (30 Cedar Lane)
-MOVED BY: COUNCILLOR B
-SECONDED: COUNCILLOR C
+MOVED BY: COUNCILLOR BIRCH
+SECONDED: COUNCILLOR CEDAR
 THAT Council adopt Bylaw No. 4027.
 CARRIED`;
+// A vote the minutes record and the motions table does not: the heading is as the City's minutes print one, and the
+// vote after it has its row.
+const permit = "That Council issue Temporary Use Permit No. TUP11-0005 for a skateboarding school at 109-937 Dunford Avenue for a period of twelve months.";
+const planning = (first = "a) TUP11-0005 \u2013 109-937 Dunford Avenue") => `8. PLANNING AND ZONING
+${first}
+MOVED BY: COUNCILLOR ALDER
+SECONDED: COUNCILLOR BIRCH
+${permit}
+CARRIED.
+b) DP11-0042 \u2013 2780 Cedar Parkway
+MOVED BY: COUNCILLOR BIRCH
+SECONDED: COUNCILLOR CEDAR
+That Council issue Development Permit No. DP11-0042.
+CARRIED.`;
 
 /** The tables the step link reads and writes, in memory, with the query shapes it uses. */
 function db(links: any[] = []) {
   const t: Record<string, any[]> = {
     matters: [{ id: 101, municipality_id: 1, title: "Rockland Road rezoning (Bylaw No. 3011)", identifier: "Bylaw 3011" }, { id: 202, municipality_id: 1, title: "Correspondence", identifier: null },
-      { id: 301, municipality_id: 1, title: "Cedar Lane townhouses", identifier: "Bylaw 4027" }, { id: 302, municipality_id: 1, title: "Harvest Fair funding", identifier: "1770-01" }],
+      { id: 301, municipality_id: 1, title: "Cedar Lane townhouses", identifier: "Bylaw 4027" }, { id: 302, municipality_id: 1, title: "Harvest Fair funding", identifier: "1770-01" },
+      { id: 401, municipality_id: 1, title: "Temporary use permit for a skateboarding school", identifier: "TUP11-0005" }],
     agenda_items: [
       { id: 21, meeting_id: 2, title: "Bylaw No. 3011 (Third Reading)", matter_id: 101, meetings: { municipality_id: 1, meeting_date: "2022-03-01" } },
       { id: 3802, meeting_id: 9, title: "Bylaws for adoption\nBylaw No. 3011", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2022-04-19" } },
@@ -30,6 +45,9 @@ function db(links: any[] = []) {
       { id: 4103, meeting_id: 12, title: "Parks report", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2022-05-17" } },
       { id: 4104, meeting_id: 12, title: "Roads report", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2022-05-17" } },
       { id: 4105, meeting_id: 12, title: "Bylaw No. 402 housekeeping", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2022-05-17" } },
+      { id: 5101, meeting_id: 13, item_order: "8.", title: "PLANNING AND ZONING", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2012-01-16" } },
+      { id: 5102, meeting_id: 13, item_order: "8.a", title: "TUP11-0005 \u2013 109-937 Dunford Avenue", matter_id: 401, meetings: { municipality_id: 1, meeting_date: "2012-01-16" } },
+      { id: 5103, meeting_id: 13, item_order: "8.b", title: "DP11-0042 - 2780 Cedar Parkway", matter_id: null, meetings: { municipality_id: 1, meeting_date: "2012-01-16" } },
     ],
     motions: [
       { id: 7, meeting_id: 9, agenda_item_id: 3802, text_content: "That Council adopt Bylaw No. 3011.", result: "CARRIED" },
@@ -39,6 +57,7 @@ function db(links: any[] = []) {
       { id: 43, meeting_id: 12, agenda_item_id: 4103, text_content: "That Council receive the report.", result: "CARRIED" },
       { id: 44, meeting_id: 12, agenda_item_id: 4104, text_content: "That Council receive the report.", result: "CARRIED" },
       { id: 45, meeting_id: 12, agenda_item_id: 4105, text_content: "That Council adopt Bylaw No. 402.", result: "CARRIED" },
+      { id: 51, meeting_id: 13, agenda_item_id: 5103, text_content: "That Council issue Development Permit No. DP11-0042.", result: "CARRIED" },
     ],
     document_sections: [
       { id: 91, agenda_item_id: 3802, section_title: "9.2", section_text: "Bylaw No. 3011 was adopted on a motion that carried unanimously.", documents: { meeting_id: 9 } },
@@ -48,6 +67,10 @@ function db(links: any[] = []) {
       { id: 96, agenda_item_id: 4101, section_title: "10. BYLAWS", section_text: bylaws, documents: { meeting_id: 12 } },
       { id: 97, agenda_item_id: 4102, section_title: "10.4", section_text: "Staff confirmed the covenant was registered. Bylaw No. 4011 was adopted earlier in the meeting.", documents: { meeting_id: 12 } },
       { id: 98, agenda_item_id: null, section_title: "8. REPORTS", section_text: "8.1 Parks\nThat Council receive the report.\nCARRIED\n8.2 Roads\nThat Council receive the report.\nCARRIED", documents: { meeting_id: 12 } },
+      { id: 40451, agenda_item_id: null, section_title: "Minutes", section_text: planning(), documents: { meeting_id: 13 } },
+      // The same votes after an item that was only received, with no vote of its own between its heading and the next.
+      { id: 40452, agenda_item_id: null, section_title: "Minutes", section_text: planning("a) DP11-0042 - 2780 Cedar Parkway\nReceived for information.\nb) TUP11-0005 \u2013 109-937 Dunford Avenue"), documents: { meeting_id: 13 } },
+      { id: 40453, agenda_item_id: 5103, section_title: "Minutes", section_text: planning(), documents: { meeting_id: 13 } },
     ],
     matter_links: links,
   };
@@ -129,7 +152,7 @@ describe("the timeline entry an approved finding adds", () => {
   });
 
   it.each([
-    ["a minutes section filed under no item that quotes no motion", "section:92", /filed under no agenda item .* left for a person/],
+    ["a minutes section filed under no item that quotes no motion", "section:92", /filed under no agenda item, no motion row holds the quoted words .* left for a person/],
     ["a bylaw copy", "bylaw:8", /not an agenda item, a motion or a passage of minutes/],
     ["an item that does not exist", "item:4", /could not be found/],
     ["another municipality's item", "item:9000", /could not be found/],
@@ -151,11 +174,11 @@ describe("the timeline entry an approved finding adds", () => {
       for (const ref of ["section:95", "section:96"]) {
         const { client, t, writes } = db();
         // The whole motion with its result, a part of it, and a quote that runs on from the mover's line.
-        for (const cited of [second, "adopt Bylaw No. 4027.\nCARRIED", "SECONDED: COUNCILLOR C\nTHAT Council adopt Bylaw No. 4027."])
+        for (const cited of [second, "adopt Bylaw No. 4027.\nCARRIED", "SECONDED: COUNCILLOR CEDAR\nTHAT Council adopt Bylaw No. 4027."])
           expect(await citedStep(client, 301, ref, cited)).toEqual({ step: entry, onPage: null, link: null });
         // The vote before it is the other item's, on the same evidence, and never this one's: not even when the quote
         // of it runs on into the first words of this one's motion.
-        for (const before of ["That Council adopt Bylaw No. 4011.\nCARRIED", "That Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR B\nSECONDED: COUNCILLOR C\nTHAT Council"])
+        for (const before of ["That Council adopt Bylaw No. 4011.\nCARRIED", "That Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nTHAT Council"])
           expect((await citedStep(client, 301, ref, before)).step).toMatchObject({ item: 4101, quote: "That Council adopt Bylaw No. 4011." });
         expect(writes).toEqual([]);
         expect(await linkCitedStep(client, 301, ref, second, "u1", entry)).toEqual({ key: "mention-4102", title: entry.title, added: true });
@@ -164,7 +187,7 @@ describe("the timeline entry an approved finding adds", () => {
     });
 
     it("takes a quote over both votes as this topic's only when one of them names this topic's own bylaw", async () => {
-      const both = "That Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR B\nSECONDED: COUNCILLOR C\nTHAT Council adopt Bylaw No. 4027.";
+      const both = "That Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nTHAT Council adopt Bylaw No. 4027.";
       const { client } = db();
       expect((await citedStep(client, 301, "section:95", both)).step).toEqual(entry);
       // A topic that neither bylaw is named by (a grants file, say) gets neither.
@@ -175,7 +198,7 @@ describe("the timeline entry an approved finding adds", () => {
 
     it("leaves it for a person when the quote touches no motion and the filing is all there is to go on", async () => {
       const { client } = db();
-      const prose = "10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR B";
+      const prose = "10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR BIRCH";
       await expect(citedStep(client, 301, "section:95", prose)).rejects.toThrow(/filed under no agenda item/);
       // Filed under the first item of the heading, but the section holds the other item's motion too.
       await expect(citedStep(client, 301, "section:96", prose)).rejects.toThrow(/also holds another agenda item's motion/);
@@ -188,7 +211,8 @@ describe("the timeline entry an approved finding adds", () => {
       // The motion moved to the neighbouring item; reworded, so the quote no longer covers any motion; re-filed.
       for (const [change, why] of [
         [(t: any) => { t.motions.find((m: any) => m.id === 42).agenda_item_id = 4101; }, /different entry from the one that was approved/],
-        [(t: any) => { t.motions.find((m: any) => m.id === 42).text_content = "THAT Council rescind third reading of Bylaw No. 4027."; }, /left for a person/],
+        // The item is still the one the minutes name, but no longer for the reason the editor was shown.
+        [(t: any) => { t.motions.find((m: any) => m.id === 42).text_content = "THAT Council rescind third reading of Bylaw No. 4027."; }, /different entry from the one that was approved/],
         [(t: any) => { t.agenda_items.find((i: any) => i.id === 4102).title = "Bylaw No. 4027: 30 Cedar Lane (RESCINDED)"; }, /different entry/],
       ] as const) {
         const { client, t, writes } = db();
@@ -203,6 +227,40 @@ describe("the timeline entry an approved finding adds", () => {
     });
   });
 
+  // A vote the minutes record under the item's own heading, where the motions table has no row for that item.
+  describe("when no motion row records the quoted vote", () => {
+    const vote = permit + "\nCARRIED.";
+    const heading = "The minutes print this item's heading over the quoted motion. None of the meeting's motion rows holds these words.";
+
+    it("takes the item from the heading the minutes print over the motion, and sees that it is already on the timeline", async () => {
+      const { client, writes } = db();
+      expect(await citedStep(client, 401, "section:40451", vote)).toEqual({ onPage: "agenda-5102", link: null,
+        step: { item: 5102, date: "2012-01-16", label: expect.any(String), title: "TUP11-0005 \u2013 109-937 Dunford Avenue", quote: permit, proof: heading } });
+      // On a topic that does not hold the item it is the entry to add; the vote after it, which has its row, is never this one.
+      expect((await citedStep(client, 302, "section:40451", vote)).onPage).toBeNull();
+      expect((await citedStep(client, 401, "section:40451", "That Council issue Development Permit No. DP11-0042.\nCARRIED.")).step).toMatchObject({ item: 5103, proof: expect.stringContaining("motion:51") });
+      expect(writes).toEqual([]);
+    });
+
+    it("takes it from a file number only this item carries when its title is worded differently from the heading", async () => {
+      const { client, t } = db();
+      t.agenda_items.find((i: any) => i.id === 5102).title = "Temporary Use Permit TUP 11-0005: skateboarding school";
+      expect((await citedStep(client, 401, "section:40451", vote)).step).toMatchObject({ item: 5102, quote: permit,
+        proof: "The quoted minutes name TUP 11-0005, which only this item at the meeting is about. None of the meeting's motion rows holds these words." });
+      // A second item carrying the same file number: the number no longer says which.
+      t.agenda_items.find((i: any) => i.id === 5101).title = "Public notice: TUP11-0005";
+      await expect(citedStep(client, 401, "section:40451", vote)).rejects.toThrow(/name no one agenda item, so which item to add is left for a person/);
+    });
+
+    it("leaves it for a person when the minutes name two items before the motion, or another item than the filing", async () => {
+      const { client } = db();
+      await expect(citedStep(client, 401, "section:40452", vote)).rejects.toThrow(/name 2 agenda items and no motion row holds these words/);
+      await expect(citedStep(client, 401, "section:40453", vote)).rejects.toThrow(/name another agenda item than the one this passage is filed under/);
+      // Words that are no motion (the heading alone) prove nothing about an item.
+      await expect(citedStep(client, 401, "section:40451", "a) TUP11-0005 \u2013 109-937 Dunford Avenue")).rejects.toThrow(/left for a person/);
+    });
+  });
+
   it("puts the entry on a missing-decision finding for the editor to approve, and on no other flag", async () => {
     const { client, writes } = db([{ id: 1, matter_id: 101, agenda_item_id: 3803, kind: "mention", hidden: false }]);
     const finding = (over: Partial<PageFlag>): PageFlag => ({ key: null, problem: "page_issue", reason: "r", excerpt: "e", verdict: null, source: "investigation",
@@ -212,7 +270,7 @@ describe("the timeline entry an approved finding adds", () => {
       finding({ research: { verdict: "supported", ref: "item:3803", quote: letter, verified: false, explanation: "" } }), finding({ source: undefined }),
     ]);
     expect(out.map((f) => [f.step ?? null, f.noStep ?? null])).toEqual([
-      [shown, null], [null, null], [null, "The cited minutes passage is filed under no agenda item and the quoted words are not part of any item's motion, so which item to add is left for a person."],
+      [shown, null], [null, null], [null, "The cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, so which item to add is left for a person."],
       [null, "The cited item is already an entry on this topic's timeline, so there is nothing to add."], [null, null],
     ]);
     expect(writes).toEqual([]);
