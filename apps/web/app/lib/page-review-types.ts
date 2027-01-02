@@ -118,7 +118,10 @@ export type InvestigationReport = {
     /** Why it is not proposed for this page: the decision is on another topic's bylaw or file. Never a flag. */
     elsewhere?: string;
     /** Why nothing is proposed: the page already shows this decision and says nothing that it changes. Never a flag. */
-    shown?: string }[];
+    shown?: string;
+    /** Why a step the records prove is reported and not proposed: there is no entry Fix could add for it (no agenda
+     * item records it), or no finding proposes it. A source-backed observation for an editor. Never a flag. */
+    observed?: string }[];
   /** Entries (null: the page as a whole) whose statements it found stated in the records, with up to three of them. */
   confirmed?: { key: string | null; sources: InvestigationSource[] }[];
 };

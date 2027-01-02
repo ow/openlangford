@@ -90,25 +90,30 @@ insert into document_sections (id, document_id, municipality_id, agenda_item_id,
   (40451, 14, 1, null, 8, '8. PERMITS',
    E'a) TUP21-0005 – 40-120 Quarry Road\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\nThat Council issue Temporary Use Permit No. TUP21-0005 to allow a climbing school at 40-120 Quarry Road for a period of 12 months.\nCARRIED.\nb) DP21-0042 – 8 Quarry Road\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nThat Council issue Development Permit No. DP21-0042.\nCARRIED.');
 
--- 5. A road closure bylaw whose page stops at third reading. Council adopted it four weeks later under an item filed
---    with no topic, and two years on adopted a second bylaw that amends its plan. Nothing of the second bylaw is
---    filed under this topic. A chain that follows the story to its end finishes on the second bylaw's adoption.
+-- 5. A road closure bylaw whose page stops at third reading. Council adopted it four weeks later at a meeting whose
+--    agenda items stop before the bylaws: no agenda item and no motion row holds the adoption, only the signed
+--    minutes, filed under no item. The one item that meeting does have is another bylaw's. Two years on Council
+--    adopted a second bylaw that amends the plan; nothing of it is filed under this topic. A chain that follows the
+--    story to its end finishes on the second bylaw's adoption.
 insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
   (501, 1, 'Harbour Lane road closure (Bylaw No. 4916)', 'Bylaw 4916', 'harbour-lane-road-closure-bylaw-4916', 'Development', 'Third Reading', '2020-06-01', '2020-06-01',
    'A proposal to close part of Harbour Lane so the land can be sold to the neighbouring owner.',
    '{"status_line": "One step from final approval: Council gave the bylaw third reading on June 1, 2020."}');
 insert into agenda_items (id, meeting_id, matter_id, item_order, title, plain_english_summary, slug) values
   (61,   15, 501,  '9.1',  'Bylaw No. 4916: Harbour Lane road closure (THIRD READING)', 'Council gave third reading to Bylaw No. 4916, which closes part of Harbour Lane.', '9-1-bylaw-4916-third-reading'),
-  (6001, 16, null, '9.1',  'Bylaw No. 4916: Harbour Lane road closure (ADOPTION)', null, '9-1-bylaw-4916-adoption'),
+  (6001, 16, null, '9.d',  'Bylaw No. 4883: 700 Quay Road (ADOPTION)', null, '9-d-bylaw-4883-adoption'),
   (6002, 17, null, '8.2',  'Bylaw No. 5095: change to the road closure plan of Bylaw No. 4916', null, '8-2-bylaw-5095'),
   (6003, 18, null, '10.1', 'Bylaw No. 5095: Harbour Lane road closure plan (ADOPTION)', null, '10-1-bylaw-5095-adoption');
 insert into motions (id, meeting_id, agenda_item_id, text_content, result, disposition, slug) values
   (61,   15, 61,   'That Council give Bylaw No. 4916 third reading.', 'CARRIED', 'Carried', 'm-61'),
-  (6001, 16, 6001, 'That Council adopt Bylaw No. 4916.', 'CARRIED', 'Carried', 'm-6001'),
+  (6001, 16, 6001, 'That Council adopt Bylaw No. 4883.', 'CARRIED', 'Carried', 'm-6001'),
   (6003, 18, 6003, 'THAT Council adopt Bylaw No. 5095.', 'CARRIED', 'Carried', 'm-6003');
 insert into documents (id, meeting_id, municipality_id, title, category, file_path) values
+  (16, 16, 1, 'Special Council Minutes, June 29, 2020', 'Minutes', 'synthetic/2020-06-29-minutes.pdf'),
   (17, 17, 1, 'Staff report: Bylaw No. 5095', 'Staff Report', 'synthetic/2022-06-06-report-5095.pdf');
 insert into document_sections (id, document_id, municipality_id, agenda_item_id, section_order, section_title, section_text) values
+  (11654, 16, 1, null, 9, '9. BYLAWS',
+   E'd) Bylaw No. 4883 (700 Quay Road)\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\nThat Council adopt Bylaw No. 4883.\nCARRIED.\nf) Road Closure Bylaw No. 4916 (Harbour Lane)\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nThat Council adopt Bylaw No. 4916.\nCARRIED.'),
   (20574, 17, 1, 6002, 1, 'Purpose',
    'This report is for Council to consider Bylaw No. 5095, which will amend Bylaw No. 4916 by changing the road closure plan.');
 commit;

@@ -137,7 +137,7 @@ async function main() {
           for (const f of flags) console.log(`    [${f.key ?? "page"}] ${f.finding}: ${f.reason}\n      fix: ${f.fix}${cited(f.research?.sources ?? [])}`);
           const apart = (report.findings ?? []).filter((f) => !f.flagged);
           if (apart.length) console.log(`  found, not proposed for this page (${apart.length}):`);
-          for (const f of apart) console.log(`    [${f.key ?? "page"}] ${f.kind}: ${f.detail}${f.elsewhere ? `\n      ${f.elsewhere}` : ""}${cited(f.sources)}`);
+          for (const f of apart) console.log(`    [${f.key ?? "page"}] ${f.kind}: ${f.detail}${f.elsewhere ?? f.observed ? `\n      ${f.elsewhere ?? f.observed}` : ""}${cited(f.sources)}`);
           if (report.gaps?.length) console.log(`  not finished:\n${report.gaps.map((g) => `    - ${g}`).join("\n")}`);
         }
         if (!result.value.quick) continue;

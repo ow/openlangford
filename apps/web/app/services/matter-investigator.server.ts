@@ -131,8 +131,9 @@ export type InvestigationResult = {
   timing: { activeMs: number; pausedMs: number; wallMs: number };
   /** `from`: the timeline entry the judge hung a later decision on. The proposal itself is the page's (see pageProposals).
    * `shown`: why nothing is proposed, when the page already shows the decision and says nothing it changes.
-   * `via`: the judge's own citations, when the finding was cut back to this topic's own decision (see ownOutcome). */
-  findings: (z.infer<typeof Judgment>["findings"][number] & { suggestion: string; from?: string; shown?: string; via?: string[] })[];
+   * `via`: the judge's own citations, when the finding was cut back to this topic's own decision (see ownOutcome).
+   * `observed`: why a step the records prove is reported and not proposed: there is no entry Fix could add for it. */
+  findings: (z.infer<typeof Judgment>["findings"][number] & { suggestion: string; from?: string; shown?: string; via?: string[]; observed?: string })[];
   notes: Omit<Delta, "calls" | "status">;
   ledger: LedgerEntry[];
   unmet: string[];
@@ -257,7 +258,7 @@ function refsIn(value: unknown, refs = new Set<string>()) {
   return refs;
 }
 
-type Finding = z.infer<typeof Judgment>["findings"][number] & { from?: string; shown?: string; via?: string[] };
+type Finding = z.infer<typeof Judgment>["findings"][number] & { from?: string; shown?: string; via?: string[]; observed?: string };
 type Evidence = z.infer<typeof Step>;
 
 export function investigationDigest(page: ReadPage) {
@@ -418,7 +419,8 @@ export function investigationToFlags(
     const key = f.key === "page" ? null : f.key;
     const excerpt = key === null ? page.body || page.heading : page.entries.find((e) => e.key === key)?.text;
     // The page already shows this decision and says nothing it changes: reported, with nothing to fix.
-    if (!excerpt || !ACTIONABLE.includes(f.kind) || f.shown) continue;
+    // An observation is a step the records prove with no entry to add for it: reported with its source, never a flag.
+    if (!excerpt || !ACTIONABLE.includes(f.kind) || f.shown || f.observed) continue;
     const chain = f.citations.map((id) => verified.get(id)).filter((s): s is Evidence => !!s);
     const last = chain.at(-1);
     if (!last || !supported(f, chain, result.notes.answers, result.notes.conflicts, ruleProved)) continue;
@@ -566,6 +568,7 @@ export function investigationReport(
         key,
         ...(elsewhere ? { elsewhere } : {}),
         ...(f.shown ? { shown: f.shown } : {}),
+        ...(f.observed ? { observed: f.observed } : {}),
         detail: f.detail,
         suggestion: f.suggestion,
         sources: f.citations.flatMap((id) => {
@@ -894,14 +897,19 @@ export async function investigateMatter(
     // The agenda item a cited decision is recorded under, proven from the quoted words (the item's motion in the
     // cited record), or null when the records do not single one out. Where minutes are filed is not proof: one
     // section can hold the adjacent votes of several items, under none of them or under the wrong one.
-    const provenItems = new Map<string, Promise<string | null>>();
-    const itemOf = (s: Evidence) => {
+    const provenItems = new Map<string, Promise<{ item: string | null; unsure: string }>>();
+    /** The agenda item a verified quote is proved to be under, or why the records single none out. */
+    const placeOf = (s: Evidence) => {
       const key = s.ref + "\n" + s.quote;
       if (!provenItems.has(key))
-        provenItems.set(key, !/^(?:item|motion|section):/.test(s.ref) ? Promise.resolve(null)
-          : bounded(tools.call("cited_item", { ref: s.ref, quote: s.quote })).then((r) => (typeof object(r).item === "string" ? String(object(r).item) : null), () => null));
-      return provenItems.get(key)!.then((item) => (check(), item));
+        provenItems.set(key, !/^(?:item|motion|section):/.test(s.ref) ? Promise.resolve({ item: null, unsure: "" })
+          : bounded(tools.call("cited_item", { ref: s.ref, quote: s.quote })).then((r) => {
+            const found = object(r);
+            return { item: typeof found.item === "string" ? String(found.item) : null, unsure: typeof found.unsure === "string" ? found.unsure : "" };
+          }, () => ({ item: null, unsure: "" })));
+      return provenItems.get(key)!.then((place) => (check(), place));
     };
+    const itemOf = (s: Evidence) => placeOf(s).then((place) => place.item);
     /**
      * Why a "different subject" finding is refused, or null when the entry's own record shows it. Three things must
      * hold, and the judge's say-so is none of them: every cited passage is from the record of the entry it would
@@ -1425,7 +1433,23 @@ Do not guess. When in doubt answer unclear.`,
         result.findings.some((g) => g.kind === f.kind && sameRecord(verified.get(g.citations.at(-1)!)!, chain.at(-1)!))
       )
         return;
-      result.findings.push({ ...f, suggestion: f.shown || belongsElsewhere(f, chain, result.ownInstruments ?? []) ? "" : suggestion(f.kind, chain, item) });
+      result.findings.push({ ...f, suggestion: f.shown || f.observed || belongsElsewhere(f, chain, result.ownInstruments ?? []) ? "" : suggestion(f.kind, chain, item) });
+    };
+    /**
+     * Why a proven step is an observation and not an edit. A timeline entry is an agenda item, so a decision the
+     * records prove only in minutes that no agenda item records (older meetings whose items stop short of the
+     * minutes) has nothing Fix could link: no row is borrowed from a neighbouring item and none is made up. The
+     * step is reported with its source and the reason the records single out no item, and whether one of the topic's
+     * own entries is from the same meeting, since that entry may already show it.
+     */
+    const unlinked = async (s: Evidence) => {
+      const { unsure } = await placeOf(s);
+      const held = sourceFor(s)?.meeting ?? headers.get(s.ref)?.meeting;
+      const same = held ? page.entries.find((e) => entryMeetings[entryRecord(e.key) ?? ""] === String(held)) : undefined;
+      const why = unsure || "the records do not single out an agenda item for it";
+      return short(`Fix has no timeline entry to add for this: ${why}. ` + (same
+        ? `The timeline has an entry from the same meeting (${short(same.text, 120)}), which may already show it.`
+        : "None of this topic's own entries is from that meeting."), 500);
     };
     const companions: [Finding, Evidence[], string | null][] = [];
     /**
@@ -1509,6 +1533,22 @@ Do not guess. When in doubt answer unclear.`,
     // After the judge's own findings, so that one it made itself on the same decision is the one kept.
     for (const [f, chain] of cuts) await propose(f, chain, true);
     for (const [f, chain, item] of companions) keep(f, chain, item);
+    // A step the rules proved on one of the topic's own bylaws or files, which the timeline is not proved to show and
+    // no finding above proposes or reports as a missing decision: surfaced with its source, as an observation. The
+    // judge is not asked again and nothing is proposed, so this adds no edit and no flag. An edit needs a finding and
+    // an agenda item the records prove; an observation needs only the proven step.
+    const ownNames = result.ownInstruments ?? [];
+    for (const s of verified.values()) {
+      if (!ruleProved.has(s.id) || !/^(?:item|motion|section):/.test(s.ref) || !instruments(s.action).some((name) => ownNames.includes(name))) continue;
+      if (result.findings.some((g) => g.kind === "missing_outcome" && g.key === "page" && sameRecord(verified.get(g.citations.at(-1)!)!, s))) continue;
+      const { item } = await placeOf(s);
+      if (item && page.entries.some((e) => entryRecord(e.key) === item)) continue;
+      result.findings.push({
+        kind: "missing_outcome", key: "page", citations: [s.id], suggestion: "",
+        detail: short(`The records show this step of the topic's own: ${s.date}: ${s.action}`, 500),
+        observed: item ? `It is recorded under ${item}, which is not on this topic's timeline. Nothing is proposed for it: add it as an issue of your own if it belongs here.` : await unlinked(s),
+      });
+    }
     result.ruleProved = [...ruleProved];
     if (!unmet.length) result.status = "complete";
   } catch {

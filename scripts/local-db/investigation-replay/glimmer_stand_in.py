@@ -236,25 +236,29 @@ def plan(prompt, action_schema):
     read for it. A status that stops short is corrected from the adopting motion's own words; nothing else is touched."""
     blank = minimal(action_schema)
     problems = prompt.split("agreed these problems are real:\n", 1)[-1].split("\nA search that did not find", 1)[0]
-    read = dict(re.findall(r"^RECORD (item:\d+) \(read by the fix agent\):\n(.*?)(?=^RECORD |^DECISIONS ON THIS PAGE|^Timeline entries:|\Z)",
+    read = dict(re.findall(r"^RECORD ((?:item|section):\d+) \(read by the fix agent\):\n(.*?)(?=^RECORD |^DECISIONS ON THIS PAGE|^Timeline entries:|\Z)",
                            prompt, re.M | re.S))
     actions = []
     for key, text in re.findall(r"^- \[([^\]]+)\] (.*?)(?=^- \[|\Z)", problems, re.M | re.S):
         approved = re.search(r"Approved fix \(do this\): (.*)", text)
         cited = re.findall(r"\((item:\d+)\): “MOTION motion:\d+: (.*?) \| RESULT: (\w+)”", text)
+        # The same decision quoted from minutes, which print the result on the line under the motion.
+        cited += re.findall(r"\((section:\d+)\): “(That Council [^”]*?\.)\s+(CARRIED)\.?”", text, re.I)
         if key == "whole page" and approved and approved.group(1).startswith("Update the current status") and cited:
             ref, wording, result = cited[-1]
             date = re.search(r"\(.*?, (\d{4}-\d{2}-\d{2})\)", read.get(ref, ""))
             if wording in read.get(ref, "") and result == "CARRIED" and date:
                 did = re.sub(r"^That Council adopt .*", "Council adopted the bylaw", wording)
                 # The motion with its result, as the record prints it: a motion alone does not show it passed.
-                actions.append({**blank, "action": "rewrite_summary", "key": None, "source": f"{wording} | RESULT: {result}",
+                # As the record prints it: a motion row with its result beside it, or minutes with the result under it.
+                source = f"{wording} | RESULT: {result}" if ref.startswith("item:") else re.search(re.escape(wording) + r"\s+CARRIED", read[ref]).group(0)
+                actions.append({**blank, "action": "rewrite_summary", "key": None, "source": source,
                                 "new_text": f"Say where it stands now: {did} on {date.group(1)}. Keep the earlier steps as history.",
                                 "reason": "The status stopped one step short; the record shows Council adopted the bylaw."})
                 earlier = re.search(r"^\[(agenda-\d+)\]", prompt.split("Timeline entries:", 1)[-1], re.M)
                 if CARELESS_PLANNER and earlier:
                     # Overreach on purpose: reword the earlier dated entry as well. Only the status was agreed.
-                    actions.append({**blank, "action": "rewrite_entry", "key": earlier.group(1), "source": f"{wording} | RESULT: {result}",
+                    actions.append({**blank, "action": "rewrite_entry", "key": earlier.group(1), "source": source,
                                     "new_text": f"{did} on {date.group(1)}.", "reason": "Bring the earlier entry up to date with the adoption."})
                 continue
         actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
@@ -303,7 +307,7 @@ def write_summary(matter):
     subject = (f"the rezoning of {place.group(0)}" if place else "the bylaw") + (f" for {purpose.group(1)}" if purpose else "")
     adopted = next((m.group(1) for note in matter.get("editor_notes", [])
                     for m in [re.search(r"Council adopted the bylaw on (\d{4}-\d{2}-\d{2})", note)]
-                    if m and re.search(r"That Council adopt Bylaw No\. \d+\. \| RESULT: CARRIED", note)), None)
+                    if m and re.search(r"That Council adopt Bylaw No\. \d+\.(?: \| RESULT: |\s+)CARRIED", note)), None)
     earlier = "; ".join(f"Council {what} on {plain_date(date)}" for date, _, what, _ in steps)
     if adopted:
         status, line = "Adopted", f"Adopted: Council adopted the bylaw on {plain_date(adopted)}."
@@ -333,7 +337,7 @@ def check_summaries(matters):
         records = matter["records"]
         motions = [f"{m.get('text')} | RESULT: {m.get('result')}" for e in records.get("history", [])
                    for m in (e.get("record") or {}).get("motions", [])] + records.get("editor_notes", [])
-        if "adopted" in written.lower() and not any(re.search(r"That Council adopt .*\| RESULT: CARRIED", m) for m in motions):
+        if "adopted" in written.lower() and not any(re.search(r"That Council adopt .*(?:\| RESULT: |\s)CARRIED", m, re.S) for m in motions):
             problems.append({"matter": matter["id"], "statement": "adopted", "verdict": "not_in_record", "record_says": ""})
         for instruction in matter.get("editor_instructions", []):
             missing = unmet(instruction["text"], written)

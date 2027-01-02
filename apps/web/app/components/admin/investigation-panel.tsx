@@ -136,7 +136,9 @@ export function InvestigationPanel({ path, report, state, flags }: { path: strin
   const elsewhere = state === "stale" ? [] : apart.filter((f) => f.elsewhere);
   // A decision the page already shows, with nothing above the timeline for it to change.
   const shown = state === "stale" ? [] : apart.filter((f) => f.shown && !f.elsewhere);
-  const unflagged = apart.filter((f) => !elsewhere.includes(f) && !shown.includes(f) && !beside(f));
+  // A step the records prove that Fix has no entry to add for, or that nothing proposes: an observation, with its source.
+  const observed = state === "stale" ? [] : apart.filter((f) => f.observed && !f.elsewhere && !f.shown);
+  const unflagged = apart.filter((f) => !elsewhere.includes(f) && !shown.includes(f) && !observed.includes(f) && !beside(f));
   const leadsOpen = (report.leads ?? []).filter((l) => l.status === "open");
   const counts = report.counts;
   return (
@@ -185,6 +187,21 @@ export function InvestigationPanel({ path, report, state, flags }: { path: strin
             {shown.map((f, i) => (
               <li key={i}>
                 <p className="text-zinc-800">{f.shown}</p>
+                {f.sources.length > 0 && <Sources path={path} sources={f.sources.slice(-1)} />}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {observed.length > 0 && (
+        <details className="mt-2" data-observed open>
+          <summary className="cursor-pointer select-none font-medium">In the records, not proposed as an edit ({observed.length})</summary>
+          <p className="mt-1 text-zinc-500">The records prove these steps. Fix adds nothing for them: a timeline entry needs an agenda item to link. Check the timeline against each.</p>
+          <ul className="mt-1 space-y-2">
+            {observed.map((f, i) => (
+              <li key={i}>
+                <p className="text-zinc-800">{f.detail}</p>
+                <p className="text-zinc-500">{f.observed}</p>
                 {f.sources.length > 0 && <Sources path={path} sources={f.sources.slice(-1)} />}
               </li>
             ))}
