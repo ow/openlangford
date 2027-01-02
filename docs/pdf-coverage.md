@@ -16,6 +16,14 @@ Other PDFs and meeting records survive a failure. Do not delete and re-insert ci
   from meeting extraction and review. The bundled local text provider does not support native PDF calls.
   Low-text scans can invoke the configured PDF stage; do **not** use bulk extraction as a free audit.
   Existing local Markdown fallback for complete native text is not the boundary detector.
+- On macOS, mixed packets already going through the text extractor get local
+  Vision transcription of low-text pages with a large raster image before
+  boundary detection. The configured model stage does not change. Recovered
+  text is contact-filtered and the raw scan is not uploaded as an illustration.
+  Image-only documents retain their prior route. A failed Vision invocation
+  aborts before publication; a page with little recognized prose remains a
+  visual review candidate. Historical gaps use the separate, explicitly
+  reviewed [recovery process](historical-pdf-recovery.md).
 - Content must exist for each child. Summary-only fallback is disabled. Blank, scanned or
   image-dominant pages are logged for visual review, not certified as readable. Physical span
   validation does not guarantee verbatim transcription, address recognition or semantic completeness.

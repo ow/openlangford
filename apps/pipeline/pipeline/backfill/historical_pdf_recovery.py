@@ -21,7 +21,7 @@ import psycopg2
 from psycopg2.extras import Json
 from dotenv import load_dotenv
 
-from pipeline.ingestion import letter_privacy
+from pipeline.ingestion import letter_privacy, page_ocr
 from pipeline.ingestion.document_coverage import assess_coverage
 from .document_coverage import (
     EXTRACT_FIELDS, SECTION_FIELDS, fingerprints, insert, insert_sections,
@@ -218,7 +218,7 @@ def page_quality(page, text):
             "largest_image_area_ratio":round(image_ratio,3), "drawing_paths":drawings}
 
 
-def audit_document(target, archive_root, stage=None, *, retain_text=False):
+def audit_document(target, archive_root, stage=None, *, retain_text=False, ocr_pages=()):
     doc = target["document"]
     result = {"document_id":doc["id"], "meeting_id":doc["meeting_id"],
               "document_category":doc["category"], "target_sha256":source_snapshot(target),
@@ -281,6 +281,15 @@ def audit_document(target, archive_root, stage=None, *, retain_text=False):
                 if i not in gap_pages and not weak:
                     continue
                 quality = page_quality(page,text)
+                receipt = None
+                native = text
+                if i in ocr_pages:
+                    if quality["kind"] not in ("scanned_or_image", "sparse") or status != "missing_range":
+                        raise ValueError("OCR requires an uncovered low-text page")
+                    text, receipt = page_ocr.recognize_page(page)
+                    words = normalized_words(text)
+                    if len(words) < PAGE_MIN_WORDS or len(words) <= quality["words"]:
+                        raise ValueError("No usable OCR text")
                 exact = bool(len(words)>=PAGE_MIN_WORDS and any(" "+ " ".join(words)+" " in " "+w+" " for w in section_words))
                 status = "covered_text_unconfirmed" if weak else "missing_range"
                 if weak:
@@ -288,14 +297,21 @@ def audit_document(target, archive_root, stage=None, *, retain_text=False):
                 counts[(status,quality["kind"])] += 1
                 spans = privacy_spans(text)
                 entry = {"page":i, "coverage":status, **quality,
-                         "native_sha256":sha(text.encode()), "section_5gram_overlap":section_overlap,
+                         "native_sha256":sha(native.encode()), "section_5gram_overlap":section_overlap,
                          "full_text_5gram_overlap":full_overlap, "exact_native_text_already_in_section":exact,
                          "privacy_spans":spans}
+                if receipt:
+                    entry["ocr"] = receipt
+                    entry["ocr_words"] = len(words)
                 inspected.append(entry)
                 if staged_dir:
-                    private_write(staged_dir / f"page-{i:04d}.txt",text)
+                    private_write(staged_dir / f"page-{i:04d}.txt",native)
+                    if receipt:
+                        private_write(staged_dir / f"page-{i:04d}.ocr.txt",text)
                 if retain_text:
                     body_by_page[i] = text
+            if set(ocr_pages) != {p["page"] for p in inspected if "ocr" in p}:
+                raise ValueError("OCR page outside the audited gaps")
             result.update(status="audited", pages=inspected,
                           covered_text_unconfirmed_ranges=intervals(weak_covered),
                           counts={f"{coverage}:{kind}":n for (coverage,kind),n in sorted(counts.items())},
@@ -305,7 +321,9 @@ def audit_document(target, archive_root, stage=None, *, retain_text=False):
                 result["reason"]="Malformed existing page ranges require reconciliation"
     except (ValueError,OSError,RuntimeError) as error:
         # No raw PDF text or private source paths in log/manifest errors.
-        known = {"Unsafe or absent archived source path","Archive SHA-256 differs from catalog",
+        known = {"OCR requires an uncovered low-text page", "No usable OCR text",
+                 "OCR page outside the audited gaps", "Local page recognition failed", "Page OCR requires macOS Vision",
+                 "Unsafe or absent archived source path","Archive SHA-256 differs from catalog",
                  "Catalog source SHA-256 absent", "Catalog source SHA-256 absent; official source URL absent",
                  "Catalog official source URL absent", "Catalog source is not a recognized official URL","Same-meeting source aliases require identity review",
                  "Encrypted or empty original PDF","Catalog page count differs from physical PDF",
@@ -315,16 +333,26 @@ def audit_document(target, archive_root, stage=None, *, retain_text=False):
     return result, body_by_page
 
 
-def audit(connection, ids, archive_root, project, municipality, stage=None, *, retain_text=False):
+def ocr_selection(inventory):
+    return [[doc["document_id"], p["page"]] for doc in inventory["documents"]
+            for p in doc.get("pages", []) if "ocr" in p]
+
+
+def audit(connection, ids, archive_root, project, municipality, stage=None, *, retain_text=False, ocr_pages=()):
     if not ids or any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids)):
         raise ValueError("Select unique positive document IDs")
+    selected_ocr = defaultdict(set)
+    for did, number in ocr_pages:
+        if type(did) is not int or did not in ids or type(number) is not int or number < 1 or number in selected_ocr[did]:
+            raise ValueError("Choose unique OCR pages in selected documents")
+        selected_ocr[did].add(number)
     targets = load_targets(connection, sorted(ids), municipality)
     manifest = {"version":VERSION,"project_ref":project,"municipality_id":municipality,
                 "archive_root":str(archive_root.resolve()),"renderer":fitz.VersionBind,
                 "documents":[]}
     bodies = {}
     for id, target in targets.items():
-        result,pages = audit_document(target,archive_root,stage,retain_text=retain_text)
+        result,pages = audit_document(target,archive_root,stage,retain_text=retain_text,ocr_pages=selected_ocr[id])
         manifest["documents"].append(result)
         if retain_text:
             bodies[id]=pages
@@ -332,7 +360,7 @@ def audit(connection, ids, archive_root, project, municipality, stage=None, *, r
 
 
 def page_digest(pages):
-    return digest([{"page":p["page"],"native_sha256":p["native_sha256"],"coverage":p["coverage"]} for p in pages])
+    return digest([{"page":p["page"],"native_sha256":p["native_sha256"],"coverage":p["coverage"], **({"ocr":p["ocr"]} if "ocr" in p else {})} for p in pages])
 
 
 def review_template(inventory):
@@ -348,7 +376,7 @@ def review_template(inventory):
                            "coverage":pages[0]["coverage"],
                            "exclude_pages":[p["page"] for p in pages if
                                  p["kind"]!="native_text" or p["exact_native_text_already_in_section"]],
-                           "extra_redactions":{}, "public_address_exceptions":{}, "include_visual_text":False, "include_covered_text":False,
+                           "extra_redactions":{}, "public_address_exceptions":{}, "reviewed_ocr":{}, "include_visual_text":False, "include_covered_text":False,
                            "allow_unbound_source":False})
     return {"inventory_sha256":digest(inventory),"ranges":ranges,"boundaries":[]}
 
@@ -371,7 +399,7 @@ def audit_cli(args, connection):
         raise ValueError("Audit needs explicit document IDs and a new private staging directory")
     stage=args.staging_dir
     new_private_stage(stage)
-    inventory,_,_=audit(connection,args.documents,args.archive_root,args.project_ref,args.municipality_id,stage)
+    inventory,_,_=audit(connection,args.documents,args.archive_root,args.project_ref,args.municipality_id,stage,ocr_pages=args.ocr_page)
     private_json(stage/"inventory.json",inventory)
     private_json(stage/"review-template.json",review_template(inventory))
     return {"status":"audited","inventory_sha256":digest(inventory),
@@ -435,6 +463,11 @@ def plan_release(inventory, targets, bodies, review):
             raise ValueError("Excluded page outside reviewed range or duplicate")
         manual=spec.get("extra_redactions",{})
         addresses=spec.get("public_address_exceptions",{})
+        ocr_review=spec.get("reviewed_ocr",{})
+        required={str(p["page"]):p["ocr"]["text_sha256"] for p in pages
+                  if "ocr" in p and p["page"] not in excluded}
+        if ocr_review != required:
+            raise ValueError("Each included OCR page requires its exact reviewed transcription hash")
         if (set(manual)|set(addresses))-{str(p) for p in expected if p not in excluded}:
             raise ValueError("Redaction offsets or public address exceptions target unapproved page")
         for p in pages:
@@ -445,16 +478,19 @@ def plan_release(inventory, targets, bodies, review):
                 raise ValueError("Suspected content omission within a stored range requires explicit review")
             if p["exact_native_text_already_in_section"]:
                 raise ValueError("Exact page text already present in same file's searchable sections")
-            if p["kind"] in ("blank","scanned_or_image") or p["words"]<5:
+            if "ocr" not in p and (p["kind"] in ("blank","scanned_or_image") or p["words"]<5):
                 raise ValueError("Blank/image-only page needs separate image/OCR handling")
             if p["kind"]!="native_text" and spec.get("include_visual_text") is not True:
                 raise ValueError("Sparse or visual-heavy page needs explicit native-text-only review")
             text=bodies[did][n]
+            if "ocr" in p and sha(text.encode()) != p["ocr"]["text_sha256"]:
+                raise ValueError("OCR text differs from reviewed source")
             public=release_text(text,manual.get(str(n),[]),addresses.get(str(n),[]))
             if "\x00" in public or len(normalized_words(public.replace("[redacted]","")))<5:
                 raise ValueError("No usable public native text after review/redaction")
             releases[did][n] = {"text":public,"native_sha256":p["native_sha256"],
-                                "public_sha256":sha(public.encode()),"visual_review_pending":p["kind"]!="native_text"}
+                                "public_sha256":sha(public.encode()),"visual_review_pending":p["kind"]!="native_text",
+                                **({"ocr":p["ocr"]} if "ocr" in p else {})}
         decisions.append(spec)
     if not any(releases.values()):
         raise ValueError("Reviewed ranges contain no releasable native pages")
@@ -519,6 +555,8 @@ def plan_release(inventory, targets, bodies, review):
         for offset,s in enumerate(sections):
             n=s["page_start"]
             parent=next((i for i,c in enumerate(children) if c["page_start"]<=n<=c["page_end"]),None)
+            if "ocr" in pages[n]:
+                s["section_title"] += " (OCR)"
             s.update({"document_id":did,"section_order":first_order+offset,
                       "agenda_item_id":children[parent]["agenda_item_id"] if parent is not None else None,
                       "municipality_id":inventory["municipality_id"],"_child_index":parent})
@@ -535,6 +573,8 @@ def plan_release(inventory, targets, bodies, review):
         plans.append(plan)
         payload[did]=(children,sections)
     manifest={k:inventory[k] for k in ("version","project_ref","municipality_id","archive_root","renderer")}
+    if ocr_selection(inventory):
+        manifest["ocr_pages"] = ocr_selection(inventory)
     manifest.update(review={"inventory_sha256":review["inventory_sha256"],"ranges":decisions,
                             "boundaries":review.get("boundaries",[])},
                     documents=plans, selected_document_ids=sorted(selected_docs))
@@ -543,7 +583,8 @@ def plan_release(inventory, targets, bodies, review):
 
 def prepare(connection, inventory, review, archive_root, project, municipality):
     ids=sorted({r["document_id"] for r in approved_ranges(review)})
-    current,targets,bodies=audit(connection,ids,archive_root,project,municipality,retain_text=True)
+    current,targets,bodies=audit(connection,ids,archive_root,project,municipality,retain_text=True,
+                                 ocr_pages=[x for x in ocr_selection(inventory) if x[0] in ids])
     same_case(current,inventory,review)
     return plan_release(current,targets,bodies,review)[0]
 
@@ -613,7 +654,8 @@ def apply(connection, manifest, archive_root, project, municipality):
     prior=verify(connection,manifest)
     if prior["status"]!="not_applied":
         return prior
-    current,targets,bodies=audit(connection,manifest["selected_document_ids"],archive_root,project,municipality,retain_text=True)
+    current,targets,bodies=audit(connection,manifest["selected_document_ids"],archive_root,project,municipality,retain_text=True,
+                                 ocr_pages=manifest.get("ocr_pages",()))
     regenerated,payload=plan_release(current,targets,bodies,manifest["review"])
     if digest(regenerated)!=digest(manifest):
         raise ValueError("Source/catalog/review changed; prepare and review again")
@@ -727,8 +769,10 @@ def suggest_boundaries(stage, document_id, first, last):
     for n in range(first,last+1):
         if n not in pages:
             raise ValueError("Suggestion range includes unstaged pages")
-        body=source_file(str(stage/f"doc-{document_id}"/f"page-{n:04d}.txt"),[stage]).read_text()
-        if sha(body.encode())!=pages[n]["native_sha256"]:
+        receipt=pages[n].get("ocr")
+        suffix=".ocr.txt" if receipt else ".txt"
+        body=source_file(str(stage/f"doc-{document_id}"/f"page-{n:04d}{suffix}"),[stage]).read_text()
+        if sha(body.encode())!=(receipt["text_sha256"] if receipt else pages[n]["native_sha256"]):
             raise ValueError("Staged source page changed")
         # Never transmit original private contact details to a remote model;
         # this also minimizes residual contact text sent to our local model.
@@ -775,6 +819,8 @@ def main(argv=None):
     parser.add_argument("--archive-root",type=Path,required=True)
     parser.add_argument("--documents",nargs="+",type=int)
     parser.add_argument("--staging-dir",type=Path)
+    parser.add_argument("--ocr-page", action="append", default=[], metavar="DOCUMENT:PAGE",
+                        help="Audit only: transcribe this physical scan using local macOS Vision; repeat per page.")
     parser.add_argument("--first",type=int)
     parser.add_argument("--last",type=int)
     parser.add_argument("--inventory",type=Path)
@@ -783,6 +829,10 @@ def main(argv=None):
     parser.add_argument("--reviewed-sha256")
     parser.add_argument("--report",type=Path)
     args=parser.parse_args(argv)
+    if args.ocr_page:
+        if args.action != "audit" or not all(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", x) for x in args.ocr_page):
+            parser.error("--ocr-page requires an audit and DOCUMENT:PAGE")
+        args.ocr_page = [tuple(map(int, x.split(":"))) for x in args.ocr_page]
     if args.action=="suggest-boundaries":
         if (not args.staging_dir or not args.documents or len(args.documents)!=1
                 or args.first is None or args.last is None or not args.report):
