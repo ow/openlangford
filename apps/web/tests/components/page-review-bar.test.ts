@@ -440,6 +440,26 @@ it("lists a decision the page already shows under its own heading, with nothing 
   expect(post).not.toHaveBeenCalled();
 });
 
+it("lists a proven step that no agenda item records as an observation, with its source and nothing to approve", async () => {
+  const why = "Fix has no timeline entry to add for this: the cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, "
+    + "so which item to add is left for a person. None of this topic's own entries is from that meeting.";
+  const detail = "The records show this step of the topic's own: 2022-04-19: Council adopted Bylaw No. 3011.";
+  const stored = investigated([], report({ status: "complete", added: 0,
+    findings: [{ kind: "missing_outcome", key: null, detail, suggestion: "", sources: [adoption], flagged: false, observed: why }] }));
+  const post = await topicBar(() => ({ review: stored, investigation: "complete" }));
+  const text = panel()!.textContent!;
+  expect(text).toContain("In the records, not proposed as an edit (1)");
+  expect(text).toContain("a timeline entry needs an agenda item to link");
+  expect(text).toContain(detail);
+  expect(text).toContain(why);
+  expect(text).toContain(adoption.quote);
+  // Open without a click, and not mistaken for a flag that was lost or a flag to rate.
+  expect(panel()!.querySelector("details[data-observed]")!.hasAttribute("open")).toBe(true);
+  expect(text).not.toContain("not in the flag list");
+  expect(buttons("Yes, fix it")).toHaveLength(0);
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("keeps asking while the investigation runs and opens the panel with its flags when it finishes", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

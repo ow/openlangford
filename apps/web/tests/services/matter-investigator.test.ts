@@ -803,7 +803,9 @@ describe("decisions the verifier used to drop", () => {
     expect(result.notes.leads).toContainEqual(
       expect.objectContaining({ what: expect.stringContaining("Condition on s2: The closure takes effect"), status: "open" }),
     );
-    expect(result.findings).toEqual([expect.objectContaining({ kind: "stale_status", citations: ["s1", "s2"] })]);
+    expect(result.findings).toEqual([expect.objectContaining({ kind: "stale_status", citations: ["s1", "s2"] }),
+      // The adoption itself, which no agenda item could be proved to record: reported with its source, never a flag.
+      expect.objectContaining({ kind: "missing_outcome", citations: ["s2"], suggestion: "", observed: expect.stringContaining("Fix has no timeline entry to add for this") })]);
     expect(requests.at(-1)?.prompt).not.toContain("Land Title");
     // An open condition is unfinished work: the run is never reported complete. The adoption its own quote proves
     // is still offered to the editor, without the condition.
@@ -1172,10 +1174,13 @@ describe("the handoff to the review toolbar", () => {
   }
   /** `proven`: for a quoted passage of minutes, the agenda item the records prove its decision is under (none unless
    * given). A quote from an agenda item's own record is that item's, as the real lookup finds for an item's own motion. */
-  const library = (topic: unknown, texts: Record<string, string>, decisions: unknown[] = [], proven: Record<string, string> = {}) => ({
+  const library = (topic: unknown, texts: Record<string, string>, decisions: unknown[] = [], proven: Record<string, string> = {}, unsure = "") => ({
     call: vi.fn(async (name: string, args: Record<string, unknown>) => {
       if (name === "topic") return topic;
-      if (name === "cited_item") return { item: String(args.ref).startsWith("item:") ? args.ref : (proven[String(args.ref)] ?? null) };
+      if (name === "cited_item") {
+        const item = String(args.ref).startsWith("item:") ? args.ref : (proven[String(args.ref)] ?? null);
+        return item || !unsure ? { item } : { item, unsure };
+      }
       if (name === "read") return { ref: args.ref, text: texts[String(args.ref)] ?? "" };
       if (name === "decisions") return { rows: decisions };
       return { rows: [] };
@@ -1309,7 +1314,13 @@ describe("the handoff to the review toolbar", () => {
     const again = await scripted(turns(), { findings: [neighbour("mention-5078")] }, tools, lots);
     expect(investigationToFlags(again.result, lots)).toEqual([]);
     expect(investigationReport(again.result, []).findings).toEqual([expect.objectContaining({
-      key: null, flagged: false, elsewhere: "This decision is on Bylaw 3027, which nothing filed under this topic names." })]);
+      key: null, flagged: false, elsewhere: "This decision is on Bylaw 3027, which nothing filed under this topic names." }),
+      // This topic's own adoption, which the judge left out this time: proved, under an item that is not on the
+      // timeline. It is reported with its record, and the program proposes nothing the judge did not find.
+      expect.objectContaining({ kind: "missing_outcome", key: null, flagged: false, suggestion: "",
+        detail: "The records show this step of the topic's own: 2022-04-19: Council adopted Bylaw No. 3011.",
+        observed: "It is recorded under item:3802, which is not on this topic's timeline. Nothing is proposed for it: add it as an issue of your own if it belongs here.",
+        sources: [{ date: "2022-04-19", ref: "item:3802", quote: adopted }] })]);
   });
 
   // As a real run went: the status finding was right, and the same adoption was also hung on the earlier reading's
@@ -1377,6 +1388,170 @@ describe("the handoff to the review toolbar", () => {
     // and the judge's own missing decision names no item to link: which one is left for a person.
     expect(await proposed({}, [stale, missing], unplaced)).toEqual([status,
       ["missing_outcome", "section:18499", "Add this timeline step, recorded in section:18499: 2022-04-19: Council adopted Bylaw No. 3027."]]);
+  });
+
+  // As a real run went: a road closure bylaw given three readings and adopted four weeks later in minutes nobody filed,
+  // then amended two years on by a second bylaw. The page still said one step from final approval. The judge cited
+  // the whole story in order, ending on the amending bylaw's adoption, and the finding was dropped as that bylaw's.
+  describe("a chain that runs on past this topic's own decision to another bylaw", () => {
+    const closure: ReadPage = { title: "Harbour Lane road closure", heading: "Harbour Lane road closure (Bylaw No. 4916)", description: "",
+      body: "Where it stands: the road closure is one step from final approval.",
+      entries: [{ key: "agenda-41", text: "Jun 1, 2020 · Council gave Bylaw No. 4916 first, second and third reading. One step from final approval." }] };
+    const readings = "That Council give Bylaw No. 4916 first, second and third readings. | RESULT: CARRIED";
+    const adoption = "That Council adopt Bylaw 4916.\nCARRIED.";
+    const report = "This report is for Council to consider Bylaw 5095, which will amend Bylaw 4916 by changing the road closure plan.";
+    const amended = "THAT Council adopt Bylaw No. 5095.\nMotion CARRIED.";
+    // Each adoption is proved to be under its own agenda item, and neither item is on the page.
+    const tools = (proven: Record<string, string> = { "section:11654": "item:6001", "section:16905": "item:6003" }, unsure = "") => library(
+      { topic: { title: "Harbour Lane road closure", identifier: "Bylaw 4916" }, rows: [{ meeting: "meeting:4", ref: "item:41", title: "Bylaw No. 4916 (First, Second and Third Reading)" }] },
+      { "item:41": "MOTION motion:41: " + readings, "section:11654": "9. BYLAWS\n" + adoption, "section:20574": report, "section:16905": "10. BYLAWS\n" + amended },
+      [{ ref: "section:11654", date: "2020-06-29", meeting: "meeting:5", kind: "adoption" }, { ref: "section:20574", date: "2022-06-06", meeting: "meeting:7", kind: "report" },
+        { ref: "section:16905", date: "2022-06-20", meeting: "meeting:8", kind: "adoption" }], proven, unsure);
+    const c1 = { ...step, id: "c1", ref: "item:41", date: "2020-06-01", outcome: "reading", action: "Council gave Bylaw No. 4916 first, second and third reading.", conditions: "", quote: readings };
+    const c2 = { ...step, id: "c2", ref: "section:11654", date: "2020-06-29", outcome: "adopted", action: "Council adopted Bylaw No. 4916.", conditions: "", quote: adoption };
+    const c3 = { ...step, id: "c3", ref: "section:20574", date: "2022-06-06", outcome: "proposed", action: "Staff reported on Bylaw No. 5095, which would amend Bylaw No. 4916.", conditions: "", quote: report };
+    const c4 = { ...step, id: "c4", ref: "section:16905", date: "2022-06-20", outcome: "adopted", action: "Council adopted Bylaw No. 5095.", conditions: "", quote: amended };
+    const turns = (steps: unknown[] = [c1, c2, c3, c4], page = ["c1", "c2", "c4"], more: unknown[] = []) => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 4916" }), call("decisions", { identifier: "Bylaw 4916" }),
+        call("meeting_outline", { meeting: "meeting:4" }), call("read", { ref: "item:41" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:11654" }), call("read", { ref: "section:20574" }), call("read", { ref: "section:16905" })] },
+      { ...blank, steps },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: page, looked: "" }, { key: "agenda-41", verdict: "stated", steps: ["c1"], looked: "" }, ...more] },
+    ];
+    const whole = { key: "page", kind: "stale_status", citations: ["c1", "c2", "c3", "c4"],
+      detail: "The page says one step from final approval, but Bylaw No. 4916 was adopted on June 29, 2020 and the amending Bylaw No. 5095 on June 20, 2022." };
+    const asked = (requests: ProviderRequest[]) => requests.filter((r) => r.jsonSchema?.name === "matter_page_words").map((r) => JSON.parse(r.prompt).decision.action);
+    const ownStatus = "Update the current status, preserving the earlier step: 2020-06-29: Council adopted Bylaw No. 4916.";
+    const ownStep = "Link item:6001 and add this timeline step: 2020-06-29: Council adopted Bylaw No. 4916.";
+
+    it("proposes the topic's own adoption, on its own records, and leaves the amending bylaw out of the edit", async () => {
+      const { result, requests } = await scripted(turns(), { findings: [whole] }, tools(), closure);
+      expect(result.unmet).toEqual([]);
+      expect(result.ownInstruments).toEqual(["Bylaw 4916"]);
+      const flags = investigationToFlags(result, closure);
+      const sources = [{ date: "2020-06-01", ref: "item:41", quote: readings }, { date: "2020-06-29", ref: "section:11654", quote: adoption }];
+      expect(flags.map((f) => [f.key, f.finding, f.fix, f.research?.ref, f.research?.sources])).toEqual([
+        [null, "stale_status", ownStatus, "section:11654", sources],
+        [null, "missing_outcome", ownStep, "section:11654", sources],
+      ]);
+      // Nothing a person can approve, and nothing Fix is given, names the other bylaw as something to change.
+      expect(flags.map((f) => f.reason)).toEqual(["The page's status is behind this topic's own record: 2020-06-29: Council adopted Bylaw No. 4916.",
+        "The timeline has no entry for this decision: 2020-06-29: Council adopted Bylaw No. 4916."]);
+      expect(JSON.stringify(flags)).not.toContain("5095");
+      expect(flags.every((f) => f.verdict === null && f.research?.verified === false)).toBe(true);
+      // Whether the page is out of date was asked of this topic's decision, never of the amending bylaw's.
+      expect(asked(requests)).toEqual(["Council adopted Bylaw No. 4916."]);
+      // The judge's own finding is still reported, once and with its records, as another bylaw's.
+      expect(investigationReport(result, flags).findings!.map((f) => [f.kind, f.flagged, f.elsewhere ?? null, f.sources.map((x) => x.ref)])).toEqual([
+        ["stale_status", false, "This decision is on Bylaw 5095, which nothing filed under this topic names.", ["item:41", "section:11654", "section:20574", "section:16905"]],
+        ["stale_status", true, null, ["item:41", "section:11654"]],
+        ["missing_outcome", true, null, ["item:41", "section:11654"]],
+      ]);
+    });
+
+    it("does the same when the page's answer rests on the later bylaw alone, and once only when the judge also found it", async () => {
+      const again = await scripted(turns(undefined, ["c4"]), { findings: [whole] }, tools(), closure);
+      expect(investigationToFlags(again.result, closure).map((f) => [f.finding, f.fix])).toEqual([["stale_status", ownStatus], ["missing_outcome", ownStep]]);
+      const direct = { ...whole, citations: ["c1", "c2"], detail: "The page says one step from final approval, but Council adopted Bylaw No. 4916 on June 29, 2020." };
+      const both = await scripted(turns(), { findings: [whole, direct] }, tools(), closure);
+      expect(investigationToFlags(both.result, closure).map((f) => [f.finding, f.reason === direct.detail || f.fix])).toEqual([["stale_status", true], ["missing_outcome", ownStep]]);
+    });
+
+    it("leaves a dated earlier stage alone: with no words above the timeline out of date, only the missing step is proposed", async () => {
+      const history: ReadPage = { ...closure, body: "Council gave the bylaw three readings on June 1, 2020." };
+      const consistent = { verdict: "consistent", words: "", reason: "The summary dates the readings and gives no current stage." };
+      const { result } = await scripted(turns(), { findings: [whole] }, tools(), history, {}, undefined, undefined, consistent);
+      expect(result.unmet).toEqual([]);
+      expect(investigationToFlags(result, history).map((f) => [f.finding, f.fix])).toEqual([["missing_outcome", ownStep]]);
+      // Already on the timeline as well: nothing is proposed, and no note is made of a finding the judge never made.
+      const shown: ReadPage = { ...history, entries: [...history.entries, { key: "agenda-6001", text: "Jun 29, 2020 · Council adopted Bylaw No. 4916." }] };
+      const none = await scripted(turns(undefined, undefined, [{ key: "agenda-6001", verdict: "stated", steps: ["c2"], looked: "" }]), { findings: [whole] }, tools(), shown, {}, undefined, undefined, consistent);
+      expect(none.result.unmet).toEqual([]);
+      expect(investigationToFlags(none.result, shown)).toEqual([]);
+      expect(none.result.findings.map((f) => f.citations)).toEqual([["c1", "c2", "c3", "c4"]]);
+    });
+
+    it("never takes the other bylaw's decision for this topic's: an earlier reading already shown proposes nothing", async () => {
+      const crossed = { ...whole, citations: ["c1", "c4"], detail: "The page says one step from final approval, but Bylaw No. 5095 was adopted on June 20, 2022." };
+      const consistent = { verdict: "consistent", words: "", reason: "The page gives this stage." };
+      const { result, requests } = await scripted(turns([c1, c4], ["c1", "c4"]), { findings: [crossed] }, tools(), closure, {}, undefined, undefined, consistent);
+      expect(investigationToFlags(result, closure)).toEqual([]);
+      expect(asked(requests)).toEqual(["Council gave Bylaw No. 4916 first, second and third reading."]);
+      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({ kind: "stale_status", flagged: false, elsewhere: expect.stringContaining("Bylaw 5095") })]);
+    });
+
+    // As the real meeting is: its agenda items stop before the bylaws, and no item or motion row holds the adoption.
+    // The signed minutes, filed under no item, are the only record of it.
+    it("keeps the status finding when no agenda item at all records the adoption, and adds no entry for it", async () => {
+      const NO_ROW = "the cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, so which item to add is left for a person";
+      const library = tools({}, NO_ROW);
+      const { result } = await scripted(turns(), { findings: [whole] }, library, closure);
+      const flags = investigationToFlags(result, closure);
+      // The status is still actionable, from the minutes themselves.
+      expect(flags.map((f) => [f.finding, f.fix, f.research?.ref])).toEqual([["stale_status", ownStatus, "section:11654"]]);
+      // No timeline entry is proposed: none is borrowed from another item of that meeting and none is made up.
+      expect(flags.some((f) => f.finding === "missing_outcome")).toBe(false);
+      expect(JSON.stringify(flags)).not.toMatch(/item:\d+ and add|5095/);
+      // The adoption is reported as what the records show, with its source and why Fix has nothing to add.
+      const report = investigationReport(result, flags);
+      expect(report.findings!.filter((f) => f.observed)).toEqual([{ kind: "missing_outcome", key: null, flagged: false, suggestion: "",
+        detail: "The records show this step of the topic's own: 2020-06-29: Council adopted Bylaw No. 4916.",
+        observed: `Fix has no timeline entry to add for this: ${NO_ROW}. None of this topic's own entries is from that meeting.`,
+        sources: [{ date: "2020-06-29", ref: "section:11654", quote: adoption }] }]);
+      // The amending bylaw's adoption is not this topic's step, so it is not observed here either.
+      expect(report.findings!.filter((f) => f.observed).some((f) => JSON.stringify(f).includes("5095"))).toBe(false);
+      expect(investigationGaps(result.unmet)).toEqual(["It could not tell which agenda item records the decision of 2020-06-29 (section:11654), so it did not check whether the timeline shows it."]);
+    });
+
+    it("cuts the chain only at a step the record rules proved on the topic's own bylaw", async () => {
+      // The adoption quoted without its printed result: a model may accept it, but the rules did not prove it.
+      const unruled = { ...c2, quote: "That Council adopt Bylaw 4916." };
+      const { result } = await scripted(turns([c1, unruled, c3, c4]), { findings: [{ ...whole, citations: ["c2", "c3", "c4"] }] }, tools(), closure);
+      expect(investigationToFlags(result, closure)).toEqual([]);
+      expect(result.findings.map((f) => f.via ?? null)).toEqual([null]);
+    });
+  });
+
+  // As a real run went: a permit considered, issued and later renewed. The page shows the consideration and the
+  // renewal. The issuance is only in minutes filed under no agenda item, from a meeting whose agenda items stop short
+  // of it. The investigator recorded and verified it, the judge reported nothing, and nothing was surfaced.
+  it("reports a proven step of the topic's own that no agenda item records, as an observation and never as an edit", async () => {
+    const permit: ReadPage = { title: "Temporary use permit at 12 Orchard Road", heading: "Temporary use permit at 12 Orchard Road (TUP16-0002)", description: "",
+      body: "Council renewed the permit in 2019.",
+      entries: [{ key: "agenda-71", text: "Aug 15, 2016 · Council directed staff to give notice of Temporary Use Permit TUP16-0002." },
+        { key: "agenda-72", text: "Aug 19, 2019 · Council renewed Temporary Use Permit TUP16-0002." }] };
+    const notice = "That Council direct staff to give notice that Council will consider issuing Temporary Use Permit No. TUP16-0002. | RESULT: CARRIED";
+    const issued = "That Council issue Temporary Use Permit No. TUP16-0002 for 12 Orchard Road for a period of three years.\nCARRIED.";
+    const renewed = "That Council renew Temporary Use Permit No. TUP16-0002. | RESULT: CARRIED";
+    const tools = library(
+      { topic: { title: "Temporary use permit at 12 Orchard Road", identifier: "TUP16-0002" }, rows: [{ meeting: "meeting:85", ref: "item:71" }, { meeting: "meeting:120", ref: "item:72" }] },
+      { "item:71": "MOTION motion:71: " + notice, "item:72": "MOTION motion:72: " + renewed, "section:6306": "6. PERMITS\na) TUP16-0002 – 12 Orchard Road\n" + issued },
+      [{ ref: "section:6306", date: "2016-09-06", meeting: "meeting:86", kind: "issued" }], {},
+      "the cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, so which item to add is left for a person");
+    const o1 = { ...step, id: "o1", ref: "item:71", date: "2016-08-15", outcome: "directed", action: "Council directed staff to give notice of Temporary Use Permit TUP16-0002.", conditions: "", quote: notice };
+    const o2 = { ...step, id: "o2", ref: "section:6306", date: "2016-09-06", outcome: "approved", action: "Council issued Temporary Use Permit TUP16-0002 for three years.", conditions: "", quote: issued };
+    const o3 = { ...step, id: "o3", ref: "item:72", date: "2019-08-19", outcome: "approved", action: "Council renewed Temporary Use Permit TUP16-0002.", conditions: "", quote: renewed };
+    const turns = [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "TUP16-0002" }), call("decisions", { identifier: "TUP16-0002" }),
+        call("meeting_outline", { meeting: "meeting:85" }), call("meeting_outline", { meeting: "meeting:120" }), call("read", { ref: "item:71" }), call("read", { ref: "item:72" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:6306" })] },
+      { ...blank, steps: [o1, o2, o3] },
+      { ...blank, answers: [{ key: "page", verdict: "stated", steps: ["o3"], looked: "" }, { key: "agenda-71", verdict: "stated", steps: ["o1"], looked: "" },
+        { key: "agenda-72", verdict: "stated", steps: ["o3"], looked: "" }] },
+    ];
+    const { result } = await scripted(turns, { findings: [] }, tools, permit);
+    expect(result.unmet).toEqual([]);
+    expect(result.ownInstruments).toEqual(["TUP 16-0002"]);
+    // Nothing to rate and nothing for Fix: an entry needs an agenda item, and the records give none.
+    expect(investigationToFlags(result, permit)).toEqual([]);
+    const report = investigationReport(result, []);
+    expect(report.findings).toEqual([{ kind: "missing_outcome", key: null, flagged: false, suggestion: "",
+      detail: "The records show this step of the topic's own: 2016-09-06: Council issued Temporary Use Permit TUP16-0002 for three years.",
+      observed: "Fix has no timeline entry to add for this: the cited minutes passage is filed under no agenda item, no motion row holds the quoted words and the minutes around them name no one agenda item, "
+        + "so which item to add is left for a person. None of this topic's own entries is from that meeting.",
+      sources: [{ date: "2016-09-06", ref: "section:6306", quote: issued }] }]);
+    // The renewal and the notice are on the timeline, under their own items: neither is observed.
+    expect(tools.call).toHaveBeenCalledWith("cited_item", { ref: "section:6306", quote: issued });
   });
 
   it("asks only for the latest value to be shown when the later record is already on the timeline", async () => {
@@ -1489,7 +1664,10 @@ describe("the handoff to the review toolbar", () => {
       const { result, requests } = await scripted(turns(), { findings: [claimed] }, tools({}), page, {}, undefined, undefined, consistent);
       expect(JSON.parse(requests.find((r) => r.jsonSchema?.name === "matter_page_words")!.prompt).entry).toBeNull();
       expect(investigationToFlags(result, page)).toEqual([]);
-      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({ shown: "The summary and status above the timeline say nothing that this decision changes." })]);
+      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({ shown: "The summary and status above the timeline say nothing that this decision changes." }),
+        // The vote is reported with its source, and with the entry of the same meeting that may already show it.
+        expect.objectContaining({ kind: "missing_outcome", flagged: false, observed: "Fix has no timeline entry to add for this: the records do not single out an agenda item for it. "
+          + "The timeline has an entry from the same meeting (Jan 16, 2012 · Council issued Temporary Use Permit TUP11-0005 for twelve months.), which may already show it." })]);
       expect(investigationGaps(result.unmet)).toEqual(["It could not tell which agenda item records the decision of 2012-01-16 (section:40451), so it did not check whether the timeline shows it."]);
     });
   });

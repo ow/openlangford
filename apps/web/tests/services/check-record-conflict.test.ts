@@ -255,6 +255,89 @@ describe("a meeting page whose item summaries rest on motions 7188 and 7189", ()
   });
 });
 
+// As a real check went: a topic about delivery access to one house, last before Council in June 2016, with the badge
+// "No activity since 2016". The follow-up search found January 2017 minutes in which a resident of that house spoke
+// about parking for the variance next door, and the page was flagged "Contradicted by the record". Neither the search
+// nor the blind judge had been told what the badge was about. Addresses, names, ids and wording here are made up.
+describe("a statement about the topic as a whole, and a record where the topic's address only comes up", () => {
+  const PATH = "/matters/delivery-access-to-812-alder-road";
+  const access: Row = { id: 1900, slug: "delivery-access-to-812-alder-road", municipality_id: 1, title: "Delivery access to the property at 812 Alder Road", identifier: null,
+    status: "Active", merged_into: null, plain_english_summary: "", meta: {} };
+  const june2016 = { id: 620, slug: "2016-06-20-council", title: "Regular Council", meeting_date: "2016-06-20", type: "Regular Council", municipality_id: 1, meta: {} };
+  const jan2017 = { id: 716, slug: "2017-01-16-council", title: "Regular Council", meeting_date: "2017-01-16", type: "Regular Council", municipality_id: 1, meta: {} };
+  const DIRECTION = "That Council direct Engineering to review alternatives for delivery access to 812 Alder Road that preserve street parking.";
+  const SPEAKER = "J. Marlow, 812 Alder Road, expressed concern about the loss of street parking if the variance for 816 Alder Road (DVP16-0016) is approved.";
+  const NEIGHBOUR = `Minutes (Regular Council, 2017-01-16)\nPUBLIC PARTICIPATION\n${SPEAKER}`;
+  const FOLLOW_UP = "That Council approve the revised delivery access for 812 Alder Road recommended by Engineering.";
+  const OWN = `Motion at Regular Council (2017-01-16), agenda item 6900: Delivery access to 812 Alder Road\n${FOLLOW_UP}\nRESULT: CARRIED`;
+  const db = () => fakeSupabase({
+    matters: [access], meetings: [june2016, jan2017],
+    agenda_items: [item(6750, 1900, june2016, "Delivery access to 812 Alder Road")],
+    motions: [motion(4091, 6750, DIRECTION)],
+    documents: [{ id: 9100, meeting_id: 716, category: "Minutes" }],
+    document_sections: [section(10566, 9100, "PUBLIC PARTICIPATION\n" + SPEAKER)],
+    extracted_documents: [],
+  });
+  const PAGE = `<html><head><title>${access.title} | Open Langford</title></head><body><main><h1>${access.title}</h1>` +
+    `<span data-review-matter-badge="No activity since 2016">No activity since 2016</span><ol>${line(6750, "Council asked Engineering to review delivery access that keeps street parking")}</ol></main></body></html>`;
+  const RULE = "A case with topic holds a statement about that topic as a whole";
+  /** The verifier leaves the badge unproved; the judge answers a case against the topic as `against` says. */
+  const judging = (against: "states" | "does_not_state") => {
+    answer((id) => id === "badge" ? { verdict: "cannot_check", source: null } : supported(`${DIRECTION} | RESULT: CARRIED`));
+    const rest = json.getMockImplementation()!;
+    json.mockImplementation(async (call: Row) => {
+      const reply = await rest(call);
+      if (call.schemaName === "citation_entailment") for (const v of reply.data.verdicts) if (v.id === "badge") v.verdict = against;
+      return reply;
+    });
+  };
+  const found = (quote: string, ref: string, text: string) => {
+    research.mockImplementation(async (_db, question) => String(question).includes("Status badge: No activity since 2016")
+      ? { verdict: "contradicted", quote, ref, explanation: "A 2017 record names 812 Alder Road." } : null);
+    readRecord.mockImplementation(async (_db, r) => r === ref ? text : "");
+  };
+  const prompts = () => json.mock.calls.map((c) => c[0]).filter((c) => c.schemaName === "citation_entailment").map((c) => String(c.prompt));
+
+  it("tells the search and the blind judge which topic the badge is about, and asks whose request the record is", async () => {
+    judging("does_not_state");
+    found(SPEAKER, "section:10566", NEIGHBOUR);
+    const result = await check(db(), PATH, PAGE);
+    // The search is told the topic and what counts as its activity; the first line it searches from is unchanged.
+    const context = String(research.mock.calls.find((c) => String(c[1]).includes("Status badge"))![2]);
+    expect(context.split("\n")[0]).toBe("Find the dated record for this exact claim. A missing passage is not a contradiction.");
+    expect(context).toContain('the topic "Delivery access to the property at 812 Alder Road"');
+    expect(context).toContain("settle whose request or\napplication it records");
+    // The judge gets the statement, the topic it stands for, and the record's own words. Nothing else about the page.
+    expect(judged().find((c) => c.id === "badge")).toEqual({ id: "badge", relation: "contradicts", claim: "Status badge: No activity since 2016",
+      topic: "Delivery access to the property at 812 Alder Road", heading: "Minutes (Regular Council, 2017-01-16)", ref: "section:10566", passage: SPEAKER });
+    expect(prompts().find((p) => p.includes('"id":"badge"'))).toContain(RULE);
+    // A neighbour's application is not this topic's activity: nothing is flagged, and the badge stays unverified.
+    expect(result.flags).toEqual([]);
+    expect(result.coverage).toContain("1 remain");
+  });
+
+  it("gives the topic only with a record offered against a topic-wide statement", async () => {
+    judging("does_not_state");
+    found(SPEAKER, "section:10566", NEIGHBOUR);
+    await check(db(), PATH, PAGE);
+    // The timeline entry is about its own item: it carries no topic, and its judging prompt is as it was.
+    const entry = judged().find((c) => c.id === "line-6750")!;
+    expect(entry).not.toHaveProperty("topic");
+    expect(prompts().find((p) => p.includes('"id":"line-6750"'))).not.toContain(RULE);
+    const input = await claimsAndRecords(db(), PATH, (await import("../../app/services/page-check.server")).readPage(PAGE));
+    expect(input!.claims.map((c) => [c.id, c.topic ?? null])).toEqual([["line-6750", null], ["badge", access.title]]);
+  });
+
+  it("still flags the badge from a later record of the topic's own request", async () => {
+    judging("states");
+    found(FOLLOW_UP, "motion:9001", OWN);
+    const result = await check(db(), PATH, PAGE);
+    expect(judged().find((c) => c.id === "badge")).toMatchObject({ relation: "contradicts", topic: access.title, passage: FOLLOW_UP });
+    expect(result.flags).toEqual([expect.objectContaining({ key: null, problem: "unsupported", excerpt: "Status badge: No activity since 2016",
+      research: expect.objectContaining({ verdict: "contradicted", ref: "motion:9001", verified: true }) })]);
+  });
+});
+
 describe("the rule's reach in the citation gate", () => {
   const record = `ITEM 7000 (2015-10-19): ${TITLE_1596} (FIRST READING)\n  MOTION: ${ADOPT_1596} | RESULT: CARRIED | MOTION ID: 7188\n  MOTION: ${HEARING} | RESULT: CARRIED | MOTION ID: 7190\n` +
     `  MINUTES OR REPORT TEXT FROM THIS MEETING (section:42150; may concern other items): ${SECTION_42150.replace(/\s+/g, " ")}`;

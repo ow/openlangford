@@ -21,7 +21,7 @@ With Docker it needs room for a second set of Supabase containers.
 
 The scripts run on the bash 3.2 that macOS ships.
 
-The four topics mirror real cases without copying them:
+The five topics mirror real cases without copying them:
 
 * `/matters/rockland-road-rezoning-bylaw-3011`: the page says the bylaw is one step from final approval. The adoption
   is filed under another topic, in an item that also adopts Bylaw 3027. Expect one "Status out of date" finding that
@@ -55,6 +55,18 @@ The four topics mirror real cases without copying them:
   this page". Give the summary the first date
   (`update matters set plain_english_summary = 'Council issued a temporary use permit on December 20, 2021 that lets a climbing school operate at 40-120 Quarry Road for 12 months.' where id = 401`)
   and Check again: the finding now stands as one "Superseded detail" flag to rate.
+* `/matters/harbour-lane-road-closure-bylaw-4916`: the page says the road closure bylaw is one step from final
+  approval. Council adopted it four weeks later at a meeting whose agenda items stop before the bylaws: no agenda
+  item and no motion row holds the adoption, only the minutes ("9. BYLAWS", filed under no item), beside the adoption
+  of Bylaw 4883, which does have an item. Two years on Council adopted Bylaw 5095, which a staff report says will
+  amend Bylaw 4916; nothing of it is filed under this topic. The stand-in's judge follows the story to its end, as a
+  real run did, and reports one finding whose chain finishes on the adoption of Bylaw 5095. Expect:
+  * one "Status out of date" finding to rate, resting on the third reading and the minutes' own words for Bylaw
+    4916. Agree and Fix rewrites the status and nothing else;
+  * no "Missing decision" and no entry offered: there is no agenda item to link, and item 6001 (Bylaw 4883) is not
+    borrowed. The adoption is listed under "In the records, not proposed as an edit" with its passage and the reason;
+  * the adoptions of Bylaw 5095 and Bylaw 4883 under "About another topic or bylaw", with nothing proposed;
+  * an unfinished run, which says it could not tell which agenda item records the decision of June 29, 2020.
 
 Without `--reader-flags` the ordinary check raises no flag on these pages, so a finding can only come from the
 investigation.

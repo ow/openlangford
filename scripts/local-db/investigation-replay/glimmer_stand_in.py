@@ -14,7 +14,9 @@ or not the passage is filed under an agenda item, as a real run did; otherwise t
 It is careless on purpose in two ways a real run was: it records every decision it reads, and proposes any adoption
 that is not the page's own as a missing step of this page; and where the records hold two carried votes to issue one
 permit, it says the page gives the earlier date, whether or not the page gives any. The program, not the model, has
-to refuse both. Its check of the page's own words calls them out of date only when they give another date.
+to refuse both. It is careless in a third way a real run was: when a record it read says another bylaw will amend
+the page's own, it follows that bylaw to its adoption and ends the page's chain there, so the finding it reports
+finishes on a bylaw that is not this topic's. The program has to keep the topic's own decision and leave the other out. Its check of the page's own words calls them out of date only when they give another date.
 With --reader-flags its page reader also flags an entry that shares no word with the heading, as the real reader
 did for an unrelated request, so the investigation's record is shown beside that flag instead of as a second one.
 
@@ -64,6 +66,11 @@ def minimal(schema):
     return {"array": [], "string": "", "boolean": False, "integer": 0, "number": 0}.get(kinds)
 
 
+def flat(observation):
+    """A read result as running text, without the line numbers a read prints."""
+    return re.sub(r"\n?L\d+: ", " ", observation.get("text", ""))
+
+
 def motions_in(observation):
     """(motion id, 'L3-L5' selector, motion wording) for each motion printed in a read result."""
     found, lines = [], re.findall(r"^L(\d+): (.*)$", observation.get("text", ""), re.M)
@@ -107,6 +114,7 @@ def investigate(prompt):
     topic, filed = files[0].get("topic") or {}, [row for f in files for row in f.get("rows", [])]
     identifier = topic.get("identifier")
     asked, reads, leads, steps, questions, answered, dates, held, entry_meetings = [], {}, [], {}, None, False, {}, {}, {}
+    looked = set()  # identifiers whose decisions were asked for
     for event in events[1:]:
         if "QUESTIONS" in event:
             questions, entry_meetings = event["QUESTIONS"], event.get("entryMeetings") or {}
@@ -120,7 +128,14 @@ def investigate(prompt):
             asked.append(made["name"])
             if made["name"] == "read" and isinstance(seen, dict) and "text" in seen:
                 reads[made["args"]["ref"]] = seen
+            if made["name"] == "history" and isinstance(seen, dict) and identifier:
+                # An item filed elsewhere whose title names this topic's bylaw beside another: read what it says.
+                for row in seen.get("rows", []):
+                    named = set(re.findall(r"Bylaw No\. (\d+)", row.get("title") or ""))
+                    if row.get("kind") == "items" and identifier.split()[-1] in named and len(named) > 1:
+                        leads.append({"item": row["ref"]})
             if made["name"] == "decisions":
+                looked.add(made["args"].get("identifier"))
                 # Minutes outrank motion rows: where the minutes of a meeting record the decision, read those, filed
                 # under an agenda item or not; otherwise the item the motion row is under.
                 rows = seen.get("rows", [])
@@ -142,9 +157,23 @@ def investigate(prompt):
     unread = sorted({row["item"] for row in leads if row["item"] not in reads})
     if unread:  # a decision the rules found under another item: read that record before claiming anything
         return {**BLANK, "status": "continue", "calls": [call("read", ref=ref) for ref in unread[:6]]}
+    # A record that says another bylaw will amend this one: follow that bylaw to its decisions, as a real run did.
+    amending = sorted({f"Bylaw {n}" for seen in reads.values() for n in re.findall(r"Bylaw No\. (\d+), which will amend", flat(seen))} - looked)
+    if amending:
+        return {**BLANK, "status": "continue", "calls": [c for name in amending for c in (call("history", identifier=name), call("decisions", identifier=name))]}
     if not steps:  # every decision in the records it read, including the bylaw adopted in the next motion
         found = [as_step(m, sel, text, {**seen, "date": seen.get("date") or dates.get(seen["ref"])})
                  for seen in reads.values() for m, sel, text in motions_in(seen) + votes_in(seen)]
+        # A report's own sentence that one bylaw will amend another: a proposal, recorded with the lines that say it.
+        for seen in reads.values():
+            lines = re.findall(r"^L(\d+): (.*)$", seen.get("text", ""), re.M)
+            said = re.search(r"consider (Bylaw No\. \d+), which will amend (Bylaw No\. \d+)", flat(seen))
+            start = next((i for i, (_, text) in enumerate(lines) if "to consider Bylaw No." in text), None)
+            end = start is not None and next((i for i in range(start, len(lines)) if re.search(r"(?<!No)\.$", lines[i][1].strip())), None)
+            if said and end:
+                found.append({"id": f"r{seen['ref'].split(':')[1]}", "date": seen.get("date") or dates.get(seen["ref"]) or "", "body": "Council", "outcome": "proposed",
+                              "conditions": "", "action": f"Staff asked Council to consider {said.group(1)}, which would amend {said.group(2)}.", "ref": seen["ref"],
+                              "quote": f"L{lines[start][0]}-L{lines[end][0]}"})
         return {**BLANK, "steps": [s for s in found if s]}
     if questions and not answered:
         ordered = sorted(steps.values(), key=lambda s: s["date"])
@@ -178,6 +207,10 @@ def judge(prompt):
     words = {w for w in re.findall(r"[a-z]{4,}|\d{4}", case["page"][0].get("heading", "").lower())} - GENERIC
     cited = sorted((steps[i] for i in (page or {}).get("steps", []) if i in steps), key=lambda s: s["date"])
     chain = [s for s in cited if any(w in s["action"].lower() for w in words)] or cited
+    # Careless, as a real run was: a bylaw that a cited record says would amend this one is followed to its adoption,
+    # and the page's chain ends there.
+    amends = [m.group(1) for s in chain for m in [re.search(r"consider (Bylaw No\. \d+), which would amend", s["action"])] if m]
+    chain = sorted(chain + [s for s in cited if s not in chain and s["outcome"] == "adopted" and any(name in s["action"] for name in amends)], key=lambda s: s["date"])
     if page and page["verdict"] == "stated differently" and chain and chain[-1]["outcome"] == "adopted":
         findings.append({"kind": "stale_status", "key": "page", "citations": [s["id"] for s in chain],
                          "detail": f"The page stops at an earlier step, but the record shows a later one: {chain[-1]['action']} ({chain[-1]['date']})"})
@@ -203,25 +236,29 @@ def plan(prompt, action_schema):
     read for it. A status that stops short is corrected from the adopting motion's own words; nothing else is touched."""
     blank = minimal(action_schema)
     problems = prompt.split("agreed these problems are real:\n", 1)[-1].split("\nA search that did not find", 1)[0]
-    read = dict(re.findall(r"^RECORD (item:\d+) \(read by the fix agent\):\n(.*?)(?=^RECORD |^DECISIONS ON THIS PAGE|^Timeline entries:|\Z)",
+    read = dict(re.findall(r"^RECORD ((?:item|section):\d+) \(read by the fix agent\):\n(.*?)(?=^RECORD |^DECISIONS ON THIS PAGE|^Timeline entries:|\Z)",
                            prompt, re.M | re.S))
     actions = []
     for key, text in re.findall(r"^- \[([^\]]+)\] (.*?)(?=^- \[|\Z)", problems, re.M | re.S):
         approved = re.search(r"Approved fix \(do this\): (.*)", text)
         cited = re.findall(r"\((item:\d+)\): “MOTION motion:\d+: (.*?) \| RESULT: (\w+)”", text)
+        # The same decision quoted from minutes, which print the result on the line under the motion.
+        cited += re.findall(r"\((section:\d+)\): “(That Council [^”]*?\.)\s+(CARRIED)\.?”", text, re.I)
         if key == "whole page" and approved and approved.group(1).startswith("Update the current status") and cited:
             ref, wording, result = cited[-1]
             date = re.search(r"\(.*?, (\d{4}-\d{2}-\d{2})\)", read.get(ref, ""))
             if wording in read.get(ref, "") and result == "CARRIED" and date:
                 did = re.sub(r"^That Council adopt .*", "Council adopted the bylaw", wording)
                 # The motion with its result, as the record prints it: a motion alone does not show it passed.
-                actions.append({**blank, "action": "rewrite_summary", "key": None, "source": f"{wording} | RESULT: {result}",
+                # As the record prints it: a motion row with its result beside it, or minutes with the result under it.
+                source = f"{wording} | RESULT: {result}" if ref.startswith("item:") else re.search(re.escape(wording) + r"\s+CARRIED", read[ref]).group(0)
+                actions.append({**blank, "action": "rewrite_summary", "key": None, "source": source,
                                 "new_text": f"Say where it stands now: {did} on {date.group(1)}. Keep the earlier steps as history.",
                                 "reason": "The status stopped one step short; the record shows Council adopted the bylaw."})
                 earlier = re.search(r"^\[(agenda-\d+)\]", prompt.split("Timeline entries:", 1)[-1], re.M)
                 if CARELESS_PLANNER and earlier:
                     # Overreach on purpose: reword the earlier dated entry as well. Only the status was agreed.
-                    actions.append({**blank, "action": "rewrite_entry", "key": earlier.group(1), "source": f"{wording} | RESULT: {result}",
+                    actions.append({**blank, "action": "rewrite_entry", "key": earlier.group(1), "source": source,
                                     "new_text": f"{did} on {date.group(1)}.", "reason": "Bring the earlier entry up to date with the adoption."})
                 continue
         actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
@@ -270,7 +307,7 @@ def write_summary(matter):
     subject = (f"the rezoning of {place.group(0)}" if place else "the bylaw") + (f" for {purpose.group(1)}" if purpose else "")
     adopted = next((m.group(1) for note in matter.get("editor_notes", [])
                     for m in [re.search(r"Council adopted the bylaw on (\d{4}-\d{2}-\d{2})", note)]
-                    if m and re.search(r"That Council adopt Bylaw No\. \d+\. \| RESULT: CARRIED", note)), None)
+                    if m and re.search(r"That Council adopt Bylaw No\. \d+\.(?: \| RESULT: |\s+)CARRIED", note)), None)
     earlier = "; ".join(f"Council {what} on {plain_date(date)}" for date, _, what, _ in steps)
     if adopted:
         status, line = "Adopted", f"Adopted: Council adopted the bylaw on {plain_date(adopted)}."
@@ -300,7 +337,7 @@ def check_summaries(matters):
         records = matter["records"]
         motions = [f"{m.get('text')} | RESULT: {m.get('result')}" for e in records.get("history", [])
                    for m in (e.get("record") or {}).get("motions", [])] + records.get("editor_notes", [])
-        if "adopted" in written.lower() and not any(re.search(r"That Council adopt .*\| RESULT: CARRIED", m) for m in motions):
+        if "adopted" in written.lower() and not any(re.search(r"That Council adopt .*(?:\| RESULT: |\s)CARRIED", m, re.S) for m in motions):
             problems.append({"matter": matter["id"], "statement": "adopted", "verdict": "not_in_record", "record_says": ""})
         for instruction in matter.get("editor_instructions", []):
             missing = unmet(instruction["text"], written)
