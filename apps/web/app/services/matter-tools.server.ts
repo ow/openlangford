@@ -5,6 +5,10 @@ import { bylawNumbers, decisionsIn, instruments, motionClaims, type AtomicClaim 
 
 /** A tool rejected the model's arguments before querying any records. */
 export class InvalidSearchArguments extends Error {}
+/** The records database did not answer (a statement timeout, a dropped connection): nothing is wrong with the request. */
+export class RecordsUnavailable extends Error {}
+const unanswered = (error: { code?: string; message?: string }) =>
+  error.code === "57014" || /statement timeout|timed? ?out|fetch failed|network|socket|ECONN|bad gateway|service unavailable|gateway time/i.test(error.message ?? "");
 
 const SIZE = 25;
 const textLimit = 24000;
@@ -50,8 +54,13 @@ function date(value: unknown) {
 }
 const one = (v: any) => (Array.isArray(v) ? v[0] : v);
 async function result(query: PromiseLike<{ data: any; error: any; count?: number | null }>) {
-  const r = await query;
-  if (r.error) throw new Error(r.error.message);
+  let r = await query;
+  // A read the database did not answer is asked once more, after a pause: awaiting a query again sends it again.
+  if (r.error && unanswered(r.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    r = await query;
+  }
+  if (r.error) throw unanswered(r.error) ? new RecordsUnavailable(r.error.message) : new Error(r.error.message);
   return r;
 }
 const meta = (offset: number, len: number, total: number) => ({
@@ -184,6 +193,23 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
     if (typeof r.count === "number") counts.set(key, r.count);
     return r;
   }
+  /**
+   * A meeting's minutes documents (a handful, found by the meeting's index), asked once. Their sections are then asked
+   * for by document. Asked as one query with the document joined in, the database looks the document up for every
+   * section of the municipality before it finds this meeting's, and counts them the same way: on the full records,
+   * with several lookups at once, that passes the anonymous role's time limit.
+   */
+  const minuted = new Map<number, Promise<{ id: number; title: string | null; meeting_id: number; category: string | null }[]>>();
+  function minutesOf(meeting: number) {
+    if (!minuted.has(meeting)) {
+      const asked = result(
+        db.from("documents").select("id,title,meeting_id,category").eq("meeting_id", meeting).eq("municipality_id", municipality).ilike("category", "%minut%").order("id").limit(50),
+      ).then((r) => r.data as { id: number; title: string | null; meeting_id: number; category: string | null }[]);
+      minuted.set(meeting, asked);
+      asked.catch(() => minuted.delete(meeting));
+    }
+    return minuted.get(meeting)!;
+  }
   function scopedMeetings() {
     return db
       .from("meetings")
@@ -269,9 +295,10 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           if ((args.from || args.to) && !meetingCol) return;
           // Built again for each page of candidates: a query builder is not reused.
           const page = (from: number) => {
+            // Counted once, on the first page.
             let query: any = db
               .from(table as string)
-              .select(fields as string, { count: "exact" })
+              .select(fields as string, from ? {} : { count: "exact" })
               .eq(rel ? rel + ".municipality_id" : "municipality_id", municipality);
             if (kind === "minutes") query = query.ilike("documents.category", "%minut%");
             if (kind === "reports") query = query.not("documents.category", "ilike", "%minut%");
@@ -623,6 +650,28 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         const id = await meetingId(args.meeting, args.body);
         const { data: m } = await result(scopedMeetings().eq("id", id).maybeSingle());
         if (!m) throw new Error("Meeting not found");
+        const unfiledSections = async () => {
+          const counted = counts.get("meeting-sections:" + id);
+          if (offset > 0 && counted !== undefined && offset >= counted) return { data: [], count: counted };
+          const minutes = await minutesOf(id);
+          if (!minutes.length) return { data: [], count: 0 };
+          const r = await pairedPage(
+            "meeting-sections:" + id,
+            offset,
+            db
+              .from("document_sections")
+              .select("id,document_id,section_title", { count: "exact" })
+              .in("document_id", minutes.map((d) => d.id))
+              .eq("municipality_id", municipality)
+              .is("agenda_item_id", null)
+              .order("document_id")
+              .order("section_order")
+              .order("id")
+              .range(offset, offset + SIZE - 1),
+          );
+          const byId = new Map(minutes.map((d) => [d.id, { title: d.title, meeting_id: d.meeting_id, category: d.category }]));
+          return { ...r, data: r.data.map((section: any) => ({ ...section, documents: byId.get(section.document_id) })) };
+        };
         const [items, sections] = await Promise.all([
           pairedPage(
             "meeting-items:" + id,
@@ -635,21 +684,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
               .order("id")
               .range(offset, offset + SIZE - 1),
           ),
-          pairedPage(
-            "meeting-sections:" + id,
-            offset,
-            db
-              .from("document_sections")
-              .select("id,document_id,section_title,documents!inner(title,meeting_id,category)", { count: "exact" })
-              .eq("documents.meeting_id", id)
-              .eq("municipality_id", municipality)
-              .ilike("documents.category", "%minut%")
-              .is("agenda_item_id", null)
-              .order("document_id")
-              .order("section_order")
-              .order("id")
-              .range(offset, offset + SIZE - 1),
-          ),
+          unfiledSections(),
         ]);
         return {
           tool: name,
@@ -712,15 +747,16 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
         let text = "";
         if (ref.startsWith("minutes:") || ref.startsWith("document:")) {
           const id = Number(ref.split(":")[1]);
+          // A meeting's minutes are read by their documents (minutesOf), never by a join the database has to walk.
+          const minutes = ref.startsWith("minutes:") ? (await minutesOf(id)).map((d) => d.id) : null;
+          if (minutes && !minutes.length) return { tool: name, ref, ...sectionPage(undefined), ...meta(offset, 1, 0), unit: "sections" };
           let q = db
             .from("document_sections")
             .select("id,document_id,section_title,section_text,documents!inner(title,meeting_id,category)", {
               count: "exact",
             })
             .eq("municipality_id", municipality);
-          q = ref.startsWith("minutes:")
-            ? q.eq("documents.meeting_id", id).ilike("documents.category", "%minut%")
-            : q.eq("document_id", id);
+          q = minutes ? q.in("document_id", minutes) : q.eq("document_id", id);
           const r = await result(q.order("document_id").order("section_order").order("id").range(offset, offset));
           return {
             tool: name,

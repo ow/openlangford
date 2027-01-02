@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ReadPage } from "~/services/page-check.server";
 import type { ProviderRequest } from "~/services/ai/providers/types";
+import { RecordsUnavailable } from "~/services/matter-tools.server";
 import { STUDIO_MODEL } from "~/services/ai/providers/studio.server";
 import { runWithAiRequestContext } from "~/services/ai/usage-sink.server";
 import {
@@ -245,6 +246,33 @@ describe("matter shadow entry point", () => {
     const whole = await replay([discovery, read, more("25"), more("50"), close, answer, states, { findings: [] }], { tools });
     expect(whole.result.unmet).toEqual([]);
     expect(whole.result.status).toBe("complete");
+  });
+  it("says so when the records database did not answer a lookup, and forgets it once the lookup is answered", async () => {
+    const make = (failures: number) => {
+      let left = failures;
+      return {
+        call: async (name: string, args: Record<string, unknown>) => {
+          if (name === "topic") return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+          if (name === "meeting_outline" && left-- > 0) throw new RecordsUnavailable("canceling statement due to statement timeout");
+          if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+          return { rows: [{ ref: "section:8" }] };
+        },
+      };
+    };
+    const outline = { ...blank, status: "continue", calls: [call("meeting_outline", { meeting: "meeting:2" })] };
+    // Never answered: the run is incomplete for that reason, in words that do not blame the request.
+    const down = await replay([discovery, read, close, blank, answer, blank, states, { findings: [] }], { tools: make(9) });
+    expect(down.requests[1].prompt).toContain("The records database did not answer in time, twice. The request was not wrong");
+    expect(down.result.status).toBe("incomplete");
+    expect(down.result.unmet).toEqual(["Unanswered lookup: meeting_outline meeting:2", "Outline meeting:2"]);
+    expect(investigationGaps(down.result.unmet)).toEqual([
+      "The records database did not answer one lookup (meeting_outline meeting:2) in time, so those records were not read.",
+      "It did not read the whole agenda of one filed meeting.",
+    ]);
+    // Answered when asked again: nothing is left of the first failure.
+    const back = await replay([discovery, read, outline, close, answer, states, { findings: [] }], { tools: make(1) });
+    expect(back.result.unmet).toEqual([]);
+    expect(back.result.status).toBe("complete");
   });
   it("requires the right entry meeting, complete pagination and a relevant read before accepting a negative search", async () => {
     for (const variant of ["valid", "wrong meeting", "truncated", "unread"]) {

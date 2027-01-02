@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { describe, it, expect } from "vitest";
-import { createMatterTools, rankRecordHits, transcriptFigureCalls } from "../../app/services/matter-tools.server";
+import { createMatterTools, rankRecordHits, RecordsUnavailable, transcriptFigureCalls } from "../../app/services/matter-tools.server";
 
 function fixture(...results: { data: unknown; count?: number; table?: string }[]) {
   const requests: URL[] = [];
@@ -26,7 +26,8 @@ describe("matter tools", () => {
       own,
       meeting,
       { table: "agenda_items", data: [{ id: 2022 }], count: 29 },
-      { table: "document_sections", data: [{ id: 9346 }], count: 13 },
+      { table: "documents", data: [{ id: 77, title: "Regular Council Minutes", meeting_id: 130, category: "Minutes" }] },
+      { table: "document_sections", data: [{ id: 9346, document_id: 77 }], count: 13 },
       meeting,
       {
         data: [{ id: 2026 }],
@@ -36,12 +37,49 @@ describe("matter tools", () => {
     const tools = await f.tools();
     const first: any = await tools.call("meeting_outline", { meeting: "meeting:130" });
     expect(first.next).toBe("25");
+    // The unfiled minutes are asked for by the meeting's own minutes documents: no join for the database to walk
+    // the whole table on, and the document's details are put back on each row.
+    expect(first.unattached).toEqual([{ id: 9346, document_id: 77, documents: { title: "Regular Council Minutes", meeting_id: 130, category: "Minutes" }, ref: "section:9346", document_ref: "document:77" }]);
+    const asked = f.requests.find((r) => r.pathname.endsWith("/document_sections"))!;
+    expect(asked.searchParams.get("document_id")).toBe("in.(77)");
+    expect(asked.searchParams.get("select")).toBe("id,document_id,section_title");
+    expect(f.requests.find((r) => r.pathname.endsWith("/documents"))!.searchParams.get("meeting_id")).toBe("eq.130");
     const last: any = await tools.call("meeting_outline", { meeting: "meeting:130", cursor: first.next });
     expect(last.next).toBeNull();
     expect(last.rows[0].ref).toBe("item:2026");
     expect(last.unattached).toEqual([]);
     expect(last.totals).toEqual({ items: 29, unattached: 13 });
     expect(f.requests.filter((r) => r.pathname.endsWith("/document_sections"))).toHaveLength(1);
+  });
+  it("asks no section query for a meeting without minutes, and asks once more when the database does not answer in time", async () => {
+    const meeting = { data: { id: 131, meeting_date: "2012-01-16" } };
+    const none = fixture(own, meeting, { table: "agenda_items", data: [{ id: 10430 }], count: 1 }, { table: "documents", data: [] });
+    const bare: any = await (await none.tools()).call("meeting_outline", { meeting: "meeting:131" });
+    expect(bare.unattached).toEqual([]);
+    expect(bare.totals).toEqual({ items: 1, unattached: 0 });
+    expect(none.requests.some((r) => r.pathname.endsWith("/document_sections"))).toBe(false);
+    // A statement timeout on the first try, an answer on the second: the caller sees the answer.
+    const timeout = { code: "57014", message: "canceling statement due to statement timeout" };
+    let tries = 0;
+    const db = createClient("https://test.supabase.co", "key", { global: { fetch: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/matters")) return Response.json(own.data);
+      if (url.pathname.endsWith("/meetings")) return Response.json(meeting.data);
+      if (url.pathname.endsWith("/documents")) return Response.json([{ id: 78, title: "Minutes", meeting_id: 131, category: "Minutes" }]);
+      if (url.pathname.endsWith("/document_sections")) return ++tries === 1 ? Response.json(timeout, { status: 500 }) : Response.json([{ id: 40451, document_id: 78 }], { headers: { "content-range": "0-0/1" } });
+      return Response.json([{ id: 10430 }], { headers: { "content-range": "0-0/1" } });
+    } } });
+    const again: any = await (await createMatterTools(db, 1)).call("meeting_outline", { meeting: "meeting:131" });
+    expect(again.unattached.map((s: any) => s.ref)).toEqual(["section:40451"]);
+    expect(tries).toBe(2);
+    // Unanswered twice: the failure is named for what it is, not as a bad request.
+    const down = createClient("https://test.supabase.co", "key", { global: { fetch: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/matters")) return Response.json(own.data);
+      if (url.pathname.endsWith("/meetings")) return Response.json(meeting.data);
+      return Response.json(timeout, { status: 500 });
+    } } });
+    await expect((await createMatterTools(down, 1)).call("meeting_outline", { meeting: "meeting:131" })).rejects.toBeInstanceOf(RecordsUnavailable);
   });
   it("continues a topic whose public links outlast its items", async () => {
     const f = fixture(
@@ -130,6 +168,8 @@ describe("matter tools", () => {
     };
     const f = fixture(
       own,
+      // A meeting's minutes are found by their documents first, then read by document.
+      { table: "documents", data: [{ id: 14, title: "Minutes", meeting_id: 1, category: "Minutes" }] },
       section,
       { data: { id: 9 } },
       { data: { id: 9, meeting_id: 1, item_order: "6", discussion_start_time: 20.2, discussion_end_time: 25.4 } },
@@ -147,6 +187,9 @@ describe("matter tools", () => {
       section_ref: "section:91",
       transcript_window_ref: "transcript:1@20.2-25.4",
     });
+    const read = f.requests.find((r) => r.pathname.endsWith("/document_sections"))!;
+    expect(read.searchParams.get("document_id")).toBe("in.(14)");
+    expect(read.searchParams.has("documents.meeting_id")).toBe(false);
   });
   it("proves which agenda item a quoted decision is under from the meeting's motions, and never from where the minutes are filed", async () => {
     // One section for the whole heading, filed under its first item, holding two adjacent votes.

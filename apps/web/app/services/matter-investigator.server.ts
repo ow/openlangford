@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { getAiClient } from "./ai/index.server";
 import { getAiRequestContext } from "./ai/usage-sink.server";
-import { createMatterTools, transcriptFigureCalls } from "./matter-tools.server";
+import { createMatterTools, RecordsUnavailable, transcriptFigureCalls } from "./matter-tools.server";
 import type { ReadPage } from "./page-check.server";
 import { recordEvidenceHref, type InvestigationReport, type PageFlag } from "../lib/page-review-types";
 import { onlyProposes, quoteBacked } from "./citation-gate.server";
@@ -108,6 +108,8 @@ type LedgerEntry = Call & {
   refs: string[];
   ms: number;
   error?: string;
+  /** The records database did not answer this call; nothing was wrong with the request. */
+  unanswered?: boolean;
   total?: number;
   incomplete?: boolean;
   next?: string | null;
@@ -451,6 +453,7 @@ const GAPS: [RegExp, (n: number, first: string) => string][] = [
   [/^No dated evidence established/, () => "It could not establish a single dated step from the records."],
   [/^Follow or close: /, (n, first) => (n === 1 ? `One lead was not followed to the end: ${short(first, 160)}` : `${n} leads were not followed to the end, starting with: ${short(first, 160)}`)],
   [/^History /, (n, first) => `It did not look up every record that names ${short(first, 80)}${n > 1 ? ` (and ${n - 1} more)` : ""}.`],
+  [/^Unanswered lookup: /, (n, first) => `The records database did not answer ${n === 1 ? `one lookup (${short(first, 80)})` : `${n} lookups (starting with ${short(first, 80)})`} in time, so those records were not read.`],
   [/^Outline /, (n) => `It did not read the whole agenda of ${n === 1 ? "one filed meeting" : `${n} filed meetings`}.`],
   [/^(?:Continue |Candidate limit reached for )/, (n) => `${n === 1 ? "One search" : `${n} searches`} returned more results than it read.`],
   [/^(?:meetings|search) from /, (_n, first) => `It did not check the year after the last recorded step for a later decision (${first}).`],
@@ -781,8 +784,15 @@ export async function investigateMatter(
         shown.add(key);
         if (name === "read") return { ...record, text: lines.render(String(record.ref), String(record.text)) };
         return record;
-      } catch {
-        entry.error = "Unavailable record, invalid parameters or unseen ref. Check arguments and try another lead.";
+      } catch (error) {
+        // Said for what it is, so a lookup the database did not answer is not retried with other arguments as if
+        // the request had been wrong, and the report can say that records went unread for that reason.
+        if (error instanceof RecordsUnavailable) {
+          entry.unanswered = true;
+          entry.error = "The records database did not answer in time, twice. The request was not wrong: go on with other leads, and ask this once more later if it still matters.";
+        } else if (error instanceof Error && error.message === "Unknown ref")
+          entry.error = "Unseen ref. Use a ref exactly as an earlier result gave it.";
+        else entry.error = "Unavailable record or invalid parameters. Check the arguments and try another lead.";
         return { error: entry.error };
       } finally {
         entry.ms = Date.now() - start;
@@ -1007,6 +1017,10 @@ Do not guess. When in doubt answer unclear.`,
     const missing = (second: boolean) => {
       const todo: string[] = [...rejectedSteps.values()];
       const done = ledger.filter((l) => !l.error);
+      // A lookup the database never answered, and that was not answered when asked again, left records unread.
+      for (const call of ledger)
+        if (call.unanswered && !done.some((l) => requestKey(l) === requestKey(call)))
+          todo.push(`Unanswered lookup: ${call.name} ${String(call.args.identifier ?? call.args.meeting ?? call.args.ref ?? call.args.query ?? call.args.topic ?? "")}`.trim());
       for (const call of done) {
         if (call.name !== "history" && call.name !== "meeting_outline") continue;
         const label = String(call.args.identifier ?? call.args.meeting);
