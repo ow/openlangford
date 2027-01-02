@@ -1198,6 +1198,7 @@ export interface PageReviews {
   ai_entries: number | null;
   ai_flags: Json | null;
   ai_guidance_version: number | null;
+  ai_investigation: Json | null;
   ai_model: string | null;
   ai_page_issue: string | null;
   ai_rated_history: Json | null;
