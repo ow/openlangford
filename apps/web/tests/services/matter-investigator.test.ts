@@ -329,6 +329,7 @@ describe("matter shadow entry point", () => {
     const ledger: string[] = [];
     const tools = {
       call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "cited_item") return { item: "item:70" };
         const event = String(args.topic ?? args.identifier ?? args.ref);
         ledger.push(event);
         if (event === "topic:1") return { topic: { title: "Penwood" }, rows: [{ ref: "item:1" }] };
@@ -588,7 +589,8 @@ describe("decisions the verifier used to drop", () => {
     expect(result.findings).toEqual([
       expect.objectContaining({
         kind: "missing_outcome",
-        suggestion: "Link section:11626 and add this timeline step: 2018-02-19: Council adopted Bylaw No. 1748.",
+        // The library here proves no agenda item for the unattached minutes, so which item is left to a person.
+        suggestion: "Add this timeline step, recorded in section:11626: 2018-02-19: Council adopted Bylaw No. 1748.",
       }),
     ]);
     expect(result.ledger.map((l) => l.name)).toEqual(expect.arrayContaining(["decisions", "site"]));
@@ -877,7 +879,7 @@ describe("decisions the verifier used to drop", () => {
       expect.objectContaining({
         kind: "missing_outcome",
         citations: ["s2"],
-        suggestion: "Link section:6008 and add this timeline step: 2018-01-15: Council adopted Bylaw No. 1719.",
+        suggestion: "Add this timeline step, recorded in section:6008: 2018-01-15: Council adopted Bylaw No. 1719.",
       }),
     ]);
     // Incomplete, with each gap named and never reported clean. The adoption is offered on its own proof.
@@ -1022,9 +1024,12 @@ describe("the handoff to the review toolbar", () => {
     const result = await runWithAiRequestContext({ staffStudio: { local } }, () => investigateMatter(db, 1, input, { tools, ...options }));
     return { result, requests, turns: requests.filter((r) => r.jsonSchema?.name === "matter_investigate") };
   }
-  const library = (topic: unknown, texts: Record<string, string>, decisions: unknown[] = []) => ({
+  /** `proven`: for a quoted passage of minutes, the agenda item the records prove its decision is under (none unless
+   * given). A quote from an agenda item's own record is that item's, as the real lookup finds for an item's own motion. */
+  const library = (topic: unknown, texts: Record<string, string>, decisions: unknown[] = [], proven: Record<string, string> = {}) => ({
     call: vi.fn(async (name: string, args: Record<string, unknown>) => {
       if (name === "topic") return topic;
+      if (name === "cited_item") return { item: String(args.ref).startsWith("item:") ? args.ref : (proven[String(args.ref)] ?? null) };
       if (name === "read") return { ref: args.ref, text: texts[String(args.ref)] ?? "" };
       if (name === "decisions") return { rows: decisions };
       return { rows: [] };
@@ -1180,6 +1185,53 @@ describe("the handoff to the review toolbar", () => {
     expect(investigationToFlags(alone.result, rezoning).map((f) => [f.key, f.finding, f.reason])).toEqual([[null, "missing_outcome", onEntry.detail]]);
   });
 
+  // As real minutes are: one "Bylaws" section filed under no agenda item, holding this bylaw's adoption and the
+  // neighbour's, each vote under its own item in the motions. The filing says nothing about which item it is.
+  it("adds a step quoted from unfiled minutes only under the agenda item the records prove, and leaves it to a person otherwise", async () => {
+    const minutes = "10.3 Bylaw No. 3011\nThat Council adopt Bylaw No. 3011.\nCARRIED\n10.4 Bylaw No. 3027\nTHAT Council adopt Bylaw No. 3027.\nCARRIED";
+    const townhouses: ReadPage = { title: "Rockland Road townhouses", heading: "Rockland Road townhouses (Bylaw No. 3027)", description: "",
+      body: "Where it stands: one step from final approval.", entries: [{ key: "agenda-31", text: "Mar 1, 2022 · Council gave Bylaw No. 3027 third reading." }] };
+    const reading = "That Council give Bylaw No. 3027 third reading. | RESULT: CARRIED";
+    const vote = "THAT Council adopt Bylaw No. 3027.\nCARRIED";
+    const tools = (proven: Record<string, string>) => library(
+      { topic: { title: "Rockland Road townhouses", identifier: "Bylaw 3027" }, rows: [{ meeting: "meeting:2", ref: "item:31" }] },
+      { "item:31": "MOTION motion:31: " + reading, "section:18499": minutes },
+      [{ ref: "section:18499", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }], proven);
+    const t1 = { ...step, id: "t1", ref: "item:31", date: "2022-03-01", outcome: "reading", action: "Council gave Bylaw No. 3027 third reading.", conditions: "", quote: reading };
+    const t2 = { ...step, id: "t2", ref: "section:18499", date: "2022-04-19", outcome: "adopted", action: "Council adopted Bylaw No. 3027.", conditions: "", quote: vote };
+    const turns = () => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3027" }), call("decisions", { identifier: "Bylaw 3027" }),
+        call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:31" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:18499" })] },
+      { ...blank, steps: [t1, t2] },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["t1", "t2"], looked: "" }, { key: "agenda-31", verdict: "stated", steps: ["t1"], looked: "" }] },
+    ];
+    const stale = { key: "page", kind: "stale_status", detail: "The page says one step from final approval, but Council adopted Bylaw No. 3027 on April 19, 2022.", citations: ["t1", "t2"] };
+    const missing = { ...stale, kind: "missing_outcome", detail: "The timeline does not show the adoption of Bylaw No. 3027." };
+    const proposed = async (proven: Record<string, string>, findings: unknown[], gaps: string[] = []) => {
+      const library = tools(proven);
+      const { result } = await scripted(turns(), { findings }, library, townhouses);
+      expect(investigationGaps(result.unmet)).toEqual(gaps);
+      expect(result.status).toBe(gaps.length ? "incomplete" : "complete");
+      // It asks about the words it verified, never about the section as a whole.
+      expect(library.call).toHaveBeenCalledWith("cited_item", { ref: "section:18499", quote: vote });
+      return investigationToFlags(result, townhouses).map((f) => [f.finding, f.research?.ref, f.fix]);
+    };
+    const status = ["stale_status", "section:18499", "Update the current status, preserving the earlier step: 2022-04-19: Council adopted Bylaw No. 3027."];
+    // Proven to be the second vote's own item, which is not on the timeline: the step is proposed under that item.
+    expect(await proposed({ "section:18499": "item:3803" }, [stale])).toEqual([status,
+      ["missing_outcome", "section:18499", "Link item:3803 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3027."]]);
+    // Proven to be an item the page already shows: the status is out of date, and no step is missing.
+    expect(await proposed({ "section:18499": "item:31" }, [stale])).toEqual([status]);
+    // No one item proven: nothing says the timeline lacks it, so no step is made up from the status finding, and the
+    // run says what it could not check instead of calling itself finished,
+    const unplaced = ["It could not tell which agenda item records the decision of 2022-04-19 (section:18499), so it did not check whether the timeline shows it."];
+    expect(await proposed({}, [stale], unplaced)).toEqual([status]);
+    // and the judge's own missing decision names no item to link: which one is left for a person.
+    expect(await proposed({}, [stale, missing], unplaced)).toEqual([status,
+      ["missing_outcome", "section:18499", "Add this timeline step, recorded in section:18499: 2022-04-19: Council adopted Bylaw No. 3027."]]);
+  });
+
   it("asks only for the latest value to be shown when the later record is already on the timeline", async () => {
     const both: ReadPage = { ...rezoning, entries: [...rezoning.entries, { key: "agenda-3802", text: "Apr 19, 2022 · Bylaws for adoption." }] };
     const tools = library(
@@ -1293,16 +1345,13 @@ describe("the handoff to the review toolbar", () => {
     const hearing = "The Mayor opened the public hearing for Bylaw No. 3027 at 7:05 pm.";
     const neighbour = "That Council give Bylaw No. 3011 first reading. | RESULT: CARRIED";
     const own = "That Council adopt Bylaw No. 3027. | RESULT: CARRIED";
-    /** `sectionItem`: the agenda item the hearing's minutes section is filed under. */
-    const tools = (sectionItem: string) => {
-      const base = library(
-        { topic: { title: "Rockland Road townhouses", identifier: "Bylaw 3027" }, rows: [{ meeting: "meeting:2", ref: "item:31", title: "Bylaw No. 3027 public hearing" }, { meeting: "meeting:2", ref: "item:32" }] },
-        { "item:31": hearing, "item:32": "MOTION motion:32: " + own, "section:24397": hearing, "item:5077": "MOTION motion:5077: " + neighbour },
-        [{ ref: "section:24397", date: "2022-02-07", meeting: "meeting:2", kind: "hearing" }, { ref: "item:5077", date: "2022-02-07", meeting: "meeting:2", kind: "reading" }],
-      );
-      return { call: vi.fn(async (name: string, args: Record<string, unknown>) => ({
-        ...((await base.call(name, args)) as object), ...(name === "read" && args.ref === "section:24397" ? { item: sectionItem } : {}) })) };
-    };
+    /** `sectionItem`: the agenda item the records prove the hearing's minutes passage belongs to. */
+    const tools = (sectionItem: string) => library(
+      { topic: { title: "Rockland Road townhouses", identifier: "Bylaw 3027" }, rows: [{ meeting: "meeting:2", ref: "item:31", title: "Bylaw No. 3027 public hearing" }, { meeting: "meeting:2", ref: "item:32" }] },
+      { "item:31": hearing, "item:32": "MOTION motion:32: " + own, "section:24397": hearing, "item:5077": "MOTION motion:5077: " + neighbour },
+      [{ ref: "section:24397", date: "2022-02-07", meeting: "meeting:2", kind: "hearing" }, { ref: "item:5077", date: "2022-02-07", meeting: "meeting:2", kind: "reading" }],
+      { "section:24397": sectionItem },
+    );
     const h1 = { ...step, id: "h1", ref: "item:31", date: "2022-02-07", outcome: "hearing", action: "Council held a public hearing for Bylaw No. 3027.", conditions: "", quote: hearing };
     const h2 = { ...h1, id: "h2", ref: "section:24397" };
     const a1 = { ...step, id: "a1", ref: "item:32", date: "2022-04-19", outcome: "adopted", action: "Council adopted Bylaw No. 3027.", conditions: "", quote: own };

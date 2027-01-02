@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readRecord, type RecordHit } from "./record-research.server";
+import { citedItem } from "./page-links.server";
 import { decisionsIn, instruments, motionClaims, type AtomicClaim } from "./record-decisions.server";
 
 /** A tool rejected the model's arguments before querying any records. */
@@ -649,6 +650,16 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       }
       if (name === "decisions") return { tool: name, ...(await decisions(args)) };
       if (name === "site") return { tool: name, ...(await site(args)) };
+      if (name === "cited_item") {
+        // Not offered to the model. The investigator asks it of a quote it has verified: which agenda item the
+        // quoted decision is recorded under, proven from the meeting's motions and never taken from the filing alone.
+        try {
+          const { item, proof } = await citedItem(db, matterId, String(args.ref ?? ""), typeof args.quote === "string" ? args.quote : null);
+          return { tool: name, item: "item:" + item, proof };
+        } catch (error) {
+          return { tool: name, item: null, unsure: error instanceof Error ? error.message : "the item could not be worked out" };
+        }
+      }
       if (name === "read") {
         const ref = String(args.ref ?? "");
         if (
@@ -739,17 +750,13 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
                       ? "sources"
                       : "meetings";
         const relation = kind === "item" || kind === "motion" ? "meetings!inner(municipality_id)" : "municipality_id";
-        // A minutes section or a motion belongs to one agenda item: which one decides whether a quote from it is
-        // that timeline entry's own record.
-        const filedUnder = kind === "motion" || kind === "section";
         let scope = db
           .from(table)
-          .select("id," + relation + (filedUnder ? ",agenda_item_id" : ""))
+          .select("id," + relation)
           .eq("id", Number(id))
           .eq(kind === "item" || kind === "motion" ? "meetings.municipality_id" : "municipality_id", municipality);
         if (kind === "source") scope = scope.eq("hidden", false);
-        const inScope = (await result(scope.maybeSingle())).data;
-        if (!inScope) throw new Error("Record outside public civic scope");
+        if (!(await result(scope.maybeSingle())).data) throw new Error("Record outside public civic scope");
         if (kind === "item") {
           const { data: i } = await result(
             db
@@ -843,11 +850,7 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           };
         }
         text = await readRecord(db, ref);
-        return {
-          tool: name,
-          ...(filedUnder && inScope.agenda_item_id ? { item: "item:" + inScope.agenda_item_id } : {}),
-          ...pageText(ref, text, offset),
-        };
+        return { tool: name, ...pageText(ref, text, offset) };
       }
       throw new Error("Unknown record tool");
     },

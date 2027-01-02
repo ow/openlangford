@@ -68,6 +68,7 @@ export function ProposedEntry({ flag }: { flag: Pick<PageFlag, "step" | "noStep"
         <p className="font-medium text-zinc-900">{flag.step.title}</p>
         {flag.step.quote && <blockquote className="mt-1 border-l-2 border-brand-200 pl-2 italic">“{flag.step.quote}”</blockquote>}
       </div>
+      {flag.step.proof && <p data-entry-proof className="mt-1.5 text-zinc-600">Why this item: {flag.step.proof}</p>}
       <p className="mt-1.5 text-zinc-500">Only this entry. The summary and status change only if you also agree with a status finding.</p>
     </div>
   );

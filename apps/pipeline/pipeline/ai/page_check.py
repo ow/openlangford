@@ -453,7 +453,8 @@ def main(argv):
         if f.get("step"):
             step = f["step"]
             print(f"      entry shown for approval: {step.get('date')} · {step.get('label')} · {step.get('title')} (item {step.get('item')})"
-                  + (f"\n        “{step['quote']}”" if step.get("quote") else ""))
+                  + (f"\n        “{step['quote']}”" if step.get("quote") else "")
+                  + (f"\n        why this item: {step['proof']}" if step.get("proof") else ""))
         elif f.get("noStep"):
             print(f"      no entry Fix can add: {f['noStep']}")
     apart = [f for f in report.get("findings") or [] if not f.get("flagged")]

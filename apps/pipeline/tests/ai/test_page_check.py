@@ -221,14 +221,16 @@ def test_the_read_only_run_uses_the_worker_runner_with_the_public_key_and_touche
 
 def test_the_read_only_run_prints_the_entry_an_editor_would_be_shown_to_approve(monkeypatch, capsys):
     step = {"item": 3802, "date": "2022-04-19", "label": "Discussed in another item", "title": "Bylaws for adoption",
-            "quote": "That Council adopt Bylaw No. 3011."}
+            "quote": "That Council adopt Bylaw No. 3011.", "proof": "The quoted minutes hold the motion recorded under this item (motion:3802)."}
     missing = {"finding": "missing_outcome", "reason": "The timeline has no entry for this decision."}
-    code, _ = unsaved_run(monkeypatch, flags=[finding(**missing, step=step), finding(**missing, noStep="The cited record is not filed under an agenda item.")])
+    unplaced = "The quoted passage covers the motions of 2 agenda items, so which item to add is left for a person."
+    code, _ = unsaved_run(monkeypatch, flags=[finding(**missing, step=step), finding(**missing, noStep=unplaced)])
     said = capsys.readouterr().out
     assert code == 0 and "would add 2 unrated flag(s)" in said
     assert "entry shown for approval: 2022-04-19 · Discussed in another item · Bylaws for adoption (item 3802)" in said
     assert "“That Council adopt Bylaw No. 3011.”" in said
-    assert "no entry Fix can add: The cited record is not filed under an agenda item." in said
+    assert "why this item: The quoted minutes hold the motion recorded under this item (motion:3802)." in said
+    assert "no entry Fix can add: " + unplaced in said
 
 
 def test_the_read_only_run_says_which_step_failed_and_what_a_changed_page_means(monkeypatch, capsys):

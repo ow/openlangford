@@ -13,7 +13,9 @@ insert into organizations (id, name, classification, municipality_id) values (1,
 insert into meetings (id, organization_id, municipality_id, title, meeting_date, type, status, has_agenda, has_minutes, slug) values
   (2,  1, 1, 'Regular Council Meeting', '2022-03-01', 'Regular Council', 'Occurred', true, true, '2022-03-01-regular-council'),
   (9,  1, 1, 'Regular Council Meeting', '2022-04-19', 'Regular Council', 'Occurred', true, true, '2022-04-19-regular-council'),
-  (30, 1, 1, 'Regular Council Meeting', '2010-02-01', 'Regular Council', 'Occurred', true, true, '2010-02-01-regular-council');
+  (30, 1, 1, 'Regular Council Meeting', '2010-02-01', 'Regular Council', 'Occurred', true, true, '2010-02-01-regular-council'),
+  (11, 1, 1, 'Regular Council Meeting', '2022-04-05', 'Regular Council', 'Occurred', true, true, '2022-04-05-regular-council'),
+  (12, 1, 1, 'Regular Council Meeting', '2022-05-17', 'Regular Council', 'Occurred', true, true, '2022-05-17-regular-council');
 
 -- 1. A rezoning whose page stops at third reading. Its adoption is filed under another item, beside another bylaw.
 insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
@@ -40,4 +42,25 @@ insert into agenda_items (id, meeting_id, matter_id, item_order, title, plain_en
 insert into motions (id, meeting_id, agenda_item_id, text_content, result, disposition, slug) values
   (11, 30, 11, 'That Council approve 5000 dollars for the Harvest Fair.', 'CARRIED', 'Carried', 'm-11'),
   (12, 30, 12, 'That Council approve the request of the Lakeside Choir Society for 800 dollars toward its spring concert.', 'CARRIED', 'Carried', 'm-12');
+
+-- 3. Minutes as the City prints them: one section for the whole "Bylaws" heading, filed under no agenda item, holding
+--    two adoptions one after the other. Each vote is its own agenda item in the motions, and neither item is linked
+--    to a topic. The page for the second bylaw stops at third reading.
+insert into matters (id, municipality_id, title, identifier, slug, category, status, first_seen, last_seen, plain_english_summary, meta) values
+  (301, 1, 'Cedar Lane townhouses (Bylaw No. 4027)', 'Bylaw 4027', 'cedar-lane-townhouses-bylaw-4027', 'Development', 'Third Reading', '2022-04-05', '2022-04-05',
+   'A proposal to rezone 30 Cedar Lane for twelve townhouses.',
+   '{"status_line": "One step from final approval: Council gave the bylaw third reading on April 5, 2022."}');
+insert into agenda_items (id, meeting_id, matter_id, item_order, title, plain_english_summary, slug) values
+  (41,   11, 301,  '8.1',  'Bylaw No. 4027: 30 Cedar Lane (THIRD READING)', 'Council gave third reading to Bylaw No. 4027, which rezones 30 Cedar Lane for twelve townhouses.', '8-1-bylaw-4027-third-reading'),
+  (4101, 12, null, '10.3', 'Bylaw No. 4011: 12 Cedar Lane (ADOPTION)', null, '10-3-bylaw-4011-adoption'),
+  (4102, 12, null, '10.4', 'Bylaw No. 4027: 30 Cedar Lane (ADOPTION)', null, '10-4-bylaw-4027-adoption');
+insert into motions (id, meeting_id, agenda_item_id, text_content, result, disposition, slug) values
+  (41,   11, 41,   'That Council give Bylaw No. 4027 third reading.', 'CARRIED', 'Carried', 'm-41'),
+  (4101, 12, 4101, 'That Council adopt Bylaw No. 4011.', 'CARRIED', 'Carried', 'm-4101'),
+  (4102, 12, 4102, 'THAT Council adopt Bylaw No. 4027.', 'CARRIED', 'Carried', 'm-4102');
+insert into documents (id, meeting_id, municipality_id, title, category, file_path) values
+  (12, 12, 1, 'Regular Council Minutes, May 17, 2022', 'Minutes', 'synthetic/2022-05-17-minutes.pdf');
+insert into document_sections (id, document_id, municipality_id, agenda_item_id, section_order, section_title, section_text) values
+  (18499, 12, 1, null, 10, '10. BYLAWS',
+   E'10.3 Bylaw No. 4011 (12 Cedar Lane)\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\nThat Council adopt Bylaw No. 4011.\nCARRIED\n10.4 Bylaw No. 4027 (30 Cedar Lane)\nMOVED BY: COUNCILLOR BIRCH\nSECONDED: COUNCILLOR CEDAR\nTHAT Council adopt Bylaw No. 4027.\nCARRIED');
 commit;

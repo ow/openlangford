@@ -8,6 +8,9 @@ understands the synthetic records in seed.sql. Never run it on the Studio (it re
 
     python3 glimmer_stand_in.py [--log calls.jsonl] [--reader-flags] [--careless-planner]
 
+Where the minutes of a meeting record a decision it reads and quotes those (the motion's lines down to CARRIED), whether
+or not the passage is filed under an agenda item, as a real run did; otherwise the item the motion row is under.
+
 It is careless on purpose in one way a real run was: it records every decision it reads, and proposes any adoption
 that is not the page's own as a missing step of this page. The program, not the model, has to refuse that.
 With --reader-flags its page reader also flags an entry that shares no word with the heading, as the real reader
@@ -73,8 +76,21 @@ def motions_in(observation):
     return found
 
 
+def votes_in(observation):
+    """(id, 'L3-L5' selector, motion wording) for each carried motion a minutes passage prints: from the motion's
+    first line to the CARRIED line under it, which is how a real run quoted the minutes."""
+    found, lines = [], re.findall(r"^L(\d+): (.*)$", observation.get("text", ""), re.M)
+    for at, (number, text) in enumerate(lines):
+        if not re.match(r"that council ", text, re.I):
+            continue
+        end = next((i for i in range(at + 1, min(at + 6, len(lines))) if lines[i][1].strip() == "CARRIED"), None)
+        if end is not None:
+            found.append((f"{observation['ref'].split(':')[1]}n{number}", f"L{number}-L{lines[end][0]}", " ".join(t.strip() for _, t in lines[at:end])))
+    return found
+
+
 def as_step(motion, selector, wording, observation):
-    action = re.sub(r"^That Council ", "Council ", wording)
+    action = re.sub(r"^That Council ", "Council ", wording, flags=re.I)
     for verb, past, outcome in (("adopt", "adopted", "adopted"), ("give", "gave", "reading"), ("approve", "approved", "approved")):
         if action.startswith(f"Council {verb} "):
             return {"id": f"s{motion}", "date": observation.get("date") or "", "body": "Council", "outcome": outcome, "conditions": "",
@@ -87,7 +103,7 @@ def investigate(prompt):
     files = events[0]["case_file"]
     topic, filed = files[0].get("topic") or {}, [row for f in files for row in f.get("rows", [])]
     identifier = topic.get("identifier")
-    asked, reads, leads, steps, questions, answered = [], {}, [], {}, None, False
+    asked, reads, leads, steps, questions, answered, dates = [], {}, [], {}, None, False, {}
     for event in events[1:]:
         if "QUESTIONS" in event:
             questions = event["QUESTIONS"]
@@ -102,7 +118,16 @@ def investigate(prompt):
             if made["name"] == "read" and isinstance(seen, dict) and "text" in seen:
                 reads[made["args"]["ref"]] = seen
             if made["name"] == "decisions":
-                leads += [row for row in seen.get("rows", []) if row.get("item")]
+                # Minutes outrank motion rows: where the minutes of a meeting record the decision, read those, filed
+                # under an agenda item or not; otherwise the item the motion row is under.
+                rows = seen.get("rows", [])
+                minuted = {row.get("meeting") for row in rows if row["ref"].startswith("section:")}
+                for row in rows:
+                    if row["ref"].startswith("section:"):
+                        leads.append({"item": row["ref"]})
+                        dates[row["ref"]] = row.get("date")
+                    elif row.get("item") and row.get("meeting") not in minuted:
+                        leads.append(row)
     if not asked:  # start from the case file: everything recorded under its identifier, each filed meeting and item
         calls = [call("history", identifier=identifier)] if identifier else []
         if identifier and re.fullmatch(r"Bylaw \d+", identifier):
@@ -114,7 +139,8 @@ def investigate(prompt):
     if unread:  # a decision the rules found under another item: read that record before claiming anything
         return {**BLANK, "status": "continue", "calls": [call("read", ref=ref) for ref in unread[:6]]}
     if not steps:  # every decision in the records it read, including the bylaw adopted in the next motion
-        found = [as_step(m, sel, text, seen) for seen in reads.values() for m, sel, text in motions_in(seen)]
+        found = [as_step(m, sel, text, {**seen, "date": seen.get("date") or dates.get(seen["ref"])})
+                 for seen in reads.values() for m, sel, text in motions_in(seen) + votes_in(seen)]
         return {**BLANK, "steps": [s for s in found if s]}
     if questions and not answered:
         ordered = sorted(steps.values(), key=lambda s: s["date"])

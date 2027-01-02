@@ -21,7 +21,7 @@ With Docker it needs room for a second set of Supabase containers.
 
 The scripts run on the bash 3.2 that macOS ships.
 
-The two topics mirror real cases without copying them:
+The three topics mirror real cases without copying them:
 
 * `/matters/rockland-road-rezoning-bylaw-3011`: the page says the bylaw is one step from final approval. The adoption
   is filed under another topic, in an item that also adopts Bylaw 3027. Expect one "Status out of date" finding that
@@ -30,6 +30,19 @@ The two topics mirror real cases without copying them:
 * `/matters/harvest-fair-funding-2010`: the second entry shares file 1770-01 but its own record is another society's
   request. Expect one "Different subject" finding on that entry. With `--reader-flags` the reader flags that entry
   first; the investigation then adds no second flag and its record appears under the reader's.
+* `/matters/cedar-lane-townhouses-bylaw-4027`: the page stops at third reading. The adoption is in the minutes as the
+  City prints them: one "10. BYLAWS" section, filed under no agenda item, that holds the adoption of Bylaw 4011 and
+  then of Bylaw 4027. Each vote is its own agenda item (4101 and 4102) in the motions. The stand-in quotes the
+  minutes, as a real run did. Expect "Status out of date" and "Missing decision", the second showing the entry for
+  item 4102 ("Bylaw No. 4027: 30 Cedar Lane (ADOPTION)") with "Why this item: The quoted minutes hold the motion
+  recorded under this item (motion:4102)", and the adoption of Bylaw 4011 under "About another topic or bylaw".
+  Agreeing with the missing decision alone and pressing Fix links item 4102 and nothing else. To see the refusals,
+  change the records in the replay database first: file the section under the neighbour
+  (`update document_sections set agenda_item_id = 4101 where id = 18499`) and the entry is still item 4102; move the
+  motion after approving (`update motions set agenda_item_id = 4101 where id = 4102`) and Fix adds nothing; reword
+  the motion row before Check so the minutes no longer hold it, and the run comes back incomplete: "It could not tell
+  which agenda item records the decision of 2022-05-17 (section:18499), so it did not check whether the timeline
+  shows it." No entry is offered.
 
 Without `--reader-flags` the ordinary check raises no flag on either page, so a finding can only come from the
 investigation.
