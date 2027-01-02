@@ -37,11 +37,24 @@ export type Claim = { id: string; key: string | null; text: string; context?: st
   omnibus?: CitationQuestion["omnibus"];
   /** The bylaws and files of the topic or meeting item the statement belongs to ("Bylaw 1891"). They say what a
    * statement is about when its own words name none ("One step from final approval."). */
-  about?: string[] };
+  about?: string[];
+  /** The topic a statement about the topic as a whole stands for (its summary, status line and status badge), by the
+   * topic's title and identifier. "No activity since 2016" names no subject: without this, neither the follow-up
+   * search nor the blind judge can tell this topic's own record from one where its address only comes up. */
+  topic?: string };
 /** The words that say which bylaw or file a statement is about. An address page's statement carries them, because
  * its text is framed by a topic's title. A topic or meeting statement is its text without the label in front ("Timeline
  * line for item 7000: ", "Summary of item 3236: "), which names no bylaw or file. With them, a passage about another
  * bylaw or file is never the statement's proof on any page: two motions filed under one item do not prove each other. */
+/** What the follow-up search is told about a statement on the topic as a whole. A search that roams the City's
+ * records finds the topic's address and people in other matters' records too; which of those is the topic's own is a
+ * question of what the record is about, so it is put to the model with the topic named, not matched on words. */
+const topicScope = (topic?: string) => topic ? `
+This statement is on the page of the topic "${topic}" and is about that topic as a whole. Only a record of that
+topic's own request, application or decision bears on it. Before you cite a record, settle whose request or
+application it records and what part this topic's address and people play in it. Someone who gives the topic's address
+while speaking on another application, a neighbouring property's file, or a record that names the address in passing
+is the other matter's record: it neither supports nor contradicts a statement about this topic's own activity.` : "";
 const subjectOf = (claim: Claim) => claim.subject ?? claim.text.slice(claim.text.indexOf(": ") + 2);
 export type VerifyCoverage = {
   warning: string | null;
@@ -413,6 +426,8 @@ export async function claimsAndRecords(supabase: SupabaseClient, path: string, p
     reviewTrace("retrieval",{matterId:m.id,own:ownIds.length,mentions:mentions.length,covered:records.covered.size,uncovered});
     const about = instruments([m.identifier, m.title].filter(Boolean).join("\n"));
     if (about.length) for (const claim of checkable) claim.about = about;
+    const whole = [m.title, m.identifier].filter(Boolean).join(" · ");
+    if (whole) for (const claim of checkable) if (claim.key === null) claim.topic = whole;
     return { matterId:m.id, meetingIds: records.meetingIds, claims: checkable, uncovered, chronology: story ? chronology : undefined,
       records: [chronology, bylaws, sourceRecordLines(sources)].filter(Boolean).join("\n\n") };
   }
@@ -606,7 +621,7 @@ THE ENTRY'S OWN RECORDS:
 ${own}` : "";
       const finding = await research(supabase,
         `Does the City's record support this statement on ${path}: "${claim.text}"?`,
-        "Find the dated record for this exact claim. A missing passage is not a contradiction." + context,
+        "Find the dated record for this exact claim. A missing passage is not a contradiction." + context + topicScope(claim.topic),
         address && local ? 6 : 2, signal, CHECK_STATEMENT, deadline, {
           matterId, meetingIds: input.meetingIds, itemId, entry, labelledPassages: !!context, onIncomplete: researchFailed,
           openSection: reader?.open,
@@ -658,6 +673,8 @@ ${own}` : "";
     const v = pending[i];
     const proof: CitationQuestion = { id: v.id, claim: byId.get(v.id)!.text, subject: subjectOf(byId.get(v.id)!), decision: byId.get(v.id)!.decision, timeline: byId.get(v.id)!.timeline, omnibus: byId.get(v.id)!.omnibus,
       relation: finding.verdict === "contradicted" ? "contradicts" : "supports",
+      // What a topic-wide statement is about goes to the blind judge only with a record offered against it.
+      ...(finding.verdict === "contradicted" && byId.get(v.id)!.topic ? { topic: byId.get(v.id)!.topic } : {}),
       quote: finding.quote, record, recordRef, heading: record.split("\n")[0], parts, property: address, propertyAddress:input.propertyAddress,
       siteIdentity:!parts&&finding.quote?siteIdentityFor(input.passages?.get(byId.get(v.id)!.context??""),finding.quote,record.split("\n")[0],input.propertyAddress):undefined,
       // The read tool may return the unattached section on its own. The
@@ -680,7 +697,7 @@ ${own}` : "";
     const found = findings[i].finding;
     if ((found && found.verdict !== "not_found") || v.verdict !== "contradicted" || !v.source) continue;
     const claim = byId.get(v.id)!;
-    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", property:address, propertyAddress:input.propertyAddress, siteIdentity:siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress),quote: v.source, record: ownRecord(claim) };
+    const proof: CitationQuestion = { id: v.id, claim: claim.text, subject: subjectOf(claim), decision: claim.decision, timeline: claim.timeline, omnibus: claim.omnibus, relation: "contradicts", ...(claim.topic ? { topic: claim.topic } : {}), property:address, propertyAddress:input.propertyAddress, siteIdentity:siteIdentityFor(input.passages?.get(claim.context??""),v.source,undefined,input.propertyAddress),quote: v.source, record: ownRecord(claim) };
     if (!carriedDecision(proof, claim.about)) continue;
     firstReading.set(v.id, { quote: v.source, ref: citationRef(proof), explanation: v.reason });
     questions.push(proof, ...(v.fix ? [{ ...proof, id: v.id + ":fix", relation: "correction" as const,

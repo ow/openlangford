@@ -1379,6 +1379,104 @@ describe("the handoff to the review toolbar", () => {
       ["missing_outcome", "section:18499", "Add this timeline step, recorded in section:18499: 2022-04-19: Council adopted Bylaw No. 3027."]]);
   });
 
+  // As a real run went: a road closure bylaw given three readings and adopted four weeks later in minutes nobody filed,
+  // then amended two years on by a second bylaw. The page still said one step from final approval. The judge cited
+  // the whole story in order, ending on the amending bylaw's adoption, and the finding was dropped as that bylaw's.
+  describe("a chain that runs on past this topic's own decision to another bylaw", () => {
+    const closure: ReadPage = { title: "Harbour Lane road closure", heading: "Harbour Lane road closure (Bylaw No. 4916)", description: "",
+      body: "Where it stands: the road closure is one step from final approval.",
+      entries: [{ key: "agenda-41", text: "Jun 1, 2020 · Council gave Bylaw No. 4916 first, second and third reading. One step from final approval." }] };
+    const readings = "That Council give Bylaw No. 4916 first, second and third readings. | RESULT: CARRIED";
+    const adoption = "That Council adopt Bylaw 4916.\nCARRIED.";
+    const report = "This report is for Council to consider Bylaw 5095, which will amend Bylaw 4916 by changing the road closure plan.";
+    const amended = "THAT Council adopt Bylaw No. 5095.\nMotion CARRIED.";
+    const tools = (proven: Record<string, string> = { "section:11654": "item:6001" }) => library(
+      { topic: { title: "Harbour Lane road closure", identifier: "Bylaw 4916" }, rows: [{ meeting: "meeting:4", ref: "item:41", title: "Bylaw No. 4916 (First, Second and Third Reading)" }] },
+      { "item:41": "MOTION motion:41: " + readings, "section:11654": "9. BYLAWS\n" + adoption, "section:20574": report, "section:16905": "10. BYLAWS\n" + amended },
+      [{ ref: "section:11654", date: "2020-06-29", meeting: "meeting:5", kind: "adoption" }, { ref: "section:20574", date: "2022-06-06", meeting: "meeting:7", kind: "report" },
+        { ref: "section:16905", date: "2022-06-20", meeting: "meeting:8", kind: "adoption" }], proven);
+    const c1 = { ...step, id: "c1", ref: "item:41", date: "2020-06-01", outcome: "reading", action: "Council gave Bylaw No. 4916 first, second and third reading.", conditions: "", quote: readings };
+    const c2 = { ...step, id: "c2", ref: "section:11654", date: "2020-06-29", outcome: "adopted", action: "Council adopted Bylaw No. 4916.", conditions: "", quote: adoption };
+    const c3 = { ...step, id: "c3", ref: "section:20574", date: "2022-06-06", outcome: "proposed", action: "Staff reported on Bylaw No. 5095, which would amend Bylaw No. 4916.", conditions: "", quote: report };
+    const c4 = { ...step, id: "c4", ref: "section:16905", date: "2022-06-20", outcome: "adopted", action: "Council adopted Bylaw No. 5095.", conditions: "", quote: amended };
+    const turns = (steps: unknown[] = [c1, c2, c3, c4], page = ["c1", "c2", "c4"], more: unknown[] = []) => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 4916" }), call("decisions", { identifier: "Bylaw 4916" }),
+        call("meeting_outline", { meeting: "meeting:4" }), call("read", { ref: "item:41" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:11654" }), call("read", { ref: "section:20574" }), call("read", { ref: "section:16905" })] },
+      { ...blank, steps },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: page, looked: "" }, { key: "agenda-41", verdict: "stated", steps: ["c1"], looked: "" }, ...more] },
+    ];
+    const whole = { key: "page", kind: "stale_status", citations: ["c1", "c2", "c3", "c4"],
+      detail: "The page says one step from final approval, but Bylaw No. 4916 was adopted on June 29, 2020 and the amending Bylaw No. 5095 on June 20, 2022." };
+    const asked = (requests: ProviderRequest[]) => requests.filter((r) => r.jsonSchema?.name === "matter_page_words").map((r) => JSON.parse(r.prompt).decision.action);
+    const ownStatus = "Update the current status, preserving the earlier step: 2020-06-29: Council adopted Bylaw No. 4916.";
+    const ownStep = "Link item:6001 and add this timeline step: 2020-06-29: Council adopted Bylaw No. 4916.";
+
+    it("proposes the topic's own adoption, on its own records, and leaves the amending bylaw out of the edit", async () => {
+      const { result, requests } = await scripted(turns(), { findings: [whole] }, tools(), closure);
+      expect(result.unmet).toEqual([]);
+      expect(result.ownInstruments).toEqual(["Bylaw 4916"]);
+      const flags = investigationToFlags(result, closure);
+      const sources = [{ date: "2020-06-01", ref: "item:41", quote: readings }, { date: "2020-06-29", ref: "section:11654", quote: adoption }];
+      expect(flags.map((f) => [f.key, f.finding, f.fix, f.research?.ref, f.research?.sources])).toEqual([
+        [null, "stale_status", ownStatus, "section:11654", sources],
+        [null, "missing_outcome", ownStep, "section:11654", sources],
+      ]);
+      // Nothing a person can approve, and nothing Fix is given, names the other bylaw as something to change.
+      expect(flags.map((f) => f.reason)).toEqual(["The page's status is behind this topic's own record: 2020-06-29: Council adopted Bylaw No. 4916.",
+        "The timeline has no entry for this decision: 2020-06-29: Council adopted Bylaw No. 4916."]);
+      expect(JSON.stringify(flags)).not.toContain("5095");
+      expect(flags.every((f) => f.verdict === null && f.research?.verified === false)).toBe(true);
+      // Whether the page is out of date was asked of this topic's decision, never of the amending bylaw's.
+      expect(asked(requests)).toEqual(["Council adopted Bylaw No. 4916."]);
+      // The judge's own finding is still reported, with its records, as another bylaw's.
+      expect(investigationReport(result, flags).findings!.map((f) => [f.kind, f.flagged, f.elsewhere ?? null, f.sources.map((x) => x.ref)])).toEqual([
+        ["stale_status", false, "This decision is on Bylaw 5095, which nothing filed under this topic names.", ["item:41", "section:11654", "section:20574", "section:16905"]],
+        ["stale_status", true, null, ["item:41", "section:11654"]],
+        ["missing_outcome", true, null, ["item:41", "section:11654"]],
+      ]);
+    });
+
+    it("does the same when the page's answer rests on the later bylaw alone, and once only when the judge also found it", async () => {
+      const again = await scripted(turns(undefined, ["c4"]), { findings: [whole] }, tools(), closure);
+      expect(investigationToFlags(again.result, closure).map((f) => [f.finding, f.fix])).toEqual([["stale_status", ownStatus], ["missing_outcome", ownStep]]);
+      const direct = { ...whole, citations: ["c1", "c2"], detail: "The page says one step from final approval, but Council adopted Bylaw No. 4916 on June 29, 2020." };
+      const both = await scripted(turns(), { findings: [whole, direct] }, tools(), closure);
+      expect(investigationToFlags(both.result, closure).map((f) => [f.finding, f.reason === direct.detail || f.fix])).toEqual([["stale_status", true], ["missing_outcome", ownStep]]);
+    });
+
+    it("leaves a dated earlier stage alone: with no words above the timeline out of date, only the missing step is proposed", async () => {
+      const history: ReadPage = { ...closure, body: "Council gave the bylaw three readings on June 1, 2020." };
+      const consistent = { verdict: "consistent", words: "", reason: "The summary dates the readings and gives no current stage." };
+      const { result } = await scripted(turns(), { findings: [whole] }, tools(), history, {}, undefined, undefined, consistent);
+      expect(result.unmet).toEqual([]);
+      expect(investigationToFlags(result, history).map((f) => [f.finding, f.fix])).toEqual([["missing_outcome", ownStep]]);
+      // Already on the timeline as well: nothing is proposed, and no note is made of a finding the judge never made.
+      const shown: ReadPage = { ...history, entries: [...history.entries, { key: "agenda-6001", text: "Jun 29, 2020 · Council adopted Bylaw No. 4916." }] };
+      const none = await scripted(turns(undefined, undefined, [{ key: "agenda-6001", verdict: "stated", steps: ["c2"], looked: "" }]), { findings: [whole] }, tools(), shown, {}, undefined, undefined, consistent);
+      expect(none.result.unmet).toEqual([]);
+      expect(investigationToFlags(none.result, shown)).toEqual([]);
+      expect(none.result.findings.map((f) => f.citations)).toEqual([["c1", "c2", "c3", "c4"]]);
+    });
+
+    it("never takes the other bylaw's decision for this topic's: an earlier reading already shown proposes nothing", async () => {
+      const crossed = { ...whole, citations: ["c1", "c4"], detail: "The page says one step from final approval, but Bylaw No. 5095 was adopted on June 20, 2022." };
+      const consistent = { verdict: "consistent", words: "", reason: "The page gives this stage." };
+      const { result, requests } = await scripted(turns([c1, c4], ["c1", "c4"]), { findings: [crossed] }, tools(), closure, {}, undefined, undefined, consistent);
+      expect(investigationToFlags(result, closure)).toEqual([]);
+      expect(asked(requests)).toEqual(["Council gave Bylaw No. 4916 first, second and third reading."]);
+      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({ kind: "stale_status", flagged: false, elsewhere: expect.stringContaining("Bylaw 5095") })]);
+    });
+
+    it("cuts the chain only at a step the record rules proved on the topic's own bylaw", async () => {
+      // The adoption quoted without its printed result: a model may accept it, but the rules did not prove it.
+      const unruled = { ...c2, quote: "That Council adopt Bylaw 4916." };
+      const { result } = await scripted(turns([c1, unruled, c3, c4]), { findings: [{ ...whole, citations: ["c2", "c3", "c4"] }] }, tools(), closure);
+      expect(investigationToFlags(result, closure)).toEqual([]);
+      expect(result.findings.map((f) => f.via ?? null)).toEqual([null]);
+    });
+  });
+
   it("asks only for the latest value to be shown when the later record is already on the timeline", async () => {
     const both: ReadPage = { ...rezoning, entries: [...rezoning.entries, { key: "agenda-3802", text: "Apr 19, 2022 · Bylaws for adoption." }] };
     const tools = library(
