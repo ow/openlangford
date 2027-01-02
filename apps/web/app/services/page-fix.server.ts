@@ -411,19 +411,28 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         console.error("[page-fix] adding a found entry failed:", error instanceof Error ? error.message : error);
       }
     }
-    // A "missing decision" finding staff agreed with names the record of the step the timeline lacks. Its records
-    // were just proved again, so its item goes on the page now, the same way an agreed suggestion does, and the plan
-    // and the one summary rewrite see it. The flag is fixed by that entry being on the page, not by another flag's fix.
+    // A "missing decision" finding staff agreed with was shown with the exact entry it adds (flag.step). Its records
+    // were just proved again, so that entry goes on the page now, the same way an agreed suggestion does. The program
+    // does this, not the planner, and the flag is fixed by that entry being on the page, not by another flag's fix.
+    //
+    // The investigation's findings each approve one kind of change and no other. Agreeing that the status is out of
+    // date approves a new summary and status line, never a timeline change. Agreeing that a decision is missing
+    // approves that one entry, never a new status. So a run with only such findings never lets the planner touch the
+    // timeline, and one with only missing decisions asks no model and rewrites nothing.
     const lacksStep = (f: PageFlag) => f.source === "investigation" && f.finding === "missing_outcome" && !f.key;
+    const statusOnly = (f: PageFlag) => f.source === "investigation" && !f.key && (f.finding === "stale_status" || f.finding === "superseded_detail");
+    const findingsOnly = agreed.length > 0 && agreed.every((f) => lacksStep(f) || statusOnly(f)) && !row?.note?.trim() && !agreedFound.length;
     const stepOnPage = new Set<PageFlag>();
     const stepMissing: string[] = [];
     const stepsDone: string[] = [];
+    const stepsAlready: string[] = [];
     const fromSearch = [...added];
     for (const flag of agreed.filter(lacksStep)) {
       try {
-        const step = await linkCitedStep(supabase, matterId, flag.research?.ref ?? "", flag.research?.quote ?? null, requester.id);
+        if (!flag.step) throw new Error(flag.noStep ? flag.noStep.replace(/\.$/, "") : "no entry was shown for approval with this finding; press Check to investigate again");
+        const step = await linkCitedStep(supabase, matterId, flag.research?.ref ?? "", flag.research?.quote ?? null, requester.id, flag.step);
         stepOnPage.add(flag);
-        if (!step.added) continue;
+        if (!step.added) { stepsAlready.push(`"${step.title}" is already on the timeline, so nothing was added.`); continue; }
         added.push({ title: step.title, key: step.key });
         stepsDone.push(`Added "${step.title}" to the timeline, from the record the finding cites (${flag.research?.ref}).`);
         await logStaffAction(supabase, { userId: requester.id, role: requester.staffRole, path, action: "agent:link_step",
@@ -432,12 +441,35 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         stepMissing.push(`${brief(flag.reason, 160)} (${error instanceof Error ? error.message : "the entry could not be added"}; no entry added)`);
       }
     }
-    const addedNote = added.length
-      ? `Just added to this page (staff agreed they belong; from the search, or the record an agreed finding cites): ${added.map((a) => `${a.key ? `[${a.key}] ` : ""}"${a.title}"`).join("; ")}. `
+    const addedNote = fromSearch.length
+      ? `Just added to this page from the search (staff agreed they belong): ${fromSearch.map((a) => `${a.key ? `[${a.key}] ` : ""}"${a.title}"`).join("; ")}. `
         + `If one is really this topic's own step (its adoption, a reading, its decision), file_here so the summary can rely on it.`
       : "";
 
     if (added.length) page = readPage(await renderPage(origin, path));
+    if (agreed.every(lacksStep) && findingsOnly) {
+      // Only missing decisions were agreed: the entries above are the whole fix. No plan, no summary rewrite.
+      const at = new Date().toISOString();
+      const seen = new Set(page.entries.map((e) => e.key));
+      const stepKeys = added.flatMap((a) => (a.key ? [a.key] : []));
+      let changes: AgentChange[] = [];
+      try {
+        const afterHtml = stepKeys.length ? await renderPage(origin, path) : "";
+        if (afterHtml) changes = pageChanges(beforeFix, pageSnapshot(afterHtml, readPage(afterHtml)), new Set<string | null>(stepKeys));
+      } catch (error) {
+        console.error("[page-fix] change record failed:", error instanceof Error ? error.message : error);
+      }
+      const needs = [...stepMissing, ...unprovedLines];
+      return finish(stepOnPage.size && !needs.length ? "fixed" : "needs_work", [
+        stepsDone.length ? `Changed:\n${stepsDone.map((d) => `• ${d}`).join("\n")}` : "Changed nothing.",
+        stepsAlready.length ? `Left as is:\n${stepsAlready.map((d) => `• ${d}`).join("\n")}` : "",
+        needs.length ? `Needs a person:\n${needs.map((d) => `• ${d}`).join("\n")}` : "",
+        stepsDone.length ? "The summary and status were not touched: only the missing decision was agreed." : "",
+      ].filter(Boolean).join("\n\n"),
+        flags.map((f) => (stepOnPage.has(f) ? { ...f, fixed: true, recheck: { holds: stepKeys.every((k) => seen.has(k)), at, checked: false } } : f)), changes);
+    }
+    // The planner is not asked about a missing decision: the program settled it above.
+    const planned = agreed.filter((f) => !lacksStep(f));
     const itemId = (key: string | null | undefined) => Number(key?.match(/^(?:agenda|mention|background)-(\d+)$/)?.[1] ?? NaN);
     // An item's entry key can change after it was flagged (a related topic's entry becomes a direct mention when the
     // topics are regrouped): follow the item to its current key, and map fixes back to the flag's own key.
@@ -538,15 +570,19 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     progress("Planning the fix…");
     const result = await getAiClient().json({
       stage: "review",
-      prompt: planPrompt(heading, page.entries, agreed, [row?.note, addedNote].filter(Boolean).join("\n\n") || null, candidates,
+      prompt: planPrompt(heading, page.entries, planned, [row?.note, addedNote].filter(Boolean).join("\n\n") || null, candidates,
         [records, relatedRecords, pageParts].filter(Boolean).join("\n\n"), lookalikes, suggestions,
         (row as { internal_note?: string | null } | null)?.internal_note ?? null, attachmentLines.join("\n"),
-        agreed.map((f) => findingFor(investigations.find((i) => i.index === flags.indexOf(f)))),
+        planned.map((f) => findingFor(investigations.find((i) => i.index === flags.indexOf(f)))),
         findingFor(investigations.find((i) => i.index === null))),
       schema: PlanSchema,
       schemaName: "page_fix_plan",
       signal: budget,
     });
+    // Only findings about the status were agreed (with or without a missing decision, settled above): whatever the
+    // plan says, nothing but the summary and status line may change.
+    const beyondStatus = findingsOnly ? result.data.actions.filter((step) => !["rewrite_summary", "no_change", "cannot_fix"].includes(step.action)) : [];
+    if (beyondStatus.length) result.data.actions = result.data.actions.filter((step) => !beyondStatus.includes(step));
 
     // A successful research search, or the planner repeating its conclusion, isn't proof.
     // Guard every action that would change factual text, remove text/entries, or store a durable
@@ -639,7 +675,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     const lines: Record<string, { line?: string; heading?: string; source?: string }> = {};
     const summaryNotes: string[] = [];
     const waiting: string[] = [];
-    const answered: string[] = [];
+    // What the plan proposed beyond a status finding's approval is reported, not done, and is nobody's task.
+    const answered: string[] = beyondStatus.map((step) =>
+      `${step.reason} (not done: only the status was agreed, so the timeline and its entries stay as they are)`);
     const answeredKeys = new Set<string | null>();
     const hidden: Record<string, { keep: number; reason: string; by: string; at: string }> = {};
     // Kept on the item (agenda_items.meta.staff_stage), so it follows the item if it is moved or re-filed.
@@ -1045,7 +1083,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // it (no listed topic fits) needs the pipeline's matcher: that one step goes to its quick worker, after the rest.
     const refiles: typeof moves = [];
     let rewrote: number[] = [];
-    if (moves.length || merges.length || done.length) {
+    // An entry added for a missing decision does not by itself call for a new summary: that is the status finding's.
+    if (moves.length || merges.length || done.length > stepsDone.length) {
       const touched = new Set<number>([matterId]);
       // A motion added from the minutes can settle a topic's status (an adoption): its meeting is refreshed and its
       // topic rewritten, like a move.
@@ -1094,7 +1133,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
       const pageTopic = ((current || []) as any[]).find((m) => m.id === matterId);
       progress("Rewriting the summary and checking it against the records…");
       const report = await rewriteSummaries(supabase, ((current || []) as any[]).map((m) => m.merged_into || m.id),
-        { notes: summaryNotes.map((note) => ({ matter_id: pageTopic?.merged_into || matterId, note })), signal: budget });
+        { notes: summaryNotes.map((note) => ({ matter_id: pageTopic?.merged_into || matterId, note })), signal: budget,
+          // Agreeing with a status finding approves the summary and status line, not new wording for dated entries.
+          keepHeadlines: findingsOnly });
       rewrote = report.written;
       if (rewrote.length && (moves.length > refiles.length || merges.length)) {
         done.push(`Rewrote the summary of ${rewrote.length} ${rewrote.length === 1 ? "topic" : "topics"} whose timeline changed.`);
@@ -1197,6 +1238,8 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         }
         const scopes = new Map<number, string[]>();
         for (const i of newlyFixed) {
+          // An entry added for a missing decision shows on the page; the new summary's statements are not its fix.
+          if (lacksStep(flags[i])) continue;
           const key = flags[i].key;
           const claimIds = !key ? summaryIds : claims.filter(c => c.key === key).map(c => c.id);
           if (claimIds.length) scopes.set(i, claimIds);

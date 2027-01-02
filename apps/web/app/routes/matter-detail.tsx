@@ -5,7 +5,7 @@ import { SITE_NAME } from "../lib/site-name";
 import { labelSpeakerRoles } from "../services/speaker-roles.server";
 import { recordingContext } from "../lib/recording-context";
 import { recordingRecap, recordingTimestamp } from "../lib/recording-recap";
-import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, outcomeOf } from "../lib/timeline-story";
+import { agendaTimelineLabel, collapseListedReadings, foldSameMeetingSteps, mentionLabel, outcomeOf } from "../lib/timeline-story";
 import { getStaffRole } from "../lib/auth.server";
 import type { Route } from "./+types/matter-detail";
 import {
@@ -102,17 +102,6 @@ const GENERIC_EVIDENCE_TITLES = new Set([
 ]);
 
 const IMAGE_CAPTION: Record<string, string> = IMAGE_KIND_LABELS;
-
-function mentionLabel(title: string | null | undefined) {
-  const t = (title || "").toLowerCase();
-  if (t.includes("notice of motion")) return "Notice of motion";
-  if (t.includes("public participation") || t.includes("public input") || t.includes("question period")) return "Public comment";
-  if (t.includes("presentation")) return "Presentation";
-  if (t.includes("delegation")) return "Delegation";
-  if (t.includes("correspondence") || t.includes("petition")) return "Correspondence";
-  // Another agenda item where this topic came up (a meeting's item on something else that names it).
-  return "Discussed in another item";
-}
 
 /** A stored passage as plain words: source documents are markdown ("**$105,000**", stray "#"). */
 function cleanQuote(value: string) {

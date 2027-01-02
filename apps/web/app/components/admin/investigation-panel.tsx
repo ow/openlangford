@@ -55,6 +55,24 @@ function Sources({ path, sources, dated = true }: { path: string; sources: Inves
   );
 }
 
+/** The exact timeline entry a "missing decision" finding adds when the editor agrees, or why Fix can add none. */
+export function ProposedEntry({ flag }: { flag: Pick<PageFlag, "step" | "noStep"> }) {
+  if (!flag.step) return flag.noStep ? (
+    <p data-proposed-entry="none" className="mt-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900">Fix cannot add this entry. {flag.noStep} Add it by hand.</p>
+  ) : null;
+  return (
+    <div data-proposed-entry="shown" className="mt-2 rounded-md border border-brand-200 bg-white p-2 text-xs text-zinc-700">
+      <p className="font-medium text-zinc-900">The entry Fix adds to the timeline if you agree</p>
+      <div className="mt-1.5 rounded border border-zinc-200 p-2">
+        <p className="text-zinc-500">{flag.step.date ? day(flag.step.date) : "Date not recorded"} · {flag.step.label}</p>
+        <p className="font-medium text-zinc-900">{flag.step.title}</p>
+        {flag.step.quote && <blockquote className="mt-1 border-l-2 border-brand-200 pl-2 italic">“{flag.step.quote}”</blockquote>}
+      </div>
+      <p className="mt-1.5 text-zinc-500">Only this entry. The summary and status change only if you also agree with a status finding.</p>
+    </div>
+  );
+}
+
 /** The records a flag from the investigation rests on, oldest first. Each is read again when Fix runs. */
 export function InvestigationEvidence({ path, sources }: { path: string; sources: InvestigationSource[] }) {
   return (

@@ -85,23 +85,26 @@ The states below need SQL on the replay's database. Open it with
 On the Rockland topic, after Check has returned its finding:
 
 1. Two unrated flags are waiting, both for the whole page and both resting on the same two records: "Status out of
-   date" and "Missing decision" (the adopting item is not on the timeline). Nothing targets the March 1 entry. There
-   is no Fix button yet.
-2. Press the thumbs-up ("Yes, fix it") on each. That is the approval: the wrench in the toolbar reads "Fix 2" (or
-   "Fix 1" if you agree with one).
-3. Press it. Fix reads the cited records again. For the missing decision it links the cited item (item 3802) to the
-   topic; for the status it plans, has the plan's quote judged blind, rewrites the summary and checks the result.
-   The page then shows the changes as tracked text: the badge (Third Reading to Adopted), the summary, the status
-   line, and a new April 19 entry, "Discussed in another item", quoting the adopting motion. The March 1 entry is
-   unchanged, item 3802 stays on its own topic, and no other topic is touched.
+   date" and "Missing decision". Under the second is the entry Fix would add: April 19, 2022, "Discussed in another
+   item", "Bylaws for adoption", quoting the adopting motion. Nothing targets the March 1 entry. There is no Fix
+   button yet.
+2. Press the thumbs-up ("Yes, fix it") on one or both. That is the approval: the wrench reads "Fix 1" or "Fix 2".
+3. Press it.
+   * Only "Missing decision": the April 19 entry is added. No model is asked, and the summary, status and badge stay
+     as they were.
+   * Only "Status out of date": the summary, status line and badge change (Third Reading to Adopted). The timeline
+     is the same, entry for entry.
+   * Both: both.
+   In every case the March 1 entry is unchanged, item 3802 stays on its own topic, and no other topic is touched.
 4. The review is left at "fixed" with "Looks good" and "Still needs work". The agent never marks it reviewed.
 
-Agreeing with "Missing decision" alone adds the April 19 entry and leaves the status finding unrated.
+Start the stand-in with `--careless-planner` to see the boundary held against a plan that oversteps: with only the
+status agreed, its plan also rewords the March 1 entry, and Fix reports that as not done.
 
 With the stand-in, the planner, the citation judge, the summary writer and the checks are fixed rules over this seed
 (see the top of `glimmer_stand_in.py`). They prove that an approved finding travels through the real Fix, its gates
 and its writes, and that a changed record stops it. They say nothing about what the real model would plan. The
-stand-in plans only these two findings; for the Harvest finding it answers that it cannot fix it, and Fix changes
+stand-in plans only the status finding (the program settles a missing decision itself); for the Harvest finding it answers that it cannot fix it, and Fix changes
 nothing. On the Harvest page the stand-in also plays the blind subject check that a "Different subject" finding
 needs: unrelated when the entry's quoted words share no distinctive word with the page's heading.
 

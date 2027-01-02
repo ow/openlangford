@@ -6,16 +6,19 @@ review bar run unchanged. It is NOT a model and proves nothing about Glimmer's j
 program that reads what the investigator's tools returned and decides the next call from that. It only
 understands the synthetic records in seed.sql. Never run it on the Studio (it refuses if the port is taken).
 
-    python3 glimmer_stand_in.py [--log calls.jsonl] [--reader-flags]
+    python3 glimmer_stand_in.py [--log calls.jsonl] [--reader-flags] [--careless-planner]
 
 It is careless on purpose in one way a real run was: it records every decision it reads, and proposes any adoption
 that is not the page's own as a missing step of this page. The program, not the model, has to refuse that.
 With --reader-flags its page reader also flags an entry that shares no word with the heading, as the real reader
 did for an unrelated request, so the investigation's record is shown beside that flag instead of as a second one.
 
+With --careless-planner its fix plan also rewords the earlier dated entry when only the status was agreed, so that
+Fix can be seen to refuse it.
+
 For Fix it plays each model the agent asks, again as fixed rules over the seed: the planner (one action for an agreed
-"status out of date" finding, resting on the adopting motion with its result; nothing more for a "missing decision"
-finding once the program has put its cited item on the timeline; cannot_fix for anything else), the blind
+"status out of date" finding, resting on the adopting motion with its result; cannot_fix for anything else; the
+program settles a "missing decision" itself and never asks), the blind
 citation judge (a motion proves a decision only with its result in the quoted passage), the summary writer, and the
 checks that follow (a reading or adoption is supported only by a carried, dated motion it was given). The edit itself,
 the gates and the refusals are the program's.
@@ -30,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL = "muse-glimmer-1.5:latest"
 LOG = sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None
 READER_FLAGS = "--reader-flags" in sys.argv
+CARELESS_PLANNER = "--careless-planner" in sys.argv
 BLANK = {"steps": [], "identifiers": [], "leads": [], "conflicts": [], "answers": [], "calls": [], "status": "finished"}
 ARGS = ("topic", "meeting", "identifier", "query", "kinds", "body", "from", "to", "ref", "part", "cursor")
 GENERIC = {"bylaw", "council", "funding", "rezoning", "request", "road"}
@@ -122,7 +126,7 @@ def investigate(prompt):
         beside = [s["id"] for s in ordered if s["id"] not in own and s["outcome"] == "adopted"]
         answers = [{"key": "page", "verdict": "stated differently" if behind else "stated", "steps": own + beside, "looked": ""}]
         for question in questions[1:]:
-            item = re.fullmatch(r"agenda-(\d+)", question["key"])
+            item = re.fullmatch(r"(?:agenda|mention)-(\d+)", question["key"])
             mine = [s["id"] for s in ordered if item and s["ref"] == f"item:{item.group(1)}"]
             answers.append({"key": question["key"], "verdict": "stated" if mine else "not found", "steps": mine, "looked": ""})
         return {**BLANK, "answers": answers}
@@ -172,14 +176,12 @@ def plan(prompt, action_schema):
                 actions.append({**blank, "action": "rewrite_summary", "key": None, "source": f"{wording} | RESULT: {result}",
                                 "new_text": f"Say where it stands now: {did} on {date.group(1)}. Keep the earlier steps as history.",
                                 "reason": "The status stopped one step short; the record shows Council adopted the bylaw."})
+                earlier = re.search(r"^\[(agenda-\d+)\]", prompt.split("Timeline entries:", 1)[-1], re.M)
+                if CARELESS_PLANNER and earlier:
+                    # Overreach on purpose: reword the earlier dated entry as well. Only the status was agreed.
+                    actions.append({**blank, "action": "rewrite_entry", "key": earlier.group(1), "source": f"{wording} | RESULT: {result}",
+                                    "new_text": f"{did} on {date.group(1)}.", "reason": "Bring the earlier entry up to date with the adoption."})
                 continue
-        step = approved and re.match(r"Link (item:(\d+)) and add this timeline step", approved.group(1))
-        if key == "whole page" and step and f"[mention-{step.group(2)}]" in prompt.split("Just added to this page", 1)[-1].split("\n", 1)[0]:
-            # The program put the cited item on the timeline before planning; it is filed under a meeting's bundle
-            # of adoptions, so it stays a linked entry and nothing else is to be done for this problem.
-            actions.append({**blank, "action": "no_change", "key": None,
-                            "reason": f"The record the finding cites ({step.group(1)}) is on the timeline now, as a linked entry."})
-            continue
         actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
                         "reason": "Stand-in: no scripted fix for this problem."})
     return {"actions": actions}

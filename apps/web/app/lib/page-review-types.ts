@@ -30,6 +30,11 @@ export type PageFlag = {
   source?: "investigation";
   /** What kind of problem the investigation found, for its label. */
   finding?: InvestigationFindingKind;
+  /** For a "missing decision" finding: the exact timeline entry a thumbs-up approves, read from the cited record when
+   * the finding was made. Fix writes this entry and no other. */
+  step?: { item: number; date: string | null; label: string; title: string; quote: string | null };
+  /** Why that finding has no entry Fix can add (the cited record is filed under no agenda item, say). */
+  noStep?: string;
   /** The fix agent's check of its own fix, in the same request: whether the new text holds against the records. */
   recheck?: { holds: boolean; at: string; /** True when the new text was read against the records; false for a removal or move, which shows on the page. */ checked: boolean; reason?: string };
 };

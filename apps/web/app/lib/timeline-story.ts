@@ -34,6 +34,18 @@ export function sameProject(a: Iterable<string | null | undefined>, b: string | 
   return false;
 }
 
+/** How a linked entry (another agenda item where this topic came up) is labelled on the timeline, from its title. */
+export function mentionLabel(title: string | null | undefined) {
+  const t = (title || "").toLowerCase();
+  if (t.includes("notice of motion")) return "Notice of motion";
+  if (t.includes("public participation") || t.includes("public input") || t.includes("question period")) return "Public comment";
+  if (t.includes("presentation")) return "Presentation";
+  if (t.includes("delegation")) return "Delegation";
+  if (t.includes("correspondence") || t.includes("petition")) return "Correspondence";
+  // Another agenda item where this topic came up (a meeting's item on something else that names it).
+  return "Discussed in another item";
+}
+
 type Link = { source?: string | null; review?: string | null };
 
 /** Whether a related topic's entries belong on this topic's timeline. */

@@ -159,7 +159,7 @@ def test_a_timed_out_investigation_is_saved_as_failed_with_its_reason(monkeypatc
     assert saved.args[1][6].adapted["findings"] == []
 
 
-def unsaved_run(monkeypatch, snapshot_code=0, investigate_code=0, stale=False, argv=()):
+def unsaved_run(monkeypatch, snapshot_code=0, investigate_code=0, stale=False, argv=(), flags=None):
     """Runs the read-only command with the runner mocked. Returns (exit code, the runner's calls)."""
     import json
     from pipeline.ai import page_check as check
@@ -183,7 +183,7 @@ def unsaved_run(monkeypatch, snapshot_code=0, investigate_code=0, stale=False, a
             out = {"snapshot": snapshot, "digest": digest, "trace": {}, "ai_model": check.MODEL}
             return MagicMock(returncode=snapshot_code, stdout=json.dumps(out), stderr=b"noise\nCould not load the public page.")
         return MagicMock(returncode=investigate_code, stderr=b"Local page inference failed",
-                         stdout=json.dumps({**investigated([finding()], stale=stale), "report": {
+                         stdout=json.dumps({**investigated(flags or [finding()], stale=stale), "report": {
                              "version": 1, "status": "complete", "digest": digest, "counts": {"searches": 2, "reads": 2},
                              "findings": [{"key": None, "kind": "stale_status", "detail": "Council adopted the bylaw.", "flagged": True},
                                           {"key": None, "kind": "missing_outcome", "detail": "Council adopted Bylaw No. 3027.",
@@ -217,6 +217,18 @@ def test_the_read_only_run_uses_the_worker_runner_with_the_public_key_and_touche
     assert "would add 1 unrated flag(s)" in said and "stale_status: Council adopted the bylaw." in said
     assert "2022-04-19 item:3802" in said
     assert "not proposed for this page (1)" in said and "This decision is on Bylaw 3027." in said
+
+
+def test_the_read_only_run_prints_the_entry_an_editor_would_be_shown_to_approve(monkeypatch, capsys):
+    step = {"item": 3802, "date": "2022-04-19", "label": "Discussed in another item", "title": "Bylaws for adoption",
+            "quote": "That Council adopt Bylaw No. 3011."}
+    missing = {"finding": "missing_outcome", "reason": "The timeline has no entry for this decision."}
+    code, _ = unsaved_run(monkeypatch, flags=[finding(**missing, step=step), finding(**missing, noStep="The cited record is not filed under an agenda item.")])
+    said = capsys.readouterr().out
+    assert code == 0 and "would add 2 unrated flag(s)" in said
+    assert "entry shown for approval: 2022-04-19 · Discussed in another item · Bylaws for adoption (item 3802)" in said
+    assert "“That Council adopt Bylaw No. 3011.”" in said
+    assert "no entry Fix can add: The cited record is not filed under an agenda item." in said
 
 
 def test_the_read_only_run_says_which_step_failed_and_what_a_changed_page_means(monkeypatch, capsys):

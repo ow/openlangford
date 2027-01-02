@@ -9,7 +9,7 @@ import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
 import { COVERAGE_LABELS, propertyFinding, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, investigationUnfinished, recordEvidenceHref, FLAG_PROBLEM_LABELS, INVESTIGATION_FINDING_LABELS, reviewTime, unresolvedFlags, type InvestigationState, type PageFlag, type PageReview } from "../../lib/page-review-types";
-import { InvestigationBeside, InvestigationEvidence, InvestigationPanel } from "./investigation-panel";
+import { InvestigationBeside, InvestigationEvidence, InvestigationPanel, ProposedEntry } from "./investigation-panel";
 import { cn } from "../../lib/utils";
 import { FixChanges } from "./fix-changes";
 import { changesSummary } from "../../lib/fix-changes";
@@ -573,6 +573,7 @@ export function PageReviewBar() {
                           ))}
                         </div>
                       </div>
+                      {flag.source === "investigation" && !flag.fixed && <ProposedEntry flag={flag} />}
                       {flag.research?.sources?.length ? <InvestigationEvidence path={pathname} sources={flag.research.sources} /> : flag.research && (
                         <div className="mt-2 rounded-md bg-zinc-50 p-2 text-xs text-zinc-700">
                           <p className="font-medium">{flag.research.verified ? "Verified record excerpt" : "Research evidence (unverified)"}</p>

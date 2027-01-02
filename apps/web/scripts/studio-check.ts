@@ -10,7 +10,7 @@ import { runWithAiRequestContext } from "../app/services/ai/usage-sink.server";
 import { STUDIO_MODEL } from "../app/services/ai/providers/studio.server";
 import { local } from "./studio-local";
 import { withReviewTrace } from "../app/services/review-trace.server";
-import { matterForPath } from "../app/services/page-links.server";
+import { matterForPath, proposeSteps } from "../app/services/page-links.server";
 import { investigateMatter, investigationReport, investigationToFlags } from "../app/services/matter-investigator.server";
 import { PageChangedError, studioSnapshot } from "./studio-snapshot";
 import { createHash } from "node:crypto";
@@ -74,7 +74,8 @@ async function main() {
       stale = (await snapshot.checkedDigest()) !== digest;
     } catch { /* unreadable now: not shown to be unchanged */ }
     // Proposals only: unrated flags an editor approves, with the report of what was and wasn't looked into.
-    const flags = investigationToFlags(value, page).map(({ pageDigest: _, ...flag }) => flag);
+    // A "missing decision" is shown with the exact entry Fix would add, read here from the cited record.
+    const flags = await proposeSteps(db, matter, investigationToFlags(value, page).map(({ pageDigest: _, ...flag }) => flag));
     process.stdout.write(JSON.stringify({
       digest, trace, shadow: value, ai_model: STUDIO_MODEL, stale, flags, report: investigationReport(value, flags),
     }));

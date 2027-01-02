@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { PageFlag } from "../lib/page-review-types";
+import { mentionLabel } from "../lib/timeline-story";
 
 /**
  * Staff fixes to a topic page's timeline from the page review bar: remove an entry that doesn't belong, ask the
@@ -220,15 +222,19 @@ export async function decideSuggestion(supabase: SupabaseClient, matterId: numbe
   if (error || !data?.length) throw new Error("Could not save that decision.");
 }
 
+/** The timeline entry an agreed "missing decision" finding adds: what the editor is shown, and what Fix writes. */
+export type CitedStep = NonNullable<PageFlag["step"]>;
+
 /**
- * Put the agenda item behind a cited record on a topic's timeline: the step an approved "missing decision" finding
- * says the page lacks. The record decides the item (the item itself, or the one its motion or minutes section is
- * filed under); nothing is searched or guessed. It is linked as an accepted suggestion is, an entry an editor
- * approved, so it shows as "Discussed in another item" until the fix agent or an editor files it as the topic's own
- * step. An item already on the page is left as it is. Throws, in words for the editor, when there is no item to add.
+ * The timeline entry a cited record would add to a topic, read and never written. The record decides the item (the
+ * item itself, or the one its motion or minutes section is filed under); nothing is searched or guessed. The passage
+ * shown under the entry is the record's own words: the motion the cited passage holds, or the minutes passage
+ * itself; a passage from the item as the tools print it (with their labels) is not shown to readers.
+ * `onPage` is the entry the item already has on this topic, if any. Throws, in words for the editor, when there is no
+ * item to add.
  */
-export async function linkCitedStep(supabase: SupabaseClient, matterId: number, ref: string, quote: string | null, userId: string):
-  Promise<{ key: string; title: string; added: boolean }> {
+export async function citedStep(supabase: SupabaseClient, matterId: number, ref: string, quote: string | null):
+  Promise<{ step: CitedStep; onPage: string | null; link: number | null }> {
   const [kind, raw] = ref.split(":");
   const id = Number(raw);
   let itemId: number | null = kind === "item" && Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -237,31 +243,61 @@ export async function linkCitedStep(supabase: SupabaseClient, matterId: number, 
     itemId = (data as { agenda_item_id: number | null } | null)?.agenda_item_id ?? null;
   }
   if (!itemId) throw new Error("the cited record is not filed under an agenda item, so there is no entry to add");
-  const [{ data: item }, { data: topic }] = await Promise.all([
-    supabase.from("agenda_items").select("id, title, matter_id, meetings(municipality_id)").eq("id", itemId).maybeSingle(),
+  const [{ data: item }, { data: topic }, { data: motions }, { data: link }] = await Promise.all([
+    supabase.from("agenda_items").select("id, title, matter_id, meetings(municipality_id, meeting_date)").eq("id", itemId).maybeSingle(),
     supabase.from("matters").select("municipality_id").eq("id", matterId).maybeSingle(),
+    supabase.from("motions").select("text_content").eq("agenda_item_id", itemId),
+    supabase.from("matter_links").select("id, hidden").eq("matter_id", matterId).eq("agenda_item_id", itemId).eq("kind", "mention").maybeSingle(),
   ]);
-  const meeting = (Array.isArray((item as any)?.meetings) ? (item as any).meetings[0] : (item as any)?.meetings) as { municipality_id: number } | null;
+  const meeting = (Array.isArray((item as any)?.meetings) ? (item as any).meetings[0] : (item as any)?.meetings) as { municipality_id: number; meeting_date: string | null } | null;
   if (!item || !topic || meeting?.municipality_id !== topic.municipality_id) throw new Error("the cited agenda item could not be found");
   const title = String(item.title || "Agenda item").split("\n")[0];
-  if (item.matter_id === matterId) return { key: `agenda-${itemId}`, title, added: false };
-  const { data: link } = await supabase.from("matter_links").select("id, hidden, quote")
-    .eq("matter_id", matterId).eq("agenda_item_id", itemId).eq("kind", "mention").maybeSingle();
-  if (link && !link.hidden) return { key: `mention-${itemId}`, title, added: false };
-  // An earlier "no" to this item (removed, or a rejected suggestion) is overtaken by the editor's approval of the
-  // finding that cites it: the latest decision stands, and is recorded on the link like every other.
-  // The passage shown under the entry is the record's own words: the motion the cited passage holds, or the minutes
-  // passage itself. A passage from the item as the tools print it (with their labels) is not shown to readers.
-  const { data: motions } = await supabase.from("motions").select("text_content").eq("agenda_item_id", itemId);
   const motion = ((motions || []) as { text_content: string | null }[]).map((m) => (m.text_content || "").trim())
     .filter((text) => text.length >= 10 && !!quote?.includes(text)).sort((a, b) => b.length - a.length)[0];
   const passage = motion ?? (kind === "section" ? quote?.slice(0, 600) : null) ?? null;
-  const shown = { hidden: false, quote: link?.quote ?? passage, ...decided(userId, "accepted") };
+  return {
+    step: { item: itemId, date: meeting?.meeting_date ?? null, label: mentionLabel(title), title, quote: passage },
+    onPage: item.matter_id === matterId ? `agenda-${itemId}` : link && !link.hidden ? `mention-${itemId}` : null,
+    link: link?.id ?? null,
+  };
+}
+
+/** Adds to each "missing decision" finding the exact entry it would put on the timeline, or why Fix can add none. */
+export async function proposeSteps<T extends PageFlag>(supabase: SupabaseClient, matterId: number, flags: T[]): Promise<T[]> {
+  return Promise.all(flags.map(async (flag) => {
+    if (flag.source !== "investigation" || flag.finding !== "missing_outcome" || flag.key) return flag;
+    try {
+      const { step, onPage } = await citedStep(supabase, matterId, flag.research?.ref ?? "", flag.research?.quote ?? null);
+      return onPage ? { ...flag, noStep: "The cited item is already an entry on this topic's timeline, so there is nothing to add." } : { ...flag, step };
+    } catch (error) {
+      const why = error instanceof Error ? error.message : "the entry could not be worked out";
+      return { ...flag, noStep: why[0].toUpperCase() + why.slice(1) + "." };
+    }
+  }));
+}
+
+/**
+ * Put the entry an editor approved on a topic's timeline: the step an agreed "missing decision" finding says the page
+ * lacks. Only the entry that was shown with the finding is written: if the record now gives another item, title,
+ * date or passage, nothing is added. It is linked as an accepted suggestion is, so it shows as "Discussed in another
+ * item" until an editor files it as the topic's own step; the item stays on the topic that holds it. An item already
+ * on the page is left as it is. Throws, in words for the editor, when nothing can be added.
+ */
+export async function linkCitedStep(supabase: SupabaseClient, matterId: number, ref: string, quote: string | null, userId: string,
+  approved: CitedStep | null | undefined): Promise<{ key: string; title: string; added: boolean }> {
+  if (!approved) throw new Error("no entry was shown for approval with this finding; press Check to investigate again");
+  const { step, onPage, link } = await citedStep(supabase, matterId, ref, quote);
+  if (onPage) return { key: onPage, title: step.title, added: false };
+  if ((["item", "date", "label", "title", "quote"] as const).some((field) => step[field] !== approved[field]))
+    throw new Error("the record now gives a different entry from the one that was approved; press Check to investigate again");
+  // An earlier "no" to this item (removed, or a rejected suggestion) is overtaken by the editor's approval of the
+  // finding that cites it: the latest decision stands, and is recorded on the link like every other.
+  const shown = { hidden: false, quote: step.quote, ...decided(userId, "accepted") };
   const { error } = link
-    ? await supabase.from("matter_links").update(shown).eq("id", link.id)
-    : await supabase.from("matter_links").insert({ matter_id: matterId, kind: "mention", agenda_item_id: itemId, source: "investigation", found_in: "item", ...shown });
+    ? await supabase.from("matter_links").update(shown).eq("id", link)
+    : await supabase.from("matter_links").insert({ matter_id: matterId, kind: "mention", agenda_item_id: step.item, source: "investigation", found_in: "item", ...shown });
   if (error) throw new Error("the entry could not be added");
-  return { key: `mention-${itemId}`, title, added: true };
+  return { key: `mention-${step.item}`, title: step.title, added: true };
 }
 
 /** Hide a topic page from the public (or show it again): staff's call that the page shouldn't exist, like a lone

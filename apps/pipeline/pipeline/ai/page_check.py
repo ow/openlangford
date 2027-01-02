@@ -449,6 +449,13 @@ def main(argv):
     for f in flags:
         print(f"    [{f.get('key') or 'page'}] {f.get('finding')}: {f['reason']}\n      fix: {f.get('fix')}"
               f"{cited(f['research'].get('sources'))}")
+        # The exact timeline entry an editor would be shown to approve, or why Fix could add none.
+        if f.get("step"):
+            step = f["step"]
+            print(f"      entry shown for approval: {step.get('date')} · {step.get('label')} · {step.get('title')} (item {step.get('item')})"
+                  + (f"\n        “{step['quote']}”" if step.get("quote") else ""))
+        elif f.get("noStep"):
+            print(f"      no entry Fix can add: {f['noStep']}")
     apart = [f for f in report.get("findings") or [] if not f.get("flagged")]
     if apart:
         print(f"  found, not proposed for this page ({len(apart)}):")
