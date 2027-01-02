@@ -14,7 +14,8 @@ With --reader-flags its page reader also flags an entry that shares no word with
 did for an unrelated request, so the investigation's record is shown beside that flag instead of as a second one.
 
 For Fix it plays each model the agent asks, again as fixed rules over the seed: the planner (one action for an agreed
-"status out of date" finding, resting on the adopting motion with its result; cannot_fix for anything else), the blind
+"status out of date" finding, resting on the adopting motion with its result; nothing more for a "missing decision"
+finding once the program has put its cited item on the timeline; cannot_fix for anything else), the blind
 citation judge (a motion proves a decision only with its result in the quoted passage), the summary writer, and the
 checks that follow (a reading or adoption is supported only by a carried, dated motion it was given). The edit itself,
 the gates and the refusals are the program's.
@@ -172,6 +173,13 @@ def plan(prompt, action_schema):
                                 "new_text": f"Say where it stands now: {did} on {date.group(1)}. Keep the earlier steps as history.",
                                 "reason": "The status stopped one step short; the record shows Council adopted the bylaw."})
                 continue
+        step = approved and re.match(r"Link (item:(\d+)) and add this timeline step", approved.group(1))
+        if key == "whole page" and step and f"[mention-{step.group(2)}]" in prompt.split("Just added to this page", 1)[-1].split("\n", 1)[0]:
+            # The program put the cited item on the timeline before planning; it is filed under a meeting's bundle
+            # of adoptions, so it stays a linked entry and nothing else is to be done for this problem.
+            actions.append({**blank, "action": "no_change", "key": None,
+                            "reason": f"The record the finding cites ({step.group(1)}) is on the timeline now, as a linked entry."})
+            continue
         actions.append({**blank, "action": "cannot_fix", "key": None if key == "whole page" else key,
                         "reason": "Stand-in: no scripted fix for this problem."})
     return {"actions": actions}
@@ -250,6 +258,14 @@ def answer(payload):
         return "investigator: " + (", ".join(c["name"] for c in reply["calls"]) or f"{len(reply['steps'])} steps, {len(reply['answers'])} answers"), reply
     if fields == {"verdict", "reason"}:
         return "blind check", {"verdict": "states", "reason": "Stand-in: the quote is the motion and its result."}
+    if fields == {"relation", "reason"}:
+        # The blind check of an entry the judge called another subject: it sees the subject and the entry's quoted
+        # words only. Here: unrelated when the quote shares no distinctive word with the page's heading.
+        case = json.loads(prompt)
+        words = {w for w in re.findall(r"[a-z]{4,}|\d{4}", case["subject"].get("heading", "").lower())} - GENERIC
+        quoted = " ".join(r.get("quote", "") for r in case["record"]).lower()
+        relation = "same_subject" if any(w in quoted for w in words) else "unrelated"
+        return "subject check: " + relation, {"relation": relation, "reason": "Stand-in: compared the quoted words with the page's heading."}
     if fields == {"findings"}:
         reply = judge(prompt)
         return f"judge: {len(reply['findings'])} findings", reply

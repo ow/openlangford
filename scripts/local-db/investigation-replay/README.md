@@ -7,7 +7,7 @@ investigation's findings in the review bar runs on one machine with no productio
 | --- | --- |
 | `stack.sh up\|web\|down` | The replay's own local stack and the web app against it. |
 | `seed.sql` | Two invented topics. Every name, number and date is made up. It refuses to load into a database that already holds records. |
-| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. At Fix it also plays the planner, the citation judge, the summary writer and the checks after it, for the Rockland finding only. |
+| `glimmer_stand_in.py` | Answers on Ollama's loopback port (11434) in Ollama's wire format. A fixed program, not a model: it only understands `seed.sql`. It proves the wiring, never Glimmer's judgment. Do not run it on the Studio. It is careless on purpose in one way a real run was: it proposes the bylaw adopted in the next motion as a missing step of this page. With `--reader-flags` its page reader also flags an entry that shares no word with the heading. At Fix it also plays the planner, the citation judge, the summary writer and the checks after it, for the Rockland findings only. |
 | `workers.sh` | The check, investigation and quick consumers against the replay's stack. It never reads the checkout's `.env`. |
 | `supabase/config.toml` | The Supabase CLI project for the replay's stack (`langford-replay`). |
 
@@ -84,17 +84,26 @@ The states below need SQL on the replay's database. Open it with
 
 On the Rockland topic, after Check has returned its finding:
 
-1. The finding is an unrated flag with its suggested fix and the two records it rests on. There is no Fix button yet.
-2. Press the thumbs-up ("Yes, fix it"). That is the approval: the wrench in the toolbar now reads "Fix 1".
-3. Press it. Fix reads the cited records again, plans, has the plan's quote judged blind, rewrites the summary and
-   checks the result. The page then shows the change as tracked text: the badge (Third Reading to Adopted), the
-   summary and the status line. The timeline entry is untouched, and so is every other topic.
+1. Two unrated flags are waiting, both for the whole page and both resting on the same two records: "Status out of
+   date" and "Missing decision" (the adopting item is not on the timeline). Nothing targets the March 1 entry. There
+   is no Fix button yet.
+2. Press the thumbs-up ("Yes, fix it") on each. That is the approval: the wrench in the toolbar reads "Fix 2" (or
+   "Fix 1" if you agree with one).
+3. Press it. Fix reads the cited records again. For the missing decision it links the cited item (item 3802) to the
+   topic; for the status it plans, has the plan's quote judged blind, rewrites the summary and checks the result.
+   The page then shows the changes as tracked text: the badge (Third Reading to Adopted), the summary, the status
+   line, and a new April 19 entry, "Discussed in another item", quoting the adopting motion. The March 1 entry is
+   unchanged, item 3802 stays on its own topic, and no other topic is touched.
 4. The review is left at "fixed" with "Looks good" and "Still needs work". The agent never marks it reviewed.
+
+Agreeing with "Missing decision" alone adds the April 19 entry and leaves the status finding unrated.
 
 With the stand-in, the planner, the citation judge, the summary writer and the checks are fixed rules over this seed
 (see the top of `glimmer_stand_in.py`). They prove that an approved finding travels through the real Fix, its gates
 and its writes, and that a changed record stops it. They say nothing about what the real model would plan. The
-stand-in plans only this finding; for the Harvest finding it answers that it cannot fix it, and Fix changes nothing.
+stand-in plans only these two findings; for the Harvest finding it answers that it cannot fix it, and Fix changes
+nothing. On the Harvest page the stand-in also plays the blind subject check that a "Different subject" finding
+needs: unrelated when the entry's quoted words share no distinctive word with the page's heading.
 
 ## What was and was not run
 

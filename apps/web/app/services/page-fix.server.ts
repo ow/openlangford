@@ -6,7 +6,7 @@ import { checkStructuralPairs, proveAgendaDuplicate, type StructuralQuestion } f
 import { PageMovedError, renderPage } from "../lib/page-render.server";
 import { FLAG_PROBLEM_LABELS, entryLabel, keepStaffRatings, type PageFlag } from "../lib/page-review-types";
 import { judgeTopics, readPage, type TopicVerdict } from "./page-check.server";
-import { INTERACTIVE_JOB_PRIORITY, decideSuggestion, headingChildren, isHeadingOrder, listSuggestions, matterForPath, removableKey, removeEntry, repointMention, setTopicHidden, type Suggestion } from "./page-links.server";
+import { INTERACTIVE_JOB_PRIORITY, decideSuggestion, headingChildren, isHeadingOrder, linkCitedStep, listSuggestions, matterForPath, removableKey, removeEntry, repointMention, setTopicHidden, type Suggestion } from "./page-links.server";
 import { fetchAll, itemRecords, recheckClaims, sentences, topicItemIds, visibleAgendaClaims, visibleBadgeClaim, type Claim } from "./page-verify.server";
 import { bylawRecords } from "./bylaw-records.server";
 import { sourceRecordLines, sourcesFor } from "./sources.server";
@@ -411,8 +411,29 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
         console.error("[page-fix] adding a found entry failed:", error instanceof Error ? error.message : error);
       }
     }
+    // A "missing decision" finding staff agreed with names the record of the step the timeline lacks. Its records
+    // were just proved again, so its item goes on the page now, the same way an agreed suggestion does, and the plan
+    // and the one summary rewrite see it. The flag is fixed by that entry being on the page, not by another flag's fix.
+    const lacksStep = (f: PageFlag) => f.source === "investigation" && f.finding === "missing_outcome" && !f.key;
+    const stepOnPage = new Set<PageFlag>();
+    const stepMissing: string[] = [];
+    const stepsDone: string[] = [];
+    const fromSearch = [...added];
+    for (const flag of agreed.filter(lacksStep)) {
+      try {
+        const step = await linkCitedStep(supabase, matterId, flag.research?.ref ?? "", flag.research?.quote ?? null, requester.id);
+        stepOnPage.add(flag);
+        if (!step.added) continue;
+        added.push({ title: step.title, key: step.key });
+        stepsDone.push(`Added "${step.title}" to the timeline, from the record the finding cites (${flag.research?.ref}).`);
+        await logStaffAction(supabase, { userId: requester.id, role: requester.staffRole, path, action: "agent:link_step",
+          detail: { agenda_item_id: step.key.replace(/^\D+/, ""), ref: String(flag.research?.ref), reason: flag.reason.slice(0, 400) } });
+      } catch (error) {
+        stepMissing.push(`${brief(flag.reason, 160)} (${error instanceof Error ? error.message : "the entry could not be added"}; no entry added)`);
+      }
+    }
     const addedNote = added.length
-      ? `Just added to this page from the search (staff agreed they belong): ${added.map((a) => `${a.key ? `[${a.key}] ` : ""}"${a.title}"`).join("; ")}. `
+      ? `Just added to this page (staff agreed they belong; from the search, or the record an agreed finding cites): ${added.map((a) => `${a.key ? `[${a.key}] ` : ""}"${a.title}"`).join("; ")}. `
         + `If one is really this topic's own step (its adoption, a reading, its decision), file_here so the summary can rely on it.`
       : "";
 
@@ -601,9 +622,9 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     });
     const actionProofs = await checkCitations(proofQuestions, budget);
     const onPage = new Set(page.entries.map((e) => e.key));
-    const done: string[] = added.length
-      ? [`Added ${added.length === 1 ? "the entry" : `${added.length} entries`} the search found: ${added.map((a) => a.title).join("; ")}.`] : [];
-    const left: string[] = [];
+    const done: string[] = [...(fromSearch.length
+      ? [`Added ${fromSearch.length === 1 ? "the entry" : `${fromSearch.length} entries`} the search found: ${fromSearch.map((a) => a.title).join("; ")}.`] : []), ...stepsDone];
+    const left: string[] = [...stepMissing];
     const fixedKeys = new Set<string>();
     const blockedKeys = new Set<string | null>();
     const blockedWhy = new Map<string | null, string>();  // why an entry was left as it was, for the note on the page
@@ -1104,7 +1125,7 @@ export async function fixPage(supabase: SupabaseClient, origin: string, path: st
     // A finding of the investigation is resolved only by a fix staff approved for it, never as a side effect of
     // another flag's fix on the same entry.
     const updated = flags.map((f) => !blockedKeys.has(f.key ?? null) && !(f.source === "investigation" && (f.verdict !== "agree" || unproved.has(f))) &&
-      ((f.key && fixedKeys.has(f.key)) || (!f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || settled(f))
+      ((f.key && fixedKeys.has(f.key)) || (lacksStep(f) ? stepOnPage.has(f) : !f.key && f.verdict === "agree" && summaryNotes.length && !summaryUnfollowed) || (!lacksStep(f) && settled(f)))
       ? { ...f, key: renamed.get(f.key!) ?? f.key, fixed: true } : { ...f, key: renamed.get(f.key!) ?? f.key });
     if (refiles.length) {
       // The pipeline's quick worker re-files these items, rewrites the summaries they leave and join, then finishes the

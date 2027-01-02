@@ -739,13 +739,17 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
                       ? "sources"
                       : "meetings";
         const relation = kind === "item" || kind === "motion" ? "meetings!inner(municipality_id)" : "municipality_id";
+        // A minutes section or a motion belongs to one agenda item: which one decides whether a quote from it is
+        // that timeline entry's own record.
+        const filedUnder = kind === "motion" || kind === "section";
         let scope = db
           .from(table)
-          .select("id," + relation)
+          .select("id," + relation + (filedUnder ? ",agenda_item_id" : ""))
           .eq("id", Number(id))
           .eq(kind === "item" || kind === "motion" ? "meetings.municipality_id" : "municipality_id", municipality);
         if (kind === "source") scope = scope.eq("hidden", false);
-        if (!(await result(scope.maybeSingle())).data) throw new Error("Record outside public civic scope");
+        const inScope = (await result(scope.maybeSingle())).data;
+        if (!inScope) throw new Error("Record outside public civic scope");
         if (kind === "item") {
           const { data: i } = await result(
             db
@@ -839,7 +843,11 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
           };
         }
         text = await readRecord(db, ref);
-        return { tool: name, ...pageText(ref, text, offset) };
+        return {
+          tool: name,
+          ...(filedUnder && inScope.agenda_item_id ? { item: "item:" + inScope.agenda_item_id } : {}),
+          ...pageText(ref, text, offset),
+        };
       }
       throw new Error("Unknown record tool");
     },

@@ -148,6 +148,23 @@ describe("matter tools", () => {
       transcript_window_ref: "transcript:1@20.2-25.4",
     });
   });
+  it("says which agenda item a minutes section or a motion is filed under, so a quote can be tied to one timeline entry", async () => {
+    const text = { section_title: "Public hearing", section_text: "The Mayor opened the hearing.", documents: { title: "Minutes" } };
+    const f = fixture(
+      own,
+      { data: { id: 91, municipality_id: 1, agenda_item_id: 5077 } },
+      { data: { ...text, agenda_item_id: 5077 } },
+      { data: { id: 92, municipality_id: 1, agenda_item_id: null } },
+      { data: { ...text, agenda_item_id: null } },
+      { data: { id: 7, agenda_item_id: 31 } },
+      { data: { text_content: "That Council adopt Bylaw No. 3027.", result: "CARRIED", agenda_item_id: 31, votes: [], meetings: {}, agenda_items: { title: "Bylaws" } } },
+    );
+    const tools = await f.tools();
+    expect(await tools.call("read", { ref: "section:91" })).toMatchObject({ ref: "section:91", item: "item:5077", text: expect.stringContaining("The Mayor opened the hearing.") });
+    expect(await tools.call("read", { ref: "section:92" })).not.toHaveProperty("item");
+    expect(await tools.call("read", { ref: "motion:7" })).toMatchObject({ ref: "motion:7", item: "item:31" });
+    expect(f.requests.filter((r) => r.searchParams.get("select")?.includes("agenda_item_id")).length).toBeGreaterThanOrEqual(3);
+  });
   it("ranks specific record titles ahead of incidental references", () => {
     const hits = [
       { ref: "a", kind: "motion", title: "Other", preview: "Scafe Road mention", date: null },

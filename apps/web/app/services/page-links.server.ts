@@ -220,6 +220,50 @@ export async function decideSuggestion(supabase: SupabaseClient, matterId: numbe
   if (error || !data?.length) throw new Error("Could not save that decision.");
 }
 
+/**
+ * Put the agenda item behind a cited record on a topic's timeline: the step an approved "missing decision" finding
+ * says the page lacks. The record decides the item (the item itself, or the one its motion or minutes section is
+ * filed under); nothing is searched or guessed. It is linked as an accepted suggestion is, an entry an editor
+ * approved, so it shows as "Discussed in another item" until the fix agent or an editor files it as the topic's own
+ * step. An item already on the page is left as it is. Throws, in words for the editor, when there is no item to add.
+ */
+export async function linkCitedStep(supabase: SupabaseClient, matterId: number, ref: string, quote: string | null, userId: string):
+  Promise<{ key: string; title: string; added: boolean }> {
+  const [kind, raw] = ref.split(":");
+  const id = Number(raw);
+  let itemId: number | null = kind === "item" && Number.isSafeInteger(id) && id > 0 ? id : null;
+  if ((kind === "motion" || kind === "section") && Number.isSafeInteger(id) && id > 0) {
+    const { data } = await supabase.from(kind === "motion" ? "motions" : "document_sections").select("agenda_item_id").eq("id", id).maybeSingle();
+    itemId = (data as { agenda_item_id: number | null } | null)?.agenda_item_id ?? null;
+  }
+  if (!itemId) throw new Error("the cited record is not filed under an agenda item, so there is no entry to add");
+  const [{ data: item }, { data: topic }] = await Promise.all([
+    supabase.from("agenda_items").select("id, title, matter_id, meetings(municipality_id)").eq("id", itemId).maybeSingle(),
+    supabase.from("matters").select("municipality_id").eq("id", matterId).maybeSingle(),
+  ]);
+  const meeting = (Array.isArray((item as any)?.meetings) ? (item as any).meetings[0] : (item as any)?.meetings) as { municipality_id: number } | null;
+  if (!item || !topic || meeting?.municipality_id !== topic.municipality_id) throw new Error("the cited agenda item could not be found");
+  const title = String(item.title || "Agenda item").split("\n")[0];
+  if (item.matter_id === matterId) return { key: `agenda-${itemId}`, title, added: false };
+  const { data: link } = await supabase.from("matter_links").select("id, hidden, quote")
+    .eq("matter_id", matterId).eq("agenda_item_id", itemId).eq("kind", "mention").maybeSingle();
+  if (link && !link.hidden) return { key: `mention-${itemId}`, title, added: false };
+  // An earlier "no" to this item (removed, or a rejected suggestion) is overtaken by the editor's approval of the
+  // finding that cites it: the latest decision stands, and is recorded on the link like every other.
+  // The passage shown under the entry is the record's own words: the motion the cited passage holds, or the minutes
+  // passage itself. A passage from the item as the tools print it (with their labels) is not shown to readers.
+  const { data: motions } = await supabase.from("motions").select("text_content").eq("agenda_item_id", itemId);
+  const motion = ((motions || []) as { text_content: string | null }[]).map((m) => (m.text_content || "").trim())
+    .filter((text) => text.length >= 10 && !!quote?.includes(text)).sort((a, b) => b.length - a.length)[0];
+  const passage = motion ?? (kind === "section" ? quote?.slice(0, 600) : null) ?? null;
+  const shown = { hidden: false, quote: link?.quote ?? passage, ...decided(userId, "accepted") };
+  const { error } = link
+    ? await supabase.from("matter_links").update(shown).eq("id", link.id)
+    : await supabase.from("matter_links").insert({ matter_id: matterId, kind: "mention", agenda_item_id: itemId, source: "investigation", found_in: "item", ...shown });
+  if (error) throw new Error("the entry could not be added");
+  return { key: `mention-${itemId}`, title, added: true };
+}
+
 /** Hide a topic page from the public (or show it again): staff's call that the page shouldn't exist, like a lone
  * agenda line with nothing behind it. Lists, links and the sitemap skip it; the page is "not found" for the public. */
 export async function setTopicHidden(supabase: SupabaseClient, matterId: number, hidden: boolean, userId: string) {
