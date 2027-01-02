@@ -257,6 +257,44 @@ describe("matter tools", () => {
     expect(other.rows.map((x: any) => x.ref)).toEqual(["motion:9"]);
     expect(g.requests[1].searchParams.get("text_search")).toBe("plfts(english).2011 Hazel Road");
   });
+  it("takes the bylaw from the word in front of the number, however it is written, and leaves a number on its own as it was", async () => {
+    const meetings = { meeting_date: "2011-03-07" };
+    const rows = { data: [
+      { id: 1, text_content: "That the minutes of February 21, 2011 be adopted.", result: "CARRIED", meetings },
+      { id: 4, text_content: "That Council adopt Bylaw No. 2011.", result: "CARRIED", meetings: { meeting_date: "2022-04-19" } },
+    ], count: 2 };
+    for (const identifier of ["Bylaw 2011", "Bylaw No. 2011", "bylaw no 2011", "Bylaws 2011", "Bylaw #2011", "Bylaw Number 2011"]) {
+      const f = fixture(own, rows);
+      const r: any = await (await f.tools()).call("history", { identifier, kinds: ["motions"] });
+      expect([identifier, r.rows.map((x: any) => x.ref)]).toEqual([identifier, ["motion:4"]]);
+      expect(f.requests[1].searchParams.get("text_search")).toBe("plfts(english).bylaw 2011");
+      expect(r.note).not.toContain("on its own");
+    }
+    // The number on its own is still every record holding it, for whatever else it is wanted for, and says what it is.
+    const f = fixture(own, rows);
+    const bare: any = await (await f.tools()).call("history", { identifier: "2011", kinds: ["motions"] });
+    expect(bare.rows.map((x: any) => x.ref)).toEqual(["motion:1", "motion:4"]);
+    expect(f.requests[1].searchParams.get("text_search")).toBe("plfts(english).2011");
+    expect(bare.note).toContain('A number on its own also matches years, amounts and addresses: for a bylaw ask history for "Bylaw 2011".');
+  });
+  it("pages a bylaw's history from one reading of the records, to its end", async () => {
+    const row = (id: number) => ({ id, text_content: `That Council give Bylaw No. 2011 reading ${id}.`, result: "CARRIED", meetings: { meeting_date: "2022-01-" + String(1 + (id % 28)).padStart(2, "0") } });
+    const f = fixture(own, { data: Array.from({ length: 60 }, (_, i) => row(i + 1)), count: 60 });
+    const tools = await f.tools();
+    const request = { identifier: "Bylaw 2011", kinds: ["motions"] };
+    const seen: string[] = [];
+    let page: any = await tools.call("history", request);
+    expect([page.total, page.next, page.incomplete]).toEqual([60, "25", false]);
+    for (;;) {
+      seen.push(...page.rows.map((x: any) => x.ref));
+      if (!page.next) break;
+      page = await tools.call("history", { ...request, cursor: page.next });
+    }
+    // Three pages, every record once, and the records were asked for once.
+    expect(seen).toHaveLength(60);
+    expect(new Set(seen).size).toBe(60);
+    expect(f.requests.filter((r) => r.pathname.endsWith("/motions"))).toHaveLength(1);
+  });
   it("reads every candidate of a long history, a page at a time, and is incomplete only past its ceiling", async () => {
     const row = (id: number) => ({ id, text_content: id % 100 ? "That Council receive the Bylaw 4411 report of staff." : "That Council adopt Bylaw No. 4410.", result: "CARRIED", meetings: { meeting_date: "2020-01-06" } });
     const rows = Array.from({ length: 450 }, (_, i) => row(i + 1));

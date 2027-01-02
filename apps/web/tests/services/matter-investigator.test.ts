@@ -274,6 +274,31 @@ describe("matter shadow entry point", () => {
     expect(back.result.unmet).toEqual([]);
     expect(back.result.status).toBe("complete");
   });
+  it("asks for a bylaw's history by the bylaw, and does not take the number alone for it", async () => {
+    const bylawPage = { ...page, title: "Penwood rezoning (Bylaw No. 2011)", heading: "Penwood rezoning (Bylaw No. 2011)" };
+    const tools = {
+      call: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic") return { topic: { title: "Penwood rezoning (Bylaw No. 2011)", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1", title: "Bylaw No. 2011 (FIRST READING)" }] };
+        if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        return { rows: [{ ref: "section:8" }] };
+      }),
+    };
+    const first = (identifier: string) => ({ ...blank, status: "continue", identifiers: [{ identifier: "2011", where: "item title" }],
+      calls: [call("history", { identifier: "file Z-10-14" }), call("history", { identifier }), call("meeting_outline", { meeting: "meeting:2" })] });
+    // What the investigator is told: the word and the number together, in the tool's own example and in the advice.
+    const told = await replay([first("Bylaw 2011"), read, close, answer, states, { findings: [] }], { tools }, bylawPage);
+    expect(told.requests[0].system).toContain('history(identifier:"Bylaw 2074" | "TUP 19-0007" | "721 Station")');
+    expect(told.requests[0].system).toContain('For a bylaw, call history with the word and the number together, as in "Bylaw 2074". Never the number alone');
+    expect(told.requests[0].system).not.toContain("number alone.");
+    // The number it noted on its own is kept as this topic's bylaw, and the lookup made for the bylaw settles it.
+    expect(told.result.notes.identifiers.map((i) => i.identifier)).toEqual(["Z-10-14", "Bylaw 2011"]);
+    expect(told.result.unmet).toEqual([]);
+    // Looked up by the digits alone, the bylaw's history is still owed, and the reminder names it as the bylaw.
+    const bare = await replay([first("2011"), read, close, blank, answer, blank, states, { findings: [] }], { tools }, bylawPage);
+    expect(bare.requests[1].prompt).toContain('"History Bylaw 2011"');
+    expect(bare.result.unmet).toEqual(["History Bylaw 2011"]);
+    expect(investigationGaps(bare.result.unmet)).toEqual(["It did not look up every record that names Bylaw 2011."]);
+  });
   it("requires the right entry meeting, complete pagination and a relevant read before accepting a negative search", async () => {
     for (const variant of ["valid", "wrong meeting", "truncated", "unread"]) {
       const tools = {

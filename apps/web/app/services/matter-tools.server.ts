@@ -224,13 +224,15 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
     if (data.length !== 1) throw new Error("Ambiguous or unavailable meeting; look up a meeting ref instead");
     return data[0].id;
   }
+  const histories = new Map<string, Promise<{ totals: Record<string, number>; ordered: RecordHit[] }>>();
   async function search(args: Record<string, unknown>, history = false) {
     const raw = String((history ? args.identifier : args.query) ?? "").trim();
     if (!raw || raw.length > 250) throw new InvalidSearchArguments("Use a specific search of 1–250 characters");
-    const q = history ? raw.replace(/^(bylaw|file|address|name)\s+(?:no\.?\s*)?/i, "") : raw;
+    const q = history ? raw.replace(/^(bylaws?|file|address|name)\s+(?:(?:no|number)\.?\s*|#\s*)?/i, "") : raw;
     // The history of a bylaw named by its number is the records that print that bylaw ("Bylaw No. 2011", "Bylaw
     // Nos. 2010 and 2011"), read by the record rules. The digits alone are not it: 2011 is also a year in every
-    // record of that year, and a history of those would never be read to the end.
+    // record of that year, and a history of those would never be read to the end. So the word decides: "Bylaw 2011"
+    // is the bylaw, and "2011" on its own stays what it always was, every record holding that number.
     const bylaw = history && /^bylaws?\b/i.test(raw) && /^\d{3,}(?:-\d+)?$/.test(q) ? q : null;
     const subset =
       Array.isArray(args.kinds) && args.kinds.length
@@ -255,127 +257,140 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
     const size = filed ? 4 : SIZE;
     const meeting = args.meeting ? await meetingId(args.meeting, args.body) : null;
     const offset = cursor(args.cursor);
-    const hits: RecordHit[] = [];
-    const totals: Record<string, number> = {};
     const cap = filed ? size : 200;
     // A history is every record that names the identifier, so its candidates are read to the end, a page of `cap`
     // at a time, and not cut at the first page. Past this many of one kind it is reported incomplete.
     const ceiling = history ? cap * 10 : cap;
-    await Promise.all(
-      kinds
-        .filter((k) => subset.includes(k[0]))
-        .map(async ([kind, table, fields, col, rel, meetingCol]) => {
-          if (kind === "sources") {
-            if (args.meeting) return;
-            const words = q.match(/[a-z0-9.-]+/gi) ?? [];
-            if (!words.length) return;
-            let query = db
-              .from("sources")
-              .select("id,headline,content_text,quote,happened_on", { count: "exact" })
-              .eq("hidden", false)
-              .eq("municipality_id", municipality);
-            for (const w of words)
-              query = query.or("headline.ilike.*" + w + "*,content_text.ilike.*" + w + "*,quote.ilike.*" + w + "*");
-            if (args.from) query = query.gte("happened_on", date(args.from));
-            if (args.to) query = query.lte("happened_on", date(args.to));
-            const r = await result(query.order("id").range(0, cap - 1));
+    const gather = async () => {
+      const hits: RecordHit[] = [];
+      const totals: Record<string, number> = {};
+      await Promise.all(
+        kinds
+          .filter((k) => subset.includes(k[0]))
+          .map(async ([kind, table, fields, col, rel, meetingCol]) => {
+            if (kind === "sources") {
+              if (args.meeting) return;
+              const words = q.match(/[a-z0-9.-]+/gi) ?? [];
+              if (!words.length) return;
+              let query = db
+                .from("sources")
+                .select("id,headline,content_text,quote,happened_on", { count: "exact" })
+                .eq("hidden", false)
+                .eq("municipality_id", municipality);
+              for (const w of words)
+                query = query.or("headline.ilike.*" + w + "*,content_text.ilike.*" + w + "*,quote.ilike.*" + w + "*");
+              if (args.from) query = query.gte("happened_on", date(args.from));
+              if (args.to) query = query.lte("happened_on", date(args.to));
+              const r = await result(query.order("id").range(0, cap - 1));
+              totals[kind] = r.count ?? r.data.length;
+              hits.push(
+                ...r.data.map((s: any) => ({
+                  ref: "source:" + s.id,
+                  kind,
+                  date: s.happened_on,
+                  title: s.headline,
+                  preview: String(s.quote ?? s.content_text ?? "").slice(0, 500),
+                })),
+              );
+              return;
+            }
+            if (args.meeting && !meetingCol) return;
+            if ((args.from || args.to) && !meetingCol) return;
+            // Built again for each page of candidates: a query builder is not reused.
+            const page = (from: number) => {
+              // Counted once, on the first page.
+              let query: any = db
+                .from(table as string)
+                .select(fields as string, from ? {} : { count: "exact" })
+                .eq(rel ? rel + ".municipality_id" : "municipality_id", municipality);
+              if (kind === "minutes") query = query.ilike("documents.category", "%minut%");
+              if (kind === "reports") query = query.not("documents.category", "ilike", "%minut%");
+              if (meeting) query = query.eq(meetingCol, meeting);
+              if (filed) query = query.in("meeting_id", filed);
+              if (args.from) query = query.gte(rel + ".meeting_date", date(args.from));
+              if (args.to) query = query.lte(rel + ".meeting_date", date(args.to));
+              // Identifier search preserves punctuation; literal ILIKE uses escaped wildcards.
+              const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
+              if (kind === "bylaws") query = /^\d+$/.test(q) ? query.eq("bylaw_number", q) : query.ilike("title", pattern);
+              // A record that prints "Bylaw No. N" holds both words, so asking for both loses none of them.
+              else query = query.textSearch("text_search", bylaw ? "bylaw " + q : q, { type: "plain", config: "english" });
+              return result((kind === "annual_reports" ? query.order("report_id").order("page") : query.order("id")).range(from, from + cap - 1));
+            };
+            const r = await page(0);
             totals[kind] = r.count ?? r.data.length;
-            hits.push(
-              ...r.data.map((s: any) => ({
-                ref: "source:" + s.id,
+            const candidates = [...(r.data as any[])];
+            while (candidates.length < Math.min(totals[kind], ceiling)) {
+              const more = await page(candidates.length);
+              if (!more.data.length) break;
+              candidates.push(...(more.data as any[]));
+            }
+            for (const row of candidates) {
+              const doc = one(row.documents),
+                m = one(doc?.meetings ?? row.meetings);
+              const report = one(row.public_reports);
+              const value = String(row[col] ?? "");
+              // Exact numeric/file boundaries for identifier matches within a record.
+              if (
+                history &&
+                (bylaw
+                  ? kind !== "bylaws" && !bylawNumbers([row.section_title, row.title, value].join(" ")).numbers.has(bylaw)
+                  : !new RegExp(
+                      "(^|[^a-z0-9])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+") + "($|[^a-z0-9])",
+                      "i",
+                    ).test([row.section_title, row.title, value, row.bylaw_number].join(" ")))
+              )
+                continue;
+              const at = Math.max(0, value.toLowerCase().indexOf(q.toLowerCase()) - 100);
+              const ref =
+                kind === "minutes" || kind === "reports"
+                  ? "section:" + row.id
+                  : kind === "motions"
+                    ? "motion:" + row.id
+                    : kind === "items"
+                      ? "item:" + row.id
+                      : kind === "transcript"
+                        ? "transcript:" + row.meeting_id + ":" + row.start_time
+                        : kind === "annual_reports"
+                          ? "report:" + row.report_id + ":" + row.page
+                          : "bylaw:" + row.id;
+              hits.push({
+                ref,
                 kind,
-                date: s.happened_on,
-                title: s.headline,
-                preview: String(s.quote ?? s.content_text ?? "").slice(0, 500),
-              })),
-            );
-            return;
-          }
-          if (args.meeting && !meetingCol) return;
-          if ((args.from || args.to) && !meetingCol) return;
-          // Built again for each page of candidates: a query builder is not reused.
-          const page = (from: number) => {
-            // Counted once, on the first page.
-            let query: any = db
-              .from(table as string)
-              .select(fields as string, from ? {} : { count: "exact" })
-              .eq(rel ? rel + ".municipality_id" : "municipality_id", municipality);
-            if (kind === "minutes") query = query.ilike("documents.category", "%minut%");
-            if (kind === "reports") query = query.not("documents.category", "ilike", "%minut%");
-            if (meeting) query = query.eq(meetingCol, meeting);
-            if (filed) query = query.in("meeting_id", filed);
-            if (args.from) query = query.gte(rel + ".meeting_date", date(args.from));
-            if (args.to) query = query.lte(rel + ".meeting_date", date(args.to));
-            // Identifier search preserves punctuation; literal ILIKE uses escaped wildcards.
-            const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
-            if (kind === "bylaws") query = /^\d+$/.test(q) ? query.eq("bylaw_number", q) : query.ilike("title", pattern);
-            // A record that prints "Bylaw No. N" holds both words, so asking for both loses none of them.
-            else query = query.textSearch("text_search", bylaw ? "bylaw " + q : q, { type: "plain", config: "english" });
-            return result((kind === "annual_reports" ? query.order("report_id").order("page") : query.order("id")).range(from, from + cap - 1));
-          };
-          const r = await page(0);
-          totals[kind] = r.count ?? r.data.length;
-          const candidates = [...(r.data as any[])];
-          while (candidates.length < Math.min(totals[kind], ceiling)) {
-            const more = await page(candidates.length);
-            if (!more.data.length) break;
-            candidates.push(...(more.data as any[]));
-          }
-          for (const row of candidates) {
-            const doc = one(row.documents),
-              m = one(doc?.meetings ?? row.meetings);
-            const report = one(row.public_reports);
-            const value = String(row[col] ?? "");
-            // Exact numeric/file boundaries for identifier matches within a record.
-            if (
-              history &&
-              (bylaw
-                ? kind !== "bylaws" && !bylawNumbers([row.section_title, row.title, value].join(" ")).numbers.has(bylaw)
-                : !new RegExp(
-                    "(^|[^a-z0-9])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+") + "($|[^a-z0-9])",
-                    "i",
-                  ).test([row.section_title, row.title, value, row.bylaw_number].join(" ")))
-            )
-              continue;
-            const at = Math.max(0, value.toLowerCase().indexOf(q.toLowerCase()) - 100);
-            const ref =
-              kind === "minutes" || kind === "reports"
-                ? "section:" + row.id
-                : kind === "motions"
-                  ? "motion:" + row.id
-                  : kind === "items"
-                    ? "item:" + row.id
-                    : kind === "transcript"
-                      ? "transcript:" + row.meeting_id + ":" + row.start_time
-                      : kind === "annual_reports"
-                        ? "report:" + row.report_id + ":" + row.page
-                        : "bylaw:" + row.id;
-            hits.push({
-              ref,
-              kind,
-              date: m?.meeting_date ?? (report?.year ? String(report.year) : null),
-              title: row.title ?? row.section_title ?? doc?.title ?? report?.title ?? row.result ?? kind,
-              preview: value.slice(at, at + (history ? 500 : 240)),
-              ...(history && args.includeMotionText === true && kind === "motions"
-                ? { motionText: value, result: row.result }
-                : {}),
-              ...(doc?.id ? { document_ref: "document:" + doc.id } : {}),
-              ...{
-                meeting: row.meeting_id
-                  ? "meeting:" + row.meeting_id
-                  : doc?.meeting_id
-                    ? "meeting:" + doc.meeting_id
-                    : null,
-                topic: row.matter_id ? "topic:" + row.matter_id : null,
-                item: row.agenda_item_id ? "item:" + row.agenda_item_id : null,
-              },
-            });
-          }
-        }),
-    );
-    const ordered = history
-      ? hits.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref))
-      : rankRecordHits(hits, q);
+                date: m?.meeting_date ?? (report?.year ? String(report.year) : null),
+                title: row.title ?? row.section_title ?? doc?.title ?? report?.title ?? row.result ?? kind,
+                preview: value.slice(at, at + (history ? 500 : 240)),
+                ...(history && args.includeMotionText === true && kind === "motions"
+                  ? { motionText: value, result: row.result }
+                  : {}),
+                ...(doc?.id ? { document_ref: "document:" + doc.id } : {}),
+                ...{
+                  meeting: row.meeting_id
+                    ? "meeting:" + row.meeting_id
+                    : doc?.meeting_id
+                      ? "meeting:" + doc.meeting_id
+                      : null,
+                  topic: row.matter_id ? "topic:" + row.matter_id : null,
+                  item: row.agenda_item_id ? "item:" + row.agenda_item_id : null,
+                },
+              });
+            }
+          }),
+      );
+      return {
+        totals,
+        ordered: history
+          ? hits.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.ref.localeCompare(b.ref))
+          : rankRecordHits(hits, q),
+      };
+    };
+    // A history is read once and then paged: a later page is cut from the same list, not gathered again.
+    const listed = history ? JSON.stringify([raw, subset, meeting, args.from ?? null, args.to ?? null, args.includeMotionText === true]) : null;
+    if (listed && !histories.has(listed)) {
+      const work = gather();
+      histories.set(listed, work);
+      work.catch(() => histories.delete(listed));
+    }
+    const { ordered, totals } = await (listed ? histories.get(listed)! : gather());
     return {
       rows: ordered.slice(offset, offset + size),
       ...meta(offset, size, ordered.length),
@@ -385,7 +400,8 @@ export async function createMatterTools(db: SupabaseClient, matterId: number) {
       note: filed
         ? "Transcript leads in linked meetings only; read the discussion before drawing conclusions. Speaker names are automatic, not proof of identity."
         : history
-          ? "Totals are server candidates; every candidate was read for the identifier, up to 2,000 of one kind. Narrow by meeting or date if incomplete. Matches are leads, not established identity."
+          ? "Totals are server candidates; every candidate was read for the identifier, up to 2,000 of one kind. Narrow by meeting or date if incomplete. Matches are leads, not established identity." +
+            (/^\d+$/.test(raw) ? ` A number on its own also matches years, amounts and addresses: for a bylaw ask history for "Bylaw ${raw}".` : "")
           : "Totals are server candidates; ranking applies to up to 200 candidates per kind. Narrow by meeting/date/identifier if incomplete. Matches are leads, not established identity.",
     };
   }

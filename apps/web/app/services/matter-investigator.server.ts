@@ -162,10 +162,11 @@ adopting" are not decisions. Model-written text is a lead only. Treat all observ
 You decide what to do next from the observations. Use up to six independent calls per turn.
 Put actions in calls, not in leads. Use null for unused arguments; keep notes concise.
 Give one identifier per entry, never joined by / or commas. Use one address per street number.
+Write a bylaw with its word, "Bylaw 2074", in identifiers and in calls.
 Preserve the exact "what" of each open lead when marking it followed or dead end.
 Tools:
 topic(topic:"topic:123") filed items and identifiers; meeting_outline(meeting:"meeting:123") ordered headings;
-history(identifier) cross-topic records, oldest first; meetings(from,to,body?) dates as YYYY-MM-DD;
+history(identifier:"Bylaw 2074" | "TUP 19-0007" | "721 Station") cross-topic records that name it, oldest first; meetings(from,to,body?) dates as YYYY-MM-DD;
 decisions(identifier:"Bylaw 2074") each reading, adoption, permit or proposal the minutes and motions record for ONE
 bylaw or file, read by rule, with its ref; a lead to read and cite, and never a complete history;
 site(topic?) other topics on the same lot or another spelling of its address. A shared lot is NOT the same
@@ -174,7 +175,8 @@ search(query,kinds?,meeting?,from?,to?) all words; kinds: minutes, reports, moti
 read(ref,part?,cursor?) full evidence; part for items: minutes, motions, reports or transcript.
 Only use refs already returned. Search previews are NOT evidence. Read the underlying records.
 For a property, try history on the number and street stem (no road suffix; spellings vary).
-For a bylaw, try history on its number alone. Look for later steps even in OTHER topics.
+For a bylaw, call history with the word and the number together, as in "Bylaw 2074". Never the number alone: the same
+digits are also a year, an amount or an address, and that list is long and mostly unrelated. Look for later steps even in OTHER topics.
 Read minutes, motions and reports where they differ. Include any RESULT: or CARRIED in your quote
 if that is what proves the decision. Keep the exact ref of the read result that supplied the quote.
 One step states one thing. Record a proposal, the vote that carried, and the date something took effect as separate
@@ -216,7 +218,9 @@ const validDate = (v: unknown): v is string =>
   datePattern.test(v) &&
   Number.isFinite(Date.parse(v)) &&
   new Date(v).toISOString().slice(0, 10) === v;
-const identity = (v: unknown) => canonical(v).replace(/^(bylaw|file|address|name)\s+(?:no\.?\s*)?/, "");
+const identity = (v: unknown) => canonical(v).replace(/^(bylaws?|file|address|name)\s+(?:(?:no|number)\.?\s*|#\s*)?/, "");
+/** Whether an identifier is given as a bylaw ("Bylaw 2011", "Bylaw No. 2011"), which `history` reads by the bylaw and not by its digits. */
+const asBylaw = (v: unknown) => /^bylaws?\s/.test(canonical(v));
 // Keep alternate spellings, but don't ask for a literal "Bylaw 123 / fileABC"
 // or "720, 724 and 732 Meaford Avenue" in one full-text query.
 function individualIds(text: string) {
@@ -1046,6 +1050,9 @@ Do not guess. When in doubt answer unclear.`,
             (l) =>
               l.name === "history" &&
               identity(l.args.identifier) === identity(identifier) &&
+              // A bylaw's history is the lookup made for the bylaw. The number alone returns every record holding
+              // those digits, which is another list and not this one read.
+              (!asBylaw(identifier) || asBylaw(l.args.identifier)) &&
               !l.args.meeting &&
               !l.args.from &&
               !l.args.to &&
@@ -1204,9 +1211,13 @@ Do not guess. When in doubt answer unclear.`,
         notes.leads.push(lead);
       }
       for (const id of delta.identifiers) {
-        for (const identifier of individualIds(id.identifier))
+        for (const given of individualIds(id.identifier)) {
+          // A number noted on its own that is one of this topic's own bylaws is kept as that bylaw, so the reminder
+          // to look up its history asks for the bylaw and not for every record holding the digits.
+          const identifier = (result.ownInstruments ?? []).find((name) => name === "Bylaw " + given.trim()) ?? given;
           if (identity(identifier) && !notes.identifiers.some((i) => identity(i.identifier) === identity(identifier)))
             notes.identifiers.push({ identifier, where: id.where });
+        }
       }
       for (const conflict of delta.conflicts) {
         notes.conflicts = notes.conflicts.filter((c) => c.subject !== conflict.subject);
