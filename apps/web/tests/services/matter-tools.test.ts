@@ -190,6 +190,46 @@ describe("matter tools", () => {
     expect(f.requests[1].searchParams.get("text_search")).toContain("2194");
     expect(f.requests[1].searchParams.has("matter_id")).toBe(false);
   });
+  it("reads a bylaw's history as the records that name the bylaw, not every record with the same digits", async () => {
+    const meetings = { meeting_date: "2011-03-07" };
+    const f = fixture(own, {
+      data: [
+        { id: 1, text_content: "That the minutes of February 21, 2011 be adopted.", result: "CARRIED", meetings },
+        { id: 2, text_content: "That Council approve $2011 for the Bylaw Enforcement vehicle.", result: "CARRIED", meetings },
+        { id: 3, text_content: "That Council adopt Bylaw Nos. 2010 and 2011.", result: "CARRIED", meetings: { meeting_date: "2022-04-19" } },
+        { id: 4, text_content: "That Council adopt Bylaw No. 2011.", result: "CARRIED", meetings: { meeting_date: "2022-04-19" } },
+        { id: 5, text_content: "That Council give first reading to Bylaw No. 20110.", result: "CARRIED", meetings },
+        // A bylaw cited with its year is that bylaw, not the one numbered like the year.
+        { id: 6, text_content: "That Council adopt Zoning Bylaw No. 300, Amendment No. 5, 2011.", result: "CARRIED", meetings },
+      ],
+      count: 6,
+    });
+    const r: any = await (await f.tools()).call("history", { identifier: "Bylaw 2011", kinds: ["motions"] });
+    expect(r.rows.map((x: any) => x.ref)).toEqual(["motion:3", "motion:4"]);
+    // Both words go to the database, so the year's own records are not among the candidates to begin with.
+    expect(f.requests[1].searchParams.get("text_search")).toBe("plfts(english).bylaw 2011");
+    // An address or a file is matched as before, on its own words.
+    const g = fixture(own, { data: [{ id: 9, text_content: "That Council approve the permit for 2011 Hazel Road.", result: "CARRIED", meetings }], count: 1 });
+    const other: any = await (await g.tools()).call("history", { identifier: "address 2011 Hazel Road", kinds: ["motions"] });
+    expect(other.rows.map((x: any) => x.ref)).toEqual(["motion:9"]);
+    expect(g.requests[1].searchParams.get("text_search")).toBe("plfts(english).2011 Hazel Road");
+  });
+  it("reads every candidate of a long history, a page at a time, and is incomplete only past its ceiling", async () => {
+    const row = (id: number) => ({ id, text_content: id % 100 ? "That Council receive the Bylaw 4411 report of staff." : "That Council adopt Bylaw No. 4410.", result: "CARRIED", meetings: { meeting_date: "2020-01-06" } });
+    const rows = Array.from({ length: 450 }, (_, i) => row(i + 1));
+    const f = fixture(own, { data: rows.slice(0, 200), count: 450 }, { data: rows.slice(200, 400), count: 450 }, { data: rows.slice(400), count: 450 });
+    const r: any = await (await f.tools()).call("history", { identifier: "Bylaw 4410", kinds: ["motions"] });
+    // The four adoptions are found wherever they fall among the 450 candidates, and nothing is left unread.
+    expect(r.rows.map((x: any) => x.ref)).toEqual(["motion:100", "motion:200", "motion:300", "motion:400"]);
+    expect(r.incomplete).toBe(false);
+    expect(r.next).toBeNull();
+    expect(f.requests.slice(1).map((u) => [u.searchParams.get("offset"), u.searchParams.get("limit")])).toEqual([["0", "200"], ["200", "200"], ["400", "200"]]);
+    // More candidates than it will read: it says so.
+    const many = Array.from({ length: 10 }, (_, page) => ({ data: Array.from({ length: 200 }, (_, i) => row(page * 200 + i + 1)), count: 2300 }));
+    const capped: any = await (await fixture(own, ...many).tools()).call("history", { identifier: "Bylaw 4410", kinds: ["motions"] });
+    expect(capped.incomplete).toBe(true);
+    expect(capped.total).toBe(20);
+  });
   it("rejects malformed or non-civic ref before reading", async () => {
     const f = fixture(own);
     const tools = await f.tools();

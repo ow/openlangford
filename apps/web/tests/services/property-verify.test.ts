@@ -67,7 +67,8 @@ function fakeSupabase(tables: Record<string, Row[]>, fails?: (table: string, fie
         is: (col: string, val: unknown) => keep((r) => at(r, col) === val),
         not: (col: string, _op: string, val: unknown) => keep((r) => at(r, col) !== val),
         ilike: (col: string, pattern: string) => keep((r) => like(pattern).test(String(at(r, col) ?? ""))),
-        textSearch: (_col: string, term: string) => keep((r) => `${r.text_content ?? ""} ${r.section_text ?? ""}`.toLowerCase().includes(term.toLowerCase())),
+        // Plain full-text search: every word of the term, in any order.
+        textSearch: (_col: string, term: string) => keep((r) => term.toLowerCase().split(/\s+/).every((word) => `${r.text_content ?? ""} ${r.section_text ?? ""}`.toLowerCase().includes(word))),
         // "a.ilike."%x%",b.in.(1,2)": any of the listed conditions.
         or: (filters: string) => {
           const tests = [...filters.matchAll(/(\w+)\.(ilike|eq|in)\.(?:"([^"]*)"|\(([^)]*)\)|([^,]+))/g)].map((m) => (r: Row) =>

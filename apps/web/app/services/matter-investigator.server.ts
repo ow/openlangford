@@ -188,6 +188,8 @@ their ids with your source ranking. Finish only after following or closing all l
 meeting's outline, and checking history for every identifier. If the last step is not final and history
 leads nowhere, list meetings and search the following twelve months. Do not infer missing outcomes.
 Only after QUESTIONS arrive, answer each key (page plus each timeline entry), citing step ids or reporting not found with where you looked.
+An entry's record is the ref to read for what that entry says. Answer an entry from a step you recorded from its own
+record, not from another item's; when outstanding lists an entry, read its record first.
 When an entry's own record is about a different request, applicant, property or decision than this subject, record what
 that record says as a step and cite it in that entry's answer. Do not leave it out: the judge decides whether it belongs.
 For "not found", after QUESTIONS call search with a distinctive phrase, figure or identifier from that
@@ -364,6 +366,8 @@ const entryRecord = (key: string) => {
   const id = key.match(/^(?:agenda|mention|item|background)-(\d+)$/)?.[1];
   return id ? "item:" + id : null;
 };
+/** The record an entry of the page rests on: its agenda item, or the topic a related card is about. */
+const recordOf = (key: string) => entryRecord(key) ?? (/^related-\d+$/.test(key) ? "topic:" + key.slice(8) : null);
 const subjectProof = (key: string) => "subject:" + key;
 const sameRecord = (a: Evidence, b: Evidence) => a.ref === b.ref && canonical(a.quote) === canonical(b.quote);
 const short = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text);
@@ -452,8 +456,10 @@ const GAPS: [RegExp, (n: number, first: string) => string][] = [
   [/^(?:meetings|search) from /, (_n, first) => `It did not check the year after the last recorded step for a later decision (${first}).`],
   [/^Answer keeps only its verified steps|^Finding keeps only its verified citations|^Unverified citation: /, (n) =>
     `${n === 1 ? "One cited passage" : `${n} cited passages`} did not prove what was claimed and ${n === 1 ? "was" : "were"} left out.`],
+  [/^Answer (?:mention|background|related)-\d+: /, (n) => `${n === 1 ? "One context entry (a mention in another item, or a related topic) was" : `${n} context entries (mentions in other items, or related topics) were`} not checked against ${n === 1 ? "its" : "their"} own record${n === 1 ? "" : "s"}.`],
   [/^Answer \S+: not answered/, (n) => `${n === 1 ? "One statement" : `${n} statements`} on the page ${n === 1 ? "was" : "were"} not answered before it stopped.`],
   [/^Answer \S+: not found/, (n) => `For ${n === 1 ? "one statement" : `${n} statements`} on the page it found no record, and made no search that covers ${n === 1 ? "it" : "them"}.`],
+  [/^Answer \S+: cites no record of this entry's own/, (n) => `${n === 1 ? "One timeline entry was" : `${n} timeline entries were`} answered from a record that is not ${n === 1 ? "its" : "their"} own.`],
   [/^Answer \S+: (?:no step cited|cites a step)/, (n) => `${n === 1 ? "One statement" : `${n} statements`} on the page ${n === 1 ? "was" : "were"} answered without a record it had read and quoted.`],
   [/^Answer /, (n) => `${n === 1 ? "One statement" : `${n} statements`} on the page ${n === 1 ? "was" : "were"} neither matched to a record nor searched for.`],
   [/^Unverified (?:condition|assertion): /, (n) => `Part of ${n === 1 ? "a cited decision" : `${n} cited decisions`} (a condition, or a second bylaw in the same motion) is not proved by the passage quoted.`],
@@ -703,9 +709,15 @@ export async function investigateMatter(
       badge: page.matterBadge,
       text: page.body,
     },
-    ...page.entries,
+    // The record each entry rests on: its agenda item, or the related topic a card is about. Without it the
+    // investigator has only the entry's key to guess from, and leaves the entry unanswered.
+    ...page.entries.map((e) => {
+      const record = recordOf(e.key);
+      return record ? { ...e, record } : e;
+    }),
   ];
-  const known = new Set([`topic:${matterId}`]);
+  // The page's own entries are records the investigator may read, whether or not a lookup has returned them yet.
+  const known = new Set([`topic:${matterId}`, ...page.entries.flatMap((e) => recordOf(e.key) ?? [])]);
   const headers = new Map<string, Record<string, unknown>>();
   const passages = new Map<string, Record<string, unknown>[]>();
   const lines = lineIndex();
@@ -962,6 +974,24 @@ Do not guess. When in doubt answer unclear.`,
         })());
       return askedWords.get(decision.id)!;
     };
+    // Which agenda item each kept step's quote is proved to be under (itemOf), looked up once a step is kept.
+    const placed = new Map<string, string | null>();
+    const meetingOf = (ref: string) => {
+      const meeting = passages.get(ref)?.find((r) => r.meeting)?.meeting ?? headers.get(ref)?.meeting ?? entryMeetings[ref];
+      return meeting ? String(meeting) : null;
+    };
+    /**
+     * Whether a step is from the record of the entry whose agenda item is `record`: the item itself, a motion or
+     * minutes passage proved to be under it, or a record of that item's meeting that could not be placed under any
+     * one item. A record proved to be another item's is not this entry's, whatever meeting it is from.
+     */
+    const ownRecord = (step: z.infer<typeof Step>, record: string) => {
+      if (step.ref === record) return true;
+      const item = placed.get(step.id + "\n" + step.ref + "\n" + step.quote);
+      if (item) return item === record;
+      const at = meetingOf(record);
+      return !!at && meetingOf(step.ref) === at;
+    };
     const rejectedSteps = new Map<string, string>();
     const conditionLead = (id: string) => `Condition on ${id}: `;
     const narrowed = (step: z.infer<typeof Step>) => {
@@ -1049,14 +1079,21 @@ Do not guess. When in doubt answer unclear.`,
       if (second)
         for (const { key } of questions) {
           const answer = notes.answers.find((a) => a.key === key);
+          const record = entryRecord(key);
           // Said with the reason, so the investigator is told what the answer still needs and the editor why it is open.
           const why = !answer
-            ? "not answered"
+            ? "not answered" + (recordOf(key) ? ` (its record is ${recordOf(key)})` : "")
             : answer.verdict === "not found"
               ? researchedAbsence(answer) ? null : "not found, without a search after QUESTIONS that covers it and is copied into looked"
               : !answer.steps.length
                 ? "no step cited"
-                : answer.steps.some((id) => !notes.steps.some((s) => s.id === id)) ? "cites a step that was not kept" : null;
+                : answer.steps.some((id) => !notes.steps.some((s) => s.id === id))
+                  ? "cites a step that was not kept"
+                  // What a timeline entry says is answered from that entry's own record. A step from elsewhere,
+                  // cited to close the question, does not answer it.
+                  : record && !answer.steps.some((id) => ownRecord(notes.steps.find((s) => s.id === id)!, record))
+                    ? `cites no record of this entry's own: read ${record} and cite what it says`
+                    : null;
           if (why) todo.push(`Answer ${key}: ${why}`);
         }
       return [...new Set(todo)];
@@ -1167,6 +1204,10 @@ Do not guess. When in doubt answer unclear.`,
           notes.answers = notes.answers.filter((a) => a.key !== answer.key);
           notes.answers.push(answer);
         }
+      for (const step of notes.steps) {
+        const key = step.id + "\n" + step.ref + "\n" + step.quote;
+        if (!placed.has(key)) placed.set(key, await itemOf(step));
+      }
       if (delta.calls.length) await yieldIfNeeded();
       const observations = await Promise.all(
         delta.calls.map((c) =>

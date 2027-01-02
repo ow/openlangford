@@ -164,32 +164,87 @@ describe("matter shadow entry point", () => {
     const entries = [
       { key: "agenda-1", text: "Penwood registration" },
       { key: "agenda-2", text: "Penwood approval" },
+      { key: "mention-7", text: "Discussed in another item: Harbour Road paving" },
     ];
+    // Items 1 and 2 are this topic's, at the meeting whose minutes are section 8. Item 7 is another meeting's.
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic")
+          return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }, { meeting: "meeting:2", ref: "item:2" }], links: [{ ref: "item:7" }] };
+        if (name === "read")
+          return args.ref === "item:7"
+            ? { ref: args.ref, meeting: "meeting:5", text: "Council April 8, 2022. Harbour Road. Approved with conditions. Registration." }
+            : { ref: args.ref, meeting: "meeting:2", text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        if (name === "cited_item") return { item: String(args.ref).startsWith("item:") ? args.ref : null };
+        return { rows: [{ ref: "section:8" }] };
+      },
+    };
     const says = (...keys: string[]) => ({
       ...blank,
-      answers: keys.map((key) => ({ key, verdict: "stated differently", steps: ["s1"], looked: "" })),
+      answers: keys.map((key) => ({ key, verdict: "stated", steps: [key === "mention-7" ? "s7" : "s1"], looked: "" })),
     });
-    // It stops three times with statements open. Each stop leaves fewer, so it is asked again and ends complete.
+    const paving = { ...step, id: "s7", ref: "item:7", date: "2022-04-08" };
+    // It stops four times with statements open. Each stop leaves fewer, so it is asked again and ends complete.
     const whole = await replay(
-      [discovery, read, close, blank, says("page"), says("agenda-1"), says("agenda-2"), states, { findings: [] }],
-      {},
+      [discovery, read, close, blank, says("page"), says("agenda-1"), says("agenda-2"),
+        { ...blank, status: "continue", calls: [call("read", { ref: "item:7" })] }, { ...blank, steps: [paving], ...{ answers: says("mention-7").answers } },
+        states, states, { findings: [] }],
+      { tools },
       { ...page, entries },
     );
     expect(whole.result.status).toBe("complete");
-    expect(whole.requests[5].prompt).toContain('"outstanding":["Answer agenda-1: not answered","Answer agenda-2: not answered"]');
+    // Each entry is put with the record it rests on, and what is open is named with what it still needs.
+    expect(whole.requests[4].prompt).toContain('{"key":"mention-7","text":"Discussed in another item: Harbour Road paving","record":"item:7"}');
+    expect(whole.requests[5].prompt).toContain('"outstanding":["Answer agenda-1: not answered (its record is item:1)","Answer agenda-2: not answered (its record is item:2)","Answer mention-7: not answered (its record is item:7)"]');
+    // An entry answered from another item's record is not answered: citing any step does not close the question.
+    const borrowed = await replay(
+      [discovery, read, close, blank, says("page", "agenda-1", "agenda-2"), { ...blank, status: "continue", calls: [call("read", { ref: "item:7" })] },
+        { ...blank, steps: [paving], answers: [{ key: "mention-7", verdict: "stated", steps: ["s1"], looked: "" }, { key: "agenda-2", verdict: "stated", steps: ["s7"], looked: "" }] },
+        states, states, { findings: [] }],
+      { tools },
+      { ...page, entries },
+    );
+    expect(borrowed.result.status).toBe("incomplete");
+    expect(borrowed.result.unmet).toEqual([
+      "Answer agenda-2: cites no record of this entry's own: read item:2 and cite what it says",
+      "Answer mention-7: cites no record of this entry's own: read item:7 and cite what it says",
+    ]);
+    expect(investigationGaps(borrowed.result.unmet)).toEqual([
+      "One context entry (a mention in another item, or a related topic) was not checked against its own record.",
+      "One timeline entry was answered from a record that is not its own.",
+    ]);
     // Stopping twice with the same statements open ends the run, and each is named with its reason.
     const stuck = await replay(
       [discovery, read, close, blank, says("page"), { ...blank, answers: [{ key: "agenda-1", verdict: "stated", steps: [], looked: "" }] },
         states, { findings: [] }],
-      {},
-      { ...page, entries },
+      { tools },
+      { ...page, entries: entries.slice(0, 2) },
     );
     expect(stuck.result.status).toBe("incomplete");
-    expect(stuck.result.unmet).toEqual(["Answer agenda-1: no step cited", "Answer agenda-2: not answered"]);
+    expect(stuck.result.unmet).toEqual(["Answer agenda-1: no step cited", "Answer agenda-2: not answered (its record is item:2)"]);
     expect(investigationGaps(stuck.result.unmet)).toEqual([
       "One statement on the page was not answered before it stopped.",
       "One statement on the page was answered without a record it had read and quoted.",
     ]);
+  });
+  it("counts a paged lookup as unread until its last page is fetched, and not after", async () => {
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic") return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+        if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        if (name === "history") return { rows: [{ ref: "section:8" }], next: args.cursor === "50" ? null : args.cursor === "25" ? "50" : "25" };
+        return { rows: [{ ref: "section:8" }] };
+      },
+    };
+    const more = (cursor: string) => ({ ...blank, status: "continue", calls: [call("history", { identifier: "file Z-10-14", cursor })] });
+    // It reads one further page and stops: the page after that is still unread, and the run says so.
+    const partial = await replay([discovery, read, more("25"), close, blank, answer, blank, states, { findings: [] }], { tools });
+    expect(partial.result.unmet).toEqual(["Continue history for file Z-10-14 at cursor 50"]);
+    expect(investigationGaps(partial.result.unmet)).toEqual(["One search returned more results than it read."]);
+    // Read to the last page, nothing is left over from the earlier pages.
+    const whole = await replay([discovery, read, more("25"), more("50"), close, answer, states, { findings: [] }], { tools });
+    expect(whole.result.unmet).toEqual([]);
+    expect(whole.result.status).toBe("complete");
   });
   it("requires the right entry meeting, complete pagination and a relevant read before accepting a negative search", async () => {
     for (const variant of ["valid", "wrong meeting", "truncated", "unread"]) {
@@ -1181,7 +1236,8 @@ describe("the handoff to the review toolbar", () => {
     const judge = { findings: [staleStatus.findings[0], timelineStep, neighbour("related-1076"), neighbour("mention-5078")] };
     const { result } = await scripted(turns(), judge, tools, lots);
     expect(result.status).toBe("incomplete");
-    expect(result.unmet).toEqual(["Follow or close: " + lead.what]);
+    // The mention was "answered" with the neighbouring bylaw's adoption, which is item 3803's record and not its own.
+    expect(result.unmet).toEqual(["Follow or close: " + lead.what, "Answer mention-5078: cites no record of this entry's own: read item:5078 and cite what it says"]);
     expect(result.ownInstruments).toEqual(["Bylaw 3011"]);
     // Both proposals for this page survive the open lead, each resting on the adoption in item 3802.
     const flags = investigationToFlags(result, lots);
@@ -1497,6 +1553,8 @@ describe("the handoff to the review toolbar", () => {
       { ...blank, answers: [{ key: "page", verdict: "stated", steps: ["a1"], looked: "" }, { key: "agenda-32", verdict: "stated", steps: ["a1"], looked: "" },
         { key: "agenda-31", verdict: "stated", steps: ["h1"], looked: "" },
         { key: "mention-5077", verdict: "stated", steps: mention, looked: "" }] },
+      // Told that an entry's answer rests on another item's record, it has nothing to add.
+      blank,
     ];
     const remove = (citations: string[]) => ({ findings: [{ key: "mention-5077", kind: "different_subject", citations,
       detail: "This entry is about Bylaw No. 3011, not the townhouses." }] });
@@ -1505,7 +1563,11 @@ describe("the handoff to the review toolbar", () => {
     it("is not removed on the strength of a record that is not its own", async () => {
       const { result, requests } = await scripted(turns(["h2"]), remove(["h2"]), tools("item:31"), townhouses);
       expect(result.findings).toEqual([]);
-      expect(result.unmet).toEqual(["Judge lacks verified support: different_subject mention-5077"]);
+      // The entry's question stays open as well: the hearing, proved to be item 31's, says nothing of item 5077.
+      expect(result.unmet).toEqual(["Answer mention-5077: cites no record of this entry's own: read item:5077 and cite what it says",
+        "Judge lacks verified support: different_subject mention-5077"]);
+      expect(investigationGaps(result.unmet)).toEqual(["One context entry (a mention in another item, or a related topic) was not checked against its own record.",
+        "One possible problem was dropped because the evidence did not hold."]);
       expect(result.verification).toContainEqual({ id: "subject:mention-5077", verdict: "does_not_state", reason: "A cited passage is not from this entry's own record." });
       expect(subjectChecks(requests)).toHaveLength(0);
       expect(investigationToFlags(result, townhouses)).toEqual([]);
