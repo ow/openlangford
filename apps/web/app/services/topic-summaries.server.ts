@@ -433,7 +433,9 @@ export function editInstructions(unfollowed: string[], problems: Problem[]): str
  * `dryRun` nothing is saved or edited and each update goes to `onUpdate`.
  */
 export async function rewriteSummaries(supabase: SupabaseClient, matterIds: Iterable<number>,
-  opts: { notes?: { matter_id: number; note: string }[]; signal?: AbortSignal; dryRun?: boolean; requireSuccessfulCheck?: boolean; onUpdate?: (matterId: number, update: Update) => void } = {}): Promise<SummaryReport> {
+  opts: { notes?: { matter_id: number; note: string }[]; signal?: AbortSignal; dryRun?: boolean; requireSuccessfulCheck?: boolean; onUpdate?: (matterId: number, update: Update) => void;
+    /** Leave every timeline entry's headline as stored: for a rewrite an editor approved for the summary and status only. */
+    keepHeadlines?: boolean } = {}): Promise<SummaryReport> {
   const ids = [...new Set([...matterIds].map(Number))].sort((a, b) => a - b);
   const report: SummaryReport = { written: [], unchecked: new Set(), edited: [], unfollowed: [], problems: new Map(), heldByHand: new Map() };
   if (!ids.length) return report;
@@ -460,6 +462,12 @@ export async function rewriteSummaries(supabase: SupabaseClient, matterIds: Iter
   await Promise.all(batches.map(async (batch) => {
     try {
       const updates = await generate(batch, opts.signal);
+      if (opts.keepHeadlines) for (const m of batch) {
+        const update = updates.get(m.id);
+        if (!update) continue;
+        if (m._meta.timeline_headlines === undefined) delete update.meta.timeline_headlines;
+        else update.meta.timeline_headlines = m._meta.timeline_headlines;
+      }
       const notes = new Map(batch.filter((m) => notesByMatter.has(m.id)).map((m) => [m.id, notesByMatter.get(m.id)!]));
       const first = await checkAll(batch, updates, notes, opts.signal);
       if (opts.requireSuccessfulCheck && (first.failed || opts.signal?.aborted)) {

@@ -29,10 +29,44 @@ main checkout: its `.env` files only lend the OpenAI key (see below).
 | `dev.sh` | Runs `pnpm dev` in `apps/web` against the local stack, and the Worker's five-minute cron jobs every five minutes (`LOCAL_CRON=false` to turn that off). |
 | `cron.sh [--port P] [--cron "…"]` | Runs the Worker's scheduled jobs once on the dev server (reader report assessments, say). |
 | `pipeline.sh <script.py> [args]` | Runs a pipeline command against the local stack: `pipeline.sh main.py --stage matter-summaries --target 310`, or a worker for the review bar's Fix (`pipeline.sh worker.py --job-types fix_page,find_matter_links`). |
+| `native.sh install\|up\|reset\|down\|status` | The stack without Docker, for Amp orbs (below). `start.sh` and `reset.sh` call it there. |
 | `check-parity.sh` | Diffs the local schema against production's (captured read-only by the last export). |
+| `investigation-replay/` | Replays Check and its investigation from the toolbar on synthetic records, in a second stack of its own (below). |
 
 Stop the stack with `npx supabase@3.0.0 stop --workdir scripts/local-db` (add `--no-backup` to delete
 the data volume). Studio: http://127.0.0.1:54323. Auth emails: http://127.0.0.1:54324.
+
+## A second stack for the replay
+
+`LOCAL_DB_STACK=replay` points every script here at a separate stack: Supabase project `langford-replay`
+(`investigation-replay/supabase/config.toml`), API on 55321 and database on 55322, with its own containers and data
+volume. It holds synthetic records only: `load-seed.sh` refuses it, and `start.sh` and `reset.sh` skip the public
+data there. The scripts in `investigation-replay/` set the variable themselves, so replaying Check never touches the
+development database, which can stay running and in use. Without the variable, everything here means
+`langford-local`, as before. `reset.sh` says which database it is about to empty.
+
+## Without Docker (Amp orbs)
+
+An Amp orb cannot run containers, so `supabase start` fails there. `native.sh` runs the same stack as plain
+processes: the system's Postgres 17 with pgvector, PostgREST and GoTrue, and a small gateway on the API port. It uses
+the same ports (API 54321, database 54322), roles and key layout, so the scripts above work unchanged:
+
+```bash
+scripts/local-db/start.sh      # first run: cluster, roles, keys, schema, local admin (a few seconds)
+scripts/local-db/reset.sh      # empty database again
+amp orb service start langford-web --port 5173 --command 'exec scripts/local-db/dev.sh --port 5173 --host 127.0.0.1'
+scripts/local-db/native.sh status | down
+```
+
+`lib.sh` switches to it when `native.sh install` has run on the machine (the orb's `.agents/setup` does that), or
+when `LOCAL_DB_NATIVE=1`; `LOCAL_DB_NATIVE=0` forces the Docker stack. In an orb each process is a supervised service
+(`langford-db`, `langford-auth`, `langford-rest`, `langford-api`; `langford-replay-…` for the replay's stack). State lives in `~/.local/share/langford-local`;
+the JWT secret and keys are generated there on first start and never leave the machine.
+
+It is not the Supabase image. There is no storage, realtime, `pg_net` or `pg_cron`, Postgres is the distribution's
+build, and `seed.sh --export` is not supported (it needs production access, which an orb does not have). Use it to run
+the app, the workers and the tests against the schema, with synthetic data such as
+`investigation-replay/seed.sql`. Check anything that depends on the image itself with Docker.
 
 ## Logging in locally
 

@@ -8,7 +8,8 @@ import type { Source } from "../../lib/sources";
 import { Tip } from "../ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ArrowRight, Check, CheckCheck, Clock3, Ellipsis, ListChecks, Eye, EyeOff, Flag, Loader2, Newspaper, Pencil, RefreshCw, Sparkles, StickyNote, ThumbsDown, ThumbsUp, Undo2, Wrench, X } from "lucide-react";
-import { COVERAGE_LABELS, propertyFinding, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, recordEvidenceHref, FLAG_PROBLEM_LABELS, reviewTime, unresolvedFlags, type PageFlag, type PageReview } from "../../lib/page-review-types";
+import { COVERAGE_LABELS, propertyFinding, coverageState, coverageScope, coverageAcknowledged, coverageToken, handledFlagsLabel, hasUnverifiedHandledFlags, investigationUnfinished, recordEvidenceHref, FLAG_PROBLEM_LABELS, INVESTIGATION_FINDING_LABELS, reviewTime, unresolvedFlags, type InvestigationState, type PageFlag, type PageReview } from "../../lib/page-review-types";
+import { InvestigationBeside, InvestigationEvidence, InvestigationPanel, ProposedEntry } from "./investigation-panel";
 import { cn } from "../../lib/utils";
 import { FixChanges } from "./fix-changes";
 import { changesSummary } from "../../lib/fix-changes";
@@ -23,8 +24,8 @@ const UNLIKELY = 0.1;
 const FOUND_IN = { item: "In the item's text", document: "In a document attached to the item", spoken: "Said at the meeting", report: "In the annual report", topic: "Shares a name with this topic", similar: "Similar in meaning (doesn't name this topic)" };
 type FindJob = { status: string; requested_at: string; finished_at: string | null; suggested: number | null };
 type Links = { suggestions: Suggestion[]; findJob: FindJob | null; edited?: { locked: string[]; newEntries: number; photos?: number; what?: string }; sources?: Source[] } | null;
-type Loaded = { checkStatus?: string | null; checkWait?: "lead" | "edit" | null; checkFailure?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
-type Saved = { path?: string; checkStatus?: string; checkQueueError?: boolean; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
+type Loaded = { investigation?: InvestigationState | null; checkStatus?: string | null; checkWait?: "lead" | "edit" | null; checkFailure?: string | null; path: string | null; review: PageReview | null; links: Links; hidden?: boolean };
+type Saved = { investigation?: InvestigationState | null; path?: string; checkStatus?: string; checkQueueError?: boolean; ok?: true; review?: PageReview | null; links?: Links; hidden?: boolean; message?: string | null; error?: string };
 
 /** A completed search without proof is a reference note, not a new task. */
 function notesOnly(result: Saved | Loaded) {
@@ -224,12 +225,24 @@ export function PageReviewBar() {
     watchedPath.current = inQueue ? pathname : null;
   }, [pathname, inQueue, checkStatus, loaded]);
   const waiting = fixing || searching || inQueue;
+  // The investigation that follows a topic's check: the stored report, and whether its job is waiting or running.
+  const report = review?.ai_investigation ?? null;
+  const investigation = report ? (saved && saved.investigation !== undefined ? saved.investigation : loaded?.investigation) ?? report.status : null;
+  const investigating = investigation === "queued" || investigation === "running";
+  // It runs for minutes, not seconds: ask less often than for a check or a fix.
   useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`), 3000);
+    if (!waiting && !investigating) return;
+    const timer = setInterval(() => load.load(`/api/page-review?path=${encodeURIComponent(pathname)}`), waiting ? 3000 : 15000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, pathname]);
+  }, [waiting, investigating, pathname]);
+  // It finished while you were on the page: show what it found.
+  const wasInvestigating = useRef<string | null>(null);
+  useEffect(() => {
+    if (wasInvestigating.current === pathname && !investigating && report) setOpen(true);
+    wasInvestigating.current = investigating ? pathname : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [investigating, pathname]);
   if (!loaded?.path) return null;
 
   const pending = savingHere ? save.formData?.get("intent") : undefined;
@@ -310,12 +323,17 @@ export function PageReviewBar() {
   const finding = propertyFinding(review);
   const matter = pathname.startsWith("/matters/");
   const scope = matter && review?.ai_checked_at ? coverageScope(review) : null;
+  // An investigation without a full result is never shown as a clean page.
+  const unsettled = investigation === "incomplete" || investigation === "failed" || investigation === "stale";
   const noFlagsHeading = finding?.kind === "conflict" ? "Conflicting records" : finding?.label ??
-    (coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage"
+    (investigating ? "No flags so far · still investigating"
+      : investigation === "incomplete" ? "No flags · investigation incomplete" : unsettled ? "No flags · investigation did not finish"
+      : coverage === "verified" ? "Verified with coverage" : coverage === "incomplete" ? "No flags · incomplete coverage"
       : coverage === "unverified" ? "Unverified" : "No problems flagged");
   const checkLabel = failedCheck ? "Retry" : fixing ? "Fixing…" : review?.status === "fixed" ? "Confirm"
-    : count ? "Review" : searching ? "Finding…" : review?.ai_checked_at ? finding?.label ?? COVERAGE_LABELS[coverage] : "Check";
-  const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries`
+    : count ? "Review" : searching ? "Finding…" : investigating ? "Investigating…"
+    : review?.ai_checked_at ? (unsettled ? COVERAGE_LABELS.incomplete : finding?.label ?? COVERAGE_LABELS[coverage]) : "Check";
+  const checkHint = failedCheck ? "Retry the last check" : count ? `${open_} open flags · ${suggestions.length} possible missing entries${investigating ? " · still investigating" : ""}`
     : canExpand ? "Show review details" : "Check this page";
   const markReviewed = (setAside = false) => {
     if (open_ > 0 && !setAside) { setBlocked(true); setOpen(true); return; }
@@ -378,8 +396,13 @@ export function PageReviewBar() {
             <>
               {ackPending && (
                 <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
-                  <p className="font-semibold">Topic is unverified</p>
-                  <p className="mt-1 text-xs">The check did not establish support from source records. Mark Reviewed only if you are satisfied with the topic yourself.</p>
+                  <p className="font-semibold">{!investigationUnfinished(review) ? "Topic is unverified" : investigation === "incomplete" ? "The investigation did not finish" : "The investigation has no result"}</p>
+                  <p className="mt-1 text-xs">{investigationUnfinished(review)
+                    ? (investigating ? "The investigation of the City's records is still running and may yet add flags. "
+                      : investigation === "incomplete" ? "The investigation of the City's records stopped before it had followed every lead, so it may have missed a later decision or a conflict. "
+                      : "The investigation of the City's records did not produce a result for this page. ")
+                      + "Mark Reviewed only if you are satisfied with the topic yourself."
+                    : "The check did not establish support from source records. Mark Reviewed only if you are satisfied with the topic yourself."}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" disabled={busy || ackPending.token !== coverageToken(review)}
                       onClick={() => { submit("reviewed", { coverage_ack: ackPending.token, ...(ackPending.setAside ? { set_aside: "1" } : {}) }); setAckPending(null); }}
@@ -478,6 +501,7 @@ export function PageReviewBar() {
               {matter && scope && (
                 <p className={cn("mb-3 text-xs", coverage === "incomplete" || coverage === "unverified" ? "rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900" : "text-zinc-600")}>{plainKeys(scope)}</p>
               )}
+              {matter && report && investigation && <InvestigationPanel path={pathname} report={report} state={investigation} flags={flags} />}
               {finding && <p className={cn("mb-3", finding.kind === "notes" ? "text-zinc-600" : "rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900")}>{plainKeys(finding.detail)}</p>}
               {!finding && review?.ai_page_issue && (!matter || (!review.ai_page_issue.startsWith("Coverage ") && coverage === "checked")) && (
                 <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2 text-amber-900">{plainKeys(review.ai_page_issue)}</p>
@@ -511,14 +535,17 @@ export function PageReviewBar() {
                     <li key={index} className={cn("rounded-lg border px-2.5 py-2", flag.verdict === "disagree" || flag.fixed || flag.setAside ? cn("border-zinc-100", !hasUnverifiedHandledFlags([flag]) && "opacity-60") : "border-zinc-200")}>
                       <div className="flex items-start justify-between gap-2">
                         <a href={flag.key ? `#timeline-${flag.key}` : undefined} className="min-w-0">
-                          <span className="text-xs font-semibold uppercase tracking-wide text-amber-700">{FLAG_PROBLEM_LABELS[flag.problem]}</span>
+                          <span className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+                            {flag.source === "investigation" && flag.finding ? <>{INVESTIGATION_FINDING_LABELS[flag.finding]} <span className="font-normal normal-case tracking-normal text-zinc-500">· from the records</span></> : FLAG_PROBLEM_LABELS[flag.problem]}
+                          </span>
                           <p className="text-zinc-800">{plainKeys(flag.reason)}</p>
                           {flag.fix && !flag.fixed && !flag.setAside && flag.problem !== "editor_issue" && (
                             <p className="mt-1 rounded-md bg-brand-50 px-2 py-1 text-xs text-brand-900">
                               <span className="font-semibold">Suggested fix:</span> {flag.fix}
                             </p>
                           )}
-                          <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{flag.excerpt}</p>
+                          {/* A finding about the whole page quotes the whole page; the page itself is behind the bar. */}
+                          {!(flag.source === "investigation" && !flag.key) && <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{flag.excerpt}</p>}
                         </a>
                         <div className={cn("flex shrink-0 gap-0.5", (flag.fixed || flag.setAside) && "hidden")}>
                           {flag.verdict !== "disagree" && (
@@ -546,7 +573,8 @@ export function PageReviewBar() {
                           ))}
                         </div>
                       </div>
-                      {flag.research && (
+                      {flag.source === "investigation" && !flag.fixed && <ProposedEntry flag={flag} />}
+                      {flag.research?.sources?.length ? <InvestigationEvidence path={pathname} sources={flag.research.sources} /> : flag.research && (
                         <div className="mt-2 rounded-md bg-zinc-50 p-2 text-xs text-zinc-700">
                           <p className="font-medium">{flag.research.verified ? "Verified record excerpt" : "Research evidence (unverified)"}</p>
                           {flag.research.quote && <blockquote className="mt-1 border-l-2 border-zinc-300 pl-2 whitespace-pre-wrap">“{flag.research.quote}”</blockquote>}
@@ -554,6 +582,7 @@ export function PageReviewBar() {
                           {recordEvidenceHref(pathname, flag.research) && <a className="mt-1 inline-block font-medium text-brand-700 underline" target="_blank" rel="noreferrer" href={recordEvidenceHref(pathname, flag.research)!}>Read record · {flag.research.ref}</a>}
                         </div>
                       )}
+                      {matter && report && <InvestigationBeside path={pathname} report={report} flag={flag} flags={flags} />}
                       {flag.setAside && <p className="mt-1.5 text-xs font-medium text-amber-800">Set aside by staff · not fixed</p>}
                       {flag.fixed && (
                         <div className={cn("mt-1.5 text-xs", flag.recheck && !flag.recheck.holds ? "text-amber-800" : "text-emerald-700")}>
@@ -681,7 +710,7 @@ export function PageReviewBar() {
                 <ul className="mt-1.5 list-disc space-y-0.5 pl-4">
                   {Object.values(FLAG_PROBLEM_LABELS).map((label) => <li key={label}>{label}</li>)}
                 </ul>
-                <p className="mt-1.5">Check reads the public page and compares its claims with available records. On topic pages, it also looks for missing entries. You decide which to add.</p>
+                <p className="mt-1.5">Check reads the public page and compares its claims with available records. On topic pages, it also looks for missing entries, and then investigates the City's records on its own for later decisions, conflicts and entries about something else. You decide what to change.</p>
               </details>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-zinc-100 pt-3">
                 <button type="button" disabled={busy} onClick={() => submit("check")}
@@ -790,8 +819,8 @@ export function PageReviewBar() {
               <button type="button" disabled={busy} aria-expanded={canExpand ? open : undefined}
                 onClick={() => canExpand ? setOpen(!open) : submit("check")}
                 className={cn("mr-auto flex h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 hover:bg-brand-50 sm:mr-0",
-                  failedCheck ? "text-red-700" : review?.ai_checked_at && !count && (coverage === "incomplete" || coverage === "unverified") ? "text-amber-800" : "text-brand-800")}>
-                {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing ? <Loader2 className="size-4 motion-safe:animate-spin" />
+                  failedCheck ? "text-red-700" : review?.ai_checked_at && !count && !investigating && (unsettled || coverage === "incomplete" || coverage === "unverified") ? "text-amber-800" : "text-brand-800")}>
+                {failedCheck ? <RefreshCw className="size-4" /> : searching || fixing || (investigating && !count && review?.status !== "fixed") ? <Loader2 className="size-4 motion-safe:animate-spin" />
                   : review?.status === "fixed" ? <Wrench className="size-4" />
                   : count ? null : <Sparkles className={cn("size-4 shrink-0", finding?.kind === "notes" && "max-[359px]:hidden")} />}
                 <span className={cn("[text-box:trim-both_cap_alphabetic]", finding?.kind === "notes" && "max-[359px]:text-xs")}>{checkLabel}</span>

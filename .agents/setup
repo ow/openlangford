@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb for this repository: what the tests need, and the Docker-free local stack (orbs cannot run
+# containers; see scripts/local-db/README.md). Installs only. Nothing is started, and no credential is read or written.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() {
+  local started=$SECONDS
+  echo "==> $1"
+  shift
+  "$@"
+  echo "    done in $((SECONDS - started))s"
+}
+
+system_packages() {
+  # The pipeline's PDF suites shell out to pdftotext, and media code to ffmpeg (CI installs the same two).
+  local need=()
+  command -v pdftotext >/dev/null || need+=(poppler-utils)
+  command -v ffmpeg >/dev/null || need+=(ffmpeg)
+  [ ${#need[@]} -eq 0 ] && return
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need[@]}" >/dev/null
+}
+
+step "System packages" system_packages
+step "Local database stack (Postgres 17 with pgvector, PostgREST, GoTrue)" scripts/local-db/native.sh install
+step "Web dependencies" pnpm install --frozen-lockfile --prefer-offline
+step "Pipeline dependencies" bash -c 'cd apps/pipeline && uv sync --quiet'

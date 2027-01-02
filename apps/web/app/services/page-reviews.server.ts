@@ -5,7 +5,7 @@ import { todayKey } from "../lib/pipeline-status";
 
 export type { PageReview, PageReviewStatus } from "../lib/page-review-types";
 
-const COLUMNS = "path, kind, title, status, note, reviewed_at, ai_flags, ai_page_issue, ai_summary, ai_entries, ai_checked_at, agent_note, agent_at, agent_changes, internal_note, internal_note_at";
+const COLUMNS = "path, kind, title, status, note, reviewed_at, ai_flags, ai_page_issue, ai_summary, ai_entries, ai_checked_at, ai_investigation, agent_note, agent_at, agent_changes, internal_note, internal_note_at";
 
 /** The page a review is about: its path alone, no query string or trailing slash ("/matters/x"). */
 export function reviewPath(value: string | null | undefined): string | null {
@@ -38,7 +38,7 @@ export async function getPageReview(supabase: SupabaseClient, path: string): Pro
   return review;
 }
 
-export const COVERAGE_ACK_REQUIRED = "Acknowledge that this topic is unverified before marking Reviewed.";
+export const COVERAGE_ACK_REQUIRED = "Acknowledge that this topic is unverified, or that its investigation has no result, before marking Reviewed.";
 export async function setPageReview(supabase: SupabaseClient, review: {
   path: string; title: string | null; status: PageReviewStatus; note: string | null; userId: string; coverageAck?: string | null; setAside?: boolean;
 }) {

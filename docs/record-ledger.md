@@ -187,7 +187,7 @@ jq '.headings_naming_another_bylaw | map({ref, date, assessment, signed_copy_cor
 jq '.headings_naming_another_bylaw | map(select(.signed_copy_corroborates_one_side != null)) | map({ref, date, signed_copy_corroborates_one_side, heading_bylaws_in_the_record, motion_bylaws_in_the_record})' /tmp/record-census.json
 ```
 
-`MATTER_INVESTIGATOR_SHADOW` stays off. See [matter-investigation.md](matter-investigation.md).
+The investigator now runs after every check of a topic and reports in the review bar; `MATTER_INVESTIGATOR_SHADOW` is no longer read. See [matter-investigation.md](matter-investigation.md).
 
 ## What still needs production
 

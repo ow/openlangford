@@ -4,6 +4,7 @@
 # whose foreign keys point outside the copy. Never touches production.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+[ "$LOCAL_DB_STACK" = local ] || { echo "The $LOCAL_DB_STACK stack holds synthetic records only; the public data is not loaded into it." >&2; exit 1; }
 data="$LOCAL_DB_DIR/data"
 [ -f "$data/tables.txt" ] || { echo "No exported data in $data; run seed.sh --export first." >&2; exit 1; }
 local_db_running || { echo "Local database is not running; run start.sh" >&2; exit 1; }

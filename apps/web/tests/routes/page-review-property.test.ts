@@ -12,7 +12,7 @@ vi.mock("../../app/lib/supabase.server", () => ({
     return { from: () => q };
   },
 }));
-vi.mock("../../app/services/studio-check.server", () => ({ enqueueStudioCheck: enqueue }));
+vi.mock("../../app/services/studio-check.server", () => ({ enqueueStudioCheck: enqueue, investigationState: async () => null }));
 vi.mock("../../app/services/page-fix.server", () => ({ fixPage: fix }));
 vi.mock("../../app/services/property-search.server", () => ({
   requestPropertyLead: lead, findPropertyMissing: async () => 0, listPropertySuggestions: async () => ({suggestions: []}),

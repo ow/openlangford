@@ -42,6 +42,16 @@ uv run pytest tests/core/test_parser.py -v  # Single test file
 ```
 All pipeline commands run from `apps/pipeline/` (where `pyproject.toml` and `pytest.ini` live).
 
+### In an Amp orb
+`.agents/setup` installs the dependencies, poppler, and a Docker-free local stack (orbs cannot run containers).
+```bash
+scripts/local-db/start.sh     # local Postgres, PostgREST and auth with the schema and a local admin; no production access
+amp orb service start langford-web --port 5173 --command 'exec scripts/local-db/dev.sh --port 5173 --host 127.0.0.1' --portal
+LEDGER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:54322/postgres uv run pytest -q --no-cov   # from apps/pipeline, with the Postgres-backed tests
+```
+The database starts empty: never load production data. `scripts/local-db/investigation-replay/` replays Check on synthetic records in a second stack of its own (`stack.sh up`).
+The web suites that `docker exec` into a Postgres container stay skipped. See `scripts/local-db/README.md`.
+
 ## Visual review for pull requests
 
 - If a change affects what a reader sees or taps (layout, navigation, visible copy, interaction, or a new state), capture screenshots before marking the PR ready. Passing tests alone are not visual evidence; this applies even if most of the diff is pipeline code or SQL.

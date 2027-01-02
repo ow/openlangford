@@ -142,12 +142,18 @@ export function sameRecommendation(a: PageFlag, b: Pick<PageFlag, "key" | "probl
  * so (2026-11-08: six flags on a meeting page outlived the template bug they described). `entryText` gives an entry's
  * text as the page shows it now. A page-level flag has no entry to compare: not raised again, it is resolved too. A
  * flag the fix agent's re-check reopened stays open until fixed, whatever a later check raises. */
-export function agreedStillOpen(prior: PageFlag[], fresh: PageFlag[], entryText: (key: string) => string | undefined = () => undefined): PageFlag[] {
+export function agreedStillOpen(prior: PageFlag[], fresh: PageFlag[], entryText: (key: string) => string | undefined = () => undefined, pageText?: string): PageFlag[] {
   const same = (a: PageFlag, b: PageFlag) => a.key === b.key && a.problem === b.problem && a.excerpt === b.excerpt;
-  return prior.filter((p) => p.verdict === "agree" && !p.setAside && !p.fixed && p.problem !== "editor_issue" && !fresh.some((f) => same(f, p)))
+  // A finding of the investigation is about the text it quoted. Once that text reads differently, the agreement no
+  // longer applies: the investigation that follows this check raises it again, unrated, if it is still true.
+  const moved = (p: PageFlag) => p.source === "investigation" && (p.key ? entryText(p.key) : pageText) !== p.excerpt;
+  return prior.filter((p) => p.verdict === "agree" && !p.setAside && !p.fixed && p.problem !== "editor_issue" && !moved(p) && !fresh.some((f) => same(f, p)))
     .map((p) => {
       // Reopened by the fix agent's own re-check: open until fixed, whatever a later check happens to raise.
       if (p.recheck && !p.recheck.holds) return p;
+      // Found by the investigation of the records, which a reading of the page can neither raise nor rule out: while
+      // its text is unchanged it stays open until fixed, marked handled or rated again. Fix proves it again first.
+      if (p.source === "investigation") return p;
       const now = p.key ? entryText(p.key) : undefined;
       // A page-level problem has no entry to compare: not raised again means no longer found.
       if (p.key && (now === undefined || now === p.excerpt)) return p;
@@ -391,7 +397,7 @@ export async function runCheck(supabase: SupabaseClient, origin: string, path: s
   // Nor is a problem staff agreed with that isn't fixed yet (often one the fix agent's own re-check reopened): a check
   // that happens not to raise it again doesn't make it go away, and dropping it left the page "needs work" with
   // nothing for the agent to fix (2026-11-07, the Walfred Road page).
-  flags.push(...agreedStillOpen(priorFlags, flags, (key) => byKey.get(key)));
+  flags.push(...agreedStillOpen(priorFlags, flags, (key) => byKey.get(key), page.body || page.heading));
   const dropped = priorFlags.filter(p => decidedFlag(p) && p.problem !== "editor_issue" && !flags.some(f => same(f, p)));
   const history = [...((prior?.ai_rated_history || []) as PageFlag[]), ...dropped].slice(-50);
   const summary = result.data.summary;
@@ -420,6 +426,8 @@ export async function checkPage(supabase: SupabaseClient, origin: string, path: 
     path, kind: reviewKind(path), title: page.heading || page.title || null,
     ai_flags: flags, ai_rated_history: history, ai_page_issue: coverage, ai_summary: summary,
     ai_guidance_version: guidanceVersion,
+    // The investigation runs on the Studio only. A report from an earlier check there doesn't describe this one.
+    ai_investigation: null,
     ai_entries: page.entries.length, ai_model: model, ai_checked_at: checked_at,
   }, { onConflict: "path" });
   if (error) throw new Error("Could not save the page check.");

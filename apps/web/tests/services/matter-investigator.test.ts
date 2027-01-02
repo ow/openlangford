@@ -4,10 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ReadPage } from "~/services/page-check.server";
 import type { ProviderRequest } from "~/services/ai/providers/types";
+import { RecordsUnavailable } from "~/services/matter-tools.server";
 import { STUDIO_MODEL } from "~/services/ai/providers/studio.server";
 import { runWithAiRequestContext } from "~/services/ai/usage-sink.server";
 import {
+  belongsElsewhere,
   investigateMatter,
+  investigationGaps,
+  investigationReport,
   investigationToFlags,
   type InvestigationOptions,
 } from "~/services/matter-investigator.server";
@@ -55,6 +59,9 @@ const issue = { key: "page", kind: "contradicted_detail", detail: "Council did a
 async function replay(replies: unknown[], options: InvestigationOptions = {}, input: ReadPage = page) {
   const requests: ProviderRequest[] = [];
   const local = async (req: ProviderRequest) => {
+    // Whether the page's own words are out of date is answered whenever it is asked: here, that its summary is.
+    if (req.jsonSchema?.name === "matter_page_words")
+      return { text: JSON.stringify({ verdict: "out_of_date", words: input.body, reason: "" }), inputTokens: 1, outputTokens: 1 };
     requests.push(req);
     if (!replies.length) throw new Error("No more responses");
     return { text: JSON.stringify(replies.shift()), inputTokens: 101, outputTokens: 51 };
@@ -151,8 +158,146 @@ describe("matter shadow entry point", () => {
       states,
       { findings: [] },
     ]);
-    expect(result.unmet).toContain("Answer page");
+    expect(result.unmet).toContain("Answer page: not found, without a search after QUESTIONS that covers it and is copied into looked");
     expect(requests.at(-1)?.prompt).not.toContain("Waterfront Park");
+  });
+  it("is told what is still open each time it stops with less left, and says why each remaining statement is open", async () => {
+    const entries = [
+      { key: "agenda-1", text: "Penwood registration" },
+      { key: "agenda-2", text: "Penwood approval" },
+      { key: "mention-7", text: "Discussed in another item: Harbour Road paving" },
+    ];
+    // Items 1 and 2 are this topic's, at the meeting whose minutes are section 8. Item 7 is another meeting's.
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic")
+          return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }, { meeting: "meeting:2", ref: "item:2" }], links: [{ ref: "item:7" }] };
+        if (name === "read")
+          return args.ref === "item:7"
+            ? { ref: args.ref, meeting: "meeting:5", text: "Council April 8, 2022. Harbour Road. Approved with conditions. Registration." }
+            : { ref: args.ref, meeting: "meeting:2", text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        if (name === "cited_item") return { item: String(args.ref).startsWith("item:") ? args.ref : null };
+        return { rows: [{ ref: "section:8" }] };
+      },
+    };
+    const says = (...keys: string[]) => ({
+      ...blank,
+      answers: keys.map((key) => ({ key, verdict: "stated", steps: [key === "mention-7" ? "s7" : "s1"], looked: "" })),
+    });
+    const paving = { ...step, id: "s7", ref: "item:7", date: "2022-04-08" };
+    // It stops four times with statements open. Each stop leaves fewer, so it is asked again and ends complete.
+    const whole = await replay(
+      [discovery, read, close, blank, says("page"), says("agenda-1"), says("agenda-2"),
+        { ...blank, status: "continue", calls: [call("read", { ref: "item:7" })] }, { ...blank, steps: [paving], ...{ answers: says("mention-7").answers } },
+        states, states, { findings: [] }],
+      { tools },
+      { ...page, entries },
+    );
+    expect(whole.result.status).toBe("complete");
+    // Each entry is put with the record it rests on, and what is open is named with what it still needs.
+    expect(whole.requests[4].prompt).toContain('{"key":"mention-7","text":"Discussed in another item: Harbour Road paving","record":"item:7"}');
+    expect(whole.requests[5].prompt).toContain('"outstanding":["Answer agenda-1: not answered (its record is item:1)","Answer agenda-2: not answered (its record is item:2)","Answer mention-7: not answered (its record is item:7)"]');
+    // An entry answered from another item's record is not answered: citing any step does not close the question.
+    const borrowed = await replay(
+      [discovery, read, close, blank, says("page", "agenda-1", "agenda-2"), { ...blank, status: "continue", calls: [call("read", { ref: "item:7" })] },
+        { ...blank, steps: [paving], answers: [{ key: "mention-7", verdict: "stated", steps: ["s1"], looked: "" }, { key: "agenda-2", verdict: "stated", steps: ["s7"], looked: "" }] },
+        states, states, { findings: [] }],
+      { tools },
+      { ...page, entries },
+    );
+    expect(borrowed.result.status).toBe("incomplete");
+    expect(borrowed.result.unmet).toEqual([
+      "Answer agenda-2: cites no record of this entry's own: read item:2 and cite what it says",
+      "Answer mention-7: cites no record of this entry's own: read item:7 and cite what it says",
+    ]);
+    expect(investigationGaps(borrowed.result.unmet)).toEqual([
+      "One context entry (a mention in another item, or a related topic) was not checked against its own record.",
+      "One timeline entry was answered from a record that is not its own.",
+    ]);
+    // Stopping twice with the same statements open ends the run, and each is named with its reason.
+    const stuck = await replay(
+      [discovery, read, close, blank, says("page"), { ...blank, answers: [{ key: "agenda-1", verdict: "stated", steps: [], looked: "" }] },
+        states, { findings: [] }],
+      { tools },
+      { ...page, entries: entries.slice(0, 2) },
+    );
+    expect(stuck.result.status).toBe("incomplete");
+    expect(stuck.result.unmet).toEqual(["Answer agenda-1: no step cited", "Answer agenda-2: not answered (its record is item:2)"]);
+    expect(investigationGaps(stuck.result.unmet)).toEqual([
+      "One statement on the page was not answered before it stopped.",
+      "One statement on the page was answered without a record it had read and quoted.",
+    ]);
+  });
+  it("counts a paged lookup as unread until its last page is fetched, and not after", async () => {
+    const tools = {
+      call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic") return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+        if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        if (name === "history") return { rows: [{ ref: "section:8" }], next: args.cursor === "50" ? null : args.cursor === "25" ? "50" : "25" };
+        return { rows: [{ ref: "section:8" }] };
+      },
+    };
+    const more = (cursor: string) => ({ ...blank, status: "continue", calls: [call("history", { identifier: "file Z-10-14", cursor })] });
+    // It reads one further page and stops: the page after that is still unread, and the run says so.
+    const partial = await replay([discovery, read, more("25"), close, blank, answer, blank, states, { findings: [] }], { tools });
+    expect(partial.result.unmet).toEqual(["Continue history for file Z-10-14 at cursor 50"]);
+    expect(investigationGaps(partial.result.unmet)).toEqual(["One search returned more results than it read."]);
+    // Read to the last page, nothing is left over from the earlier pages.
+    const whole = await replay([discovery, read, more("25"), more("50"), close, answer, states, { findings: [] }], { tools });
+    expect(whole.result.unmet).toEqual([]);
+    expect(whole.result.status).toBe("complete");
+  });
+  it("says so when the records database did not answer a lookup, and forgets it once the lookup is answered", async () => {
+    const make = (failures: number) => {
+      let left = failures;
+      return {
+        call: async (name: string, args: Record<string, unknown>) => {
+          if (name === "topic") return { topic: { title: "Penwood", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1" }] };
+          if (name === "meeting_outline" && left-- > 0) throw new RecordsUnavailable("canceling statement due to statement timeout");
+          if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+          return { rows: [{ ref: "section:8" }] };
+        },
+      };
+    };
+    const outline = { ...blank, status: "continue", calls: [call("meeting_outline", { meeting: "meeting:2" })] };
+    // Never answered: the run is incomplete for that reason, in words that do not blame the request.
+    const down = await replay([discovery, read, close, blank, answer, blank, states, { findings: [] }], { tools: make(9) });
+    expect(down.requests[1].prompt).toContain("The records database did not answer in time, twice. The request was not wrong");
+    expect(down.result.status).toBe("incomplete");
+    expect(down.result.unmet).toEqual(["Unanswered lookup: meeting_outline meeting:2", "Outline meeting:2"]);
+    expect(investigationGaps(down.result.unmet)).toEqual([
+      "The records database did not answer one lookup (meeting_outline meeting:2) in time, so those records were not read.",
+      "It did not read the whole agenda of one filed meeting.",
+    ]);
+    // Answered when asked again: nothing is left of the first failure.
+    const back = await replay([discovery, read, outline, close, answer, states, { findings: [] }], { tools: make(1) });
+    expect(back.result.unmet).toEqual([]);
+    expect(back.result.status).toBe("complete");
+  });
+  it("asks for a bylaw's history by the bylaw, and does not take the number alone for it", async () => {
+    const bylawPage = { ...page, title: "Penwood rezoning (Bylaw No. 2011)", heading: "Penwood rezoning (Bylaw No. 2011)" };
+    const tools = {
+      call: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === "topic") return { topic: { title: "Penwood rezoning (Bylaw No. 2011)", identifier: "Z-10-14" }, rows: [{ meeting: "meeting:2", ref: "item:1", title: "Bylaw No. 2011 (FIRST READING)" }] };
+        if (name === "read") return { ref: args.ref, text: "Council April 1, 2022. Penwood. Approved with conditions. Registration." };
+        return { rows: [{ ref: "section:8" }] };
+      }),
+    };
+    const first = (identifier: string) => ({ ...blank, status: "continue", identifiers: [{ identifier: "2011", where: "item title" }],
+      calls: [call("history", { identifier: "file Z-10-14" }), call("history", { identifier }), call("meeting_outline", { meeting: "meeting:2" })] });
+    // What the investigator is told: the word and the number together, in the tool's own example and in the advice.
+    const told = await replay([first("Bylaw 2011"), read, close, answer, states, { findings: [] }], { tools }, bylawPage);
+    expect(told.requests[0].system).toContain('history(identifier:"Bylaw 2074" | "TUP 19-0007" | "721 Station")');
+    expect(told.requests[0].system).toContain('For a bylaw, call history with the word and the number together, as in "Bylaw 2074". Never the number alone');
+    expect(told.requests[0].system).not.toContain("number alone.");
+    // The number it noted on its own is kept as this topic's bylaw, and the lookup made for the bylaw settles it.
+    expect(told.result.notes.identifiers.map((i) => i.identifier)).toEqual(["Z-10-14", "Bylaw 2011"]);
+    expect(told.result.unmet).toEqual([]);
+    // Looked up by the digits alone, the bylaw's history is still owed, and the reminder names it as the bylaw.
+    const bare = await replay([first("2011"), read, close, blank, answer, blank, states, { findings: [] }], { tools }, bylawPage);
+    expect(bare.requests[1].prompt).toContain('"History Bylaw 2011"');
+    expect(bare.result.unmet).toEqual(["History Bylaw 2011"]);
+    expect(investigationGaps(bare.result.unmet)).toEqual(["It did not look up every record that names Bylaw 2011."]);
   });
   it("requires the right entry meeting, complete pagination and a relevant read before accepting a negative search", async () => {
     for (const variant of ["valid", "wrong meeting", "truncated", "unread"]) {
@@ -193,7 +338,7 @@ describe("matter shadow entry point", () => {
         { ...page, entries: [{ key: "agenda-1", text: "Penwood registration" }] },
       );
       if (variant === "valid") expect(result.status).toBe("complete");
-      else expect(result.unmet).toContain("Answer agenda-1");
+      else expect(result.unmet.some((u) => u.startsWith("Answer agenda-1: "))).toBe(true);
     }
   });
   it("can discharge a phase-one omission while checking page claims", async () => {
@@ -326,6 +471,7 @@ describe("matter shadow entry point", () => {
     const ledger: string[] = [];
     const tools = {
       call: async (name: string, args: Record<string, unknown>) => {
+        if (name === "cited_item") return { item: "item:70" };
         const event = String(args.topic ?? args.identifier ?? args.ref);
         ledger.push(event);
         if (event === "topic:1") return { topic: { title: "Penwood" }, rows: [{ ref: "item:1" }] };
@@ -389,7 +535,8 @@ describe("matter shadow entry point", () => {
     });
     expect(flags[0].fix).toContain(now.action);
     expect(flags[0].research?.explanation).toContain(then.quote);
-    expect(investigationToFlags({ ...result, status: "incomplete" }, page)).toEqual([]);
+    // An unfinished run keeps a finding its own citations prove; the report says what was left undone.
+    expect(investigationToFlags({ ...result, status: "incomplete", unmet: ["Follow or close: another lead"] }, page)).toEqual(flags);
     expect(investigationToFlags({ ...result, verification: [result.verification[0]] }, page)).toEqual([]);
     expect(investigationToFlags({ ...result, ledger: [] }, page)).toEqual([]);
     expect(investigationToFlags(result, { ...page, body: "Fixed after quick check" })).toEqual([]);
@@ -584,7 +731,8 @@ describe("decisions the verifier used to drop", () => {
     expect(result.findings).toEqual([
       expect.objectContaining({
         kind: "missing_outcome",
-        suggestion: "Link section:11626 and add this timeline step: 2018-02-19: Council adopted Bylaw No. 1748.",
+        // The library here proves no agenda item for the unattached minutes, so which item is left to a person.
+        suggestion: "Add this timeline step, recorded in section:11626: 2018-02-19: Council adopted Bylaw No. 1748.",
       }),
     ]);
     expect(result.ledger.map((l) => l.name)).toEqual(expect.arrayContaining(["decisions", "site"]));
@@ -647,6 +795,8 @@ describe("decisions the verifier used to drop", () => {
       { id: "s1", ...states },
       { id: "s2:condition", ...doesNot },
       { id: "s2", verdict: "states", reason: expect.stringContaining("The condition is not established by this quote.") },
+      // The unattached minutes could not be placed under an item here, so the status finding rests on the page's own words.
+      { id: "page:s2", verdict: "states", reason: "The page says: Council considered adopting the bylaw." },
     ]);
     const kept = result.notes.steps.find((s) => s.id === "s2");
     expect(kept).toMatchObject({ outcome: "adopted", conditions: "", date: "2022-06-06" });
@@ -655,10 +805,15 @@ describe("decisions the verifier used to drop", () => {
     );
     expect(result.findings).toEqual([expect.objectContaining({ kind: "stale_status", citations: ["s1", "s2"] })]);
     expect(requests.at(-1)?.prompt).not.toContain("Land Title");
-    // An open condition is unfinished work: the run is never reported complete, and offers no toolbar edit.
+    // An open condition is unfinished work: the run is never reported complete. The adoption its own quote proves
+    // is still offered to the editor, without the condition.
     expect(result.status).toBe("incomplete");
     expect(result.unmet).toContain("Unverified condition: s2");
-    expect(investigationToFlags(result, input)).toEqual([]);
+    const [flag, ...others] = investigationToFlags(result, input);
+    expect(others).toEqual([]);
+    expect(flag).toMatchObject({ source: "investigation", finding: "stale_status", verdict: null, research: { verified: false } });
+    expect(flag.fix).toContain("2022-06-06");
+    expect(JSON.stringify(flag)).not.toMatch(/Land Title|takes effect/);
     // The neighbouring bylaws in the same section never became steps.
     expect(JSON.stringify(result.notes.steps)).not.toMatch(/2068|2077/);
   });
@@ -790,7 +945,8 @@ describe("decisions the verifier used to drop", () => {
       input,
     );
     expect(blindChecks(requests)).toHaveLength(0);
-    expect(result.verification).toEqual([{ id: "s1", verdict: "states", reason: expect.stringMatching(/^Rule:/) }]);
+    expect(result.verification).toEqual([{ id: "s1", verdict: "states", reason: expect.stringMatching(/^Rule:/) },
+      { id: "page:s1", verdict: "states", reason: "The page says: Council considered adopting the bylaw." }]);
     // The step that goes forward says what the quote proves and nothing else.
     const kept = result.notes.steps.find((s) => s.id === "s1");
     expect(kept?.action).toBe("Council adopted Bylaw 2074.");
@@ -799,13 +955,17 @@ describe("decisions the verifier used to drop", () => {
     expect(lead).toMatchObject({ status: "open", tried: "section:20857" });
     expect(lead?.why).toContain("Bylaw 2077, which the quote does not record this step on");
     expect(lead?.why).toContain('"registered"');
-    // The proven adoption is kept as a finding; the run is not clean and offers no toolbar edit.
+    // The proven adoption is kept as a finding and offered to the editor; the run is not clean, and the second
+    // bylaw and the registration the quote does not prove are in neither.
     expect(result.findings).toEqual([
       expect.objectContaining({ kind: "stale_status", citations: ["s1"], suggestion: expect.stringContaining("2022-06-06: Council adopted Bylaw 2074.") }),
     ]);
     expect(result.unmet).toContain("Unverified assertion: s1");
     expect(result.status).toBe("incomplete");
-    expect(investigationToFlags(result, input)).toEqual([]);
+    const offered = investigationToFlags(result, input);
+    expect(offered).toHaveLength(1);
+    expect(offered[0].fix).toContain("2022-06-06: Council adopted Bylaw 2074.");
+    expect(JSON.stringify(offered)).not.toMatch(/adopted[^"]*2077|registered|Land Title/);
   });
 
   it("keeps a proven adoption when the earlier direction cited beside it fails (2148/2150 Millstream, Bylaw 1719)", async () => {
@@ -864,10 +1024,10 @@ describe("decisions the verifier used to drop", () => {
       expect.objectContaining({
         kind: "missing_outcome",
         citations: ["s2"],
-        suggestion: "Link section:6008 and add this timeline step: 2018-01-15: Council adopted Bylaw No. 1719.",
+        suggestion: "Add this timeline step, recorded in section:6008: 2018-01-15: Council adopted Bylaw No. 1719.",
       }),
     ]);
-    // Incomplete, with each gap named; never reported clean and never turned into an edit.
+    // Incomplete, with each gap named and never reported clean. The adoption is offered on its own proof.
     expect(result.status).toBe("incomplete");
     expect(result.unmet).toEqual(
       expect.arrayContaining([
@@ -876,7 +1036,12 @@ describe("decisions the verifier used to drop", () => {
         "Finding keeps only its verified citations: missing_outcome page",
       ]),
     );
-    expect(investigationToFlags(result, input)).toEqual([]);
+    expect(investigationToFlags(result, input)).toEqual([
+      expect.objectContaining({
+        key: null, verdict: null, source: "investigation", finding: "missing_outcome",
+        research: expect.objectContaining({ ref: "section:6008", verified: false, sources: [expect.objectContaining({ date: "2018-01-15", ref: "section:6008" })] }),
+      }),
+    ]);
   });
 
   it("does not take a FIRST READING heading over a motion to adopt as proof, even when the quote omits the heading (section 42150)", async () => {
@@ -982,5 +1147,581 @@ describe("decisions the verifier used to drop", () => {
       { id: "s1", verdict: "does_not_state", reason: expect.stringContaining("the heading over this motion says FIRST READING") },
     ]);
     expect(result.status).toBe("incomplete");
+  });
+});
+
+// What the review toolbar is handed after Check. The records and wording are synthetic; the shapes are the ones the
+// evaluation found on real pages.
+describe("the handoff to the review toolbar", () => {
+  /** Investigator turns in order; the blind check and the judge answer whenever they are asked. */
+  const unrelated = { relation: "unrelated", reason: "The quoted words are another applicant's request." };
+  const dated = { verdict: "out_of_date", words: "one step from final approval", reason: "The summary gives an earlier stage as where things stand." };
+  async function scripted(turns: unknown[], judge: unknown, tools: InvestigationOptions["tools"], input: ReadPage, options: InvestigationOptions = {}, onTurn = (_n: number) => {}, subject: unknown = unrelated, words: unknown = dated) {
+    const requests: ProviderRequest[] = [];
+    let n = 0;
+    const local = async (req: ProviderRequest) => {
+      requests.push(req);
+      const name = req.jsonSchema?.name;
+      const reply = name === "matter_citation" ? states : name === "matter_judge" ? judge : name === "matter_subject" ? subject : name === "matter_page_words" ? words : turns.shift();
+      if (name === "matter_investigate") onTurn(++n);
+      if (!reply) throw new Error("No more responses");
+      return { text: JSON.stringify(reply), inputTokens: 10, outputTokens: 5 };
+    };
+    const result = await runWithAiRequestContext({ staffStudio: { local } }, () => investigateMatter(db, 1, input, { tools, ...options }));
+    return { result, requests, turns: requests.filter((r) => r.jsonSchema?.name === "matter_investigate") };
+  }
+  /** `proven`: for a quoted passage of minutes, the agenda item the records prove its decision is under (none unless
+   * given). A quote from an agenda item's own record is that item's, as the real lookup finds for an item's own motion. */
+  const library = (topic: unknown, texts: Record<string, string>, decisions: unknown[] = [], proven: Record<string, string> = {}) => ({
+    call: vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "topic") return topic;
+      if (name === "cited_item") return { item: String(args.ref).startsWith("item:") ? args.ref : (proven[String(args.ref)] ?? null) };
+      if (name === "read") return { ref: args.ref, text: texts[String(args.ref)] ?? "" };
+      if (name === "decisions") return { rows: decisions };
+      return { rows: [] };
+    }),
+  });
+
+  const rezoning: ReadPage = {
+    title: "Rockland Road rezoning", heading: "Rockland Road rezoning (Bylaw No. 3011)", description: "",
+    body: "Where it stands: one step from final approval.",
+    entries: [{ key: "agenda-21", text: "Mar 1, 2022 · Council gave Bylaw No. 3011 third reading." }],
+  };
+  const third = "That Council give Bylaw No. 3011 third reading. | RESULT: CARRIED";
+  const adopted = "That Council adopt Bylaw No. 3011. | RESULT: CARRIED";
+  const rezoningTools = () => library(
+    { topic: { title: "Rockland Road rezoning", identifier: "Bylaw 3011" }, rows: [{ meeting: "meeting:2", ref: "item:21" }] },
+    {
+      "item:21": "MOTION motion:21: " + third,
+      // Filed under another item, beside the adoption of an unrelated bylaw.
+      "item:3802": "MOTION motion:3802: " + adopted + "\nMOTION motion:3803: That Council adopt Bylaw No. 3027. | RESULT: CARRIED",
+    },
+    [{ ref: "item:3802", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }],
+  );
+  const s1 = { ...step, id: "s1", ref: "item:21", date: "2022-03-01", outcome: "reading", action: "Council gave Bylaw No. 3011 third reading.", conditions: "", quote: third };
+  const s2 = { ...step, id: "s2", ref: "item:3802", date: "2022-04-19", outcome: "adopted", action: "Council adopted Bylaw No. 3011.", conditions: "", quote: adopted };
+  const lead = { what: "Whether Bylaw No. 3027 covers the same land", why: "Adopted beside it", status: "open", tried: "" };
+  const staleStatus = { findings: [{ key: "page", kind: "stale_status", detail: "The page says one step from final approval, but Council adopted Bylaw No. 3011 on April 19, 2022.", citations: ["s1", "s2"] }] };
+  const rezoningTurns = (leads: unknown[]) => [
+    { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3011" }), call("decisions", { identifier: "Bylaw 3011" }),
+      call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:21" })] },
+    { ...blank, status: "continue", calls: [call("read", { ref: "item:3802" })] },
+    { ...blank, steps: [s1, s2], leads },
+    ...(leads.length ? [blank] : []),
+    { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }, { key: "agenda-21", verdict: "stated", steps: ["s1"], looked: "" }] },
+    ...(leads.length ? [blank] : []),
+  ];
+
+  it("finds an adoption filed under another item on a page the reader had nothing to flag, and proposes a sourced edit", async () => {
+    const tools = rezoningTools();
+    const { result, turns } = await scripted(rezoningTurns([]), staleStatus, tools, rezoning);
+    expect(result.unmet).toEqual([]);
+    expect(result.status).toBe("complete");
+    // It chose where to look: the decision was reached through the bylaw number, not through anything on the page.
+    expect(tools.call).toHaveBeenCalledWith("decisions", { identifier: "Bylaw 3011" });
+    expect(tools.call).toHaveBeenCalledWith("read", { ref: "item:3802" });
+    expect(turns.slice(0, 3).some((r) => r.prompt.includes("one step from final approval"))).toBe(false);
+    const flags = investigationToFlags(result, rezoning);
+    const sources = [{ date: "2022-03-01", ref: "item:21", quote: third }, { date: "2022-04-19", ref: "item:3802", quote: adopted }];
+    expect(flags).toEqual([expect.objectContaining({
+      key: null, source: "investigation", finding: "stale_status", problem: "page_issue", verdict: null, excerpt: rezoning.body,
+      reason: staleStatus.findings[0].detail,
+      fix: "Update the current status, preserving the earlier step: 2022-04-19: Council adopted Bylaw No. 3011.",
+      research: expect.objectContaining({ verified: false, ref: "item:3802", sources }),
+    }), expect.objectContaining({
+      // The adopting item is not on the timeline, so the step is proposed too, whatever the judge called the problem.
+      key: null, source: "investigation", finding: "missing_outcome", problem: "page_issue", verdict: null,
+      reason: "The timeline has no entry for this decision: 2022-04-19: Council adopted Bylaw No. 3011.",
+      fix: "Link item:3802 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3011.",
+      research: expect.objectContaining({ verified: false, ref: "item:3802", sources }),
+    })]);
+    // The bylaw adopted beside it is nobody's finding.
+    expect(JSON.stringify(flags)).not.toContain("3027");
+    const report = investigationReport(result, flags);
+    expect(report).toMatchObject({ status: "complete", gaps: [], findings: [{ kind: "stale_status", key: null, flagged: true }, { kind: "missing_outcome", key: null, flagged: true }] });
+    expect(report.searched).toEqual(expect.arrayContaining(["Every record naming “Bylaw 3011”", "Recorded decisions on “Bylaw 3011”"]));
+    expect(report.timeline?.map((t) => [t.date, t.ref, t.outcome])).toEqual([["2022-03-01", "item:21", "reading"], ["2022-04-19", "item:3802", "adopted"]]);
+    expect(report.counts).toMatchObject({ reads: 2, turns: 4 });
+    // What it found stated, entry by entry, for the bar to show beside a flag of the check that says otherwise.
+    expect(report.confirmed).toEqual([{ key: "agenda-21", sources: [{ date: "2022-03-01", ref: "item:21", quote: third }] }]);
+  });
+
+  it("keeps that finding when a lead is left open, and says in plain words what was not finished", async () => {
+    const { result } = await scripted(rezoningTurns([lead]), staleStatus, rezoningTools(), rezoning);
+    expect(result.status).toBe("incomplete");
+    expect(result.unmet).toEqual(["Follow or close: " + lead.what]);
+    const flags = investigationToFlags(result, rezoning);
+    expect(flags.map((f) => f.finding)).toEqual(["stale_status", "missing_outcome"]);
+    expect(flags[0]).toMatchObject({ finding: "stale_status", verdict: null, research: { verified: false } });
+    const report = investigationReport(result, flags);
+    expect(report.status).toBe("incomplete");
+    expect(report.gaps).toEqual(["One lead was not followed to the end: " + lead.what]);
+    expect(report.leads).toEqual([{ what: lead.what, status: "open" }]);
+    // A finding for another version of the page is never handed over.
+    expect(investigationToFlags(result, { ...rezoning, body: "Where it stands: adopted April 19, 2022." })).toEqual([]);
+  });
+
+  // As a real run went: both adoptions of April 19 verified, other leads still open, and the neighbouring bylaw's
+  // adoption proposed for this page twice, once on a related topic's card and once on a linked mention.
+  it("hands over this topic's own proven changes from an incomplete run, and never the bylaw adopted beside it", async () => {
+    const lots: ReadPage = { ...rezoning, entries: [...rezoning.entries,
+      { key: "mention-5078", text: "Apr 19, 2022 · Bylaws for adoption." },
+      { key: "related-1076", text: "Related topic: Rockland Road small lots (Bylaw No. 3027)" }] };
+    const beside = "That Council adopt Bylaw No. 3027. | RESULT: CARRIED";
+    const tools = library(
+      { topic: { title: "Rockland Road rezoning", identifier: "Bylaw 3011" }, rows: [{ meeting: "meeting:2", ref: "item:21", title: "Bylaw No. 3011: 410 Rockland Road (Third Reading)" }] },
+      { "item:21": "MOTION motion:21: " + third, "item:3802": "MOTION motion:3802: " + adopted, "item:3803": "MOTION motion:3803: " + beside },
+      [{ ref: "item:3802", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }, { ref: "item:3803", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }],
+    );
+    const s3 = { ...s2, id: "s3", ref: "item:3803", action: "Council adopted Bylaw No. 3027.", quote: beside };
+    const turns = () => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3011" }), call("decisions", { identifier: "Bylaw 3011" }),
+        call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:21" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "item:3802" }), call("read", { ref: "item:3803" })] },
+      { ...blank, steps: [s1, s2, s3], leads: [lead] },
+      blank,
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }, { key: "agenda-21", verdict: "stated", steps: ["s1"], looked: "" },
+        { key: "mention-5078", verdict: "stated", steps: ["s3"], looked: "" }, { key: "related-1076", verdict: "stated", steps: ["s3"], looked: "" }] },
+      blank,
+    ];
+    const timelineStep = { key: "page", kind: "missing_outcome", detail: "The timeline has no entry for the adoption of Bylaw No. 3011 on April 19, 2022.", citations: ["s1", "s2"] };
+    const neighbour = (key: string) => ({ key, kind: "missing_outcome", detail: "Council adopted Bylaw No. 3027 on April 19, 2022.", citations: ["s3"] });
+    const judge = { findings: [staleStatus.findings[0], timelineStep, neighbour("related-1076"), neighbour("mention-5078")] };
+    const { result } = await scripted(turns(), judge, tools, lots);
+    expect(result.status).toBe("incomplete");
+    // The mention was "answered" with the neighbouring bylaw's adoption, which is item 3803's record and not its own.
+    expect(result.unmet).toEqual(["Follow or close: " + lead.what, "Answer mention-5078: cites no record of this entry's own: read item:5078 and cite what it says"]);
+    expect(result.ownInstruments).toEqual(["Bylaw 3011"]);
+    // Both proposals for this page survive the open lead, each resting on the adoption in item 3802.
+    const flags = investigationToFlags(result, lots);
+    expect(flags.map((f) => [f.key, f.finding, f.research?.ref])).toEqual([[null, "stale_status", "item:3802"], [null, "missing_outcome", "item:3802"]]);
+    expect(flags[1].fix).toBe("Link item:3802 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3011.");
+    // The neighbour's adoption is true and is shown once, with its record, but it is not this page's to apply.
+    expect(JSON.stringify(flags)).not.toContain("3027");
+    const report = investigationReport(result, flags);
+    expect(report.findings!.map((f) => [f.kind, f.key, f.flagged, f.elsewhere ?? null, f.suggestion === ""])).toEqual([
+      ["stale_status", null, true, null, false], ["missing_outcome", null, true, null, false],
+      ["missing_outcome", "related-1076", false, "This is about a related topic, which has its own page.", true],
+    ]);
+    expect(report.findings![2].sources).toEqual([{ date: "2022-04-19", ref: "item:3803", quote: beside }]);
+    expect(report.timeline!.map((t) => t.ref)).toEqual(["item:21", "item:3802", "item:3803"]);
+    // Hung on the mention alone, it is still another bylaw's decision: the rules read which bylaw the record is on.
+    const again = await scripted(turns(), { findings: [neighbour("mention-5078")] }, tools, lots);
+    expect(investigationToFlags(again.result, lots)).toEqual([]);
+    expect(investigationReport(again.result, []).findings).toEqual([expect.objectContaining({
+      key: null, flagged: false, elsewhere: "This decision is on Bylaw 3027, which nothing filed under this topic names." })]);
+  });
+
+  // As a real run went: the status finding was right, and the same adoption was also hung on the earlier reading's
+  // entry as a "superseded detail", which would have had Fix reword an entry that is correct for its date.
+  it("never proposes a later decision as an edit to the earlier entry: the status is updated and the missing step added", async () => {
+    const onEntry = { key: "agenda-21", kind: "superseded_detail", detail: "Third reading was later followed by adoption on April 19, 2022.", citations: ["s1", "s2"] };
+    const { result } = await scripted(rezoningTurns([]), { findings: [staleStatus.findings[0], onEntry] }, rezoningTools(), rezoning);
+    expect(result.status).toBe("complete");
+    expect(result.findings.map((f) => [f.key, f.kind, f.from ?? null])).toEqual([["page", "stale_status", null], ["page", "missing_outcome", "agenda-21"]]);
+    const flags = investigationToFlags(result, rezoning);
+    expect(flags.map((f) => [f.key, f.finding, f.fix])).toEqual([
+      [null, "stale_status", "Update the current status, preserving the earlier step: 2022-04-19: Council adopted Bylaw No. 3011."],
+      [null, "missing_outcome", "Link item:3802 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3011."],
+    ]);
+    // Nothing targets the dated entry, and it is reported as confirmed by its own record.
+    expect(flags.some((f) => f.key === "agenda-21" || f.excerpt === rezoning.entries[0].text)).toBe(false);
+    expect(investigationReport(result, flags).confirmed).toEqual([{ key: "agenda-21", sources: [{ date: "2022-03-01", ref: "item:21", quote: third }] }]);
+    // Hung on the entry alone, it is still the page's.
+    const alone = await scripted(rezoningTurns([]), { findings: [onEntry] }, rezoningTools(), rezoning);
+    expect(investigationToFlags(alone.result, rezoning).map((f) => [f.key, f.finding, f.reason])).toEqual([[null, "missing_outcome", onEntry.detail]]);
+  });
+
+  // As real minutes are: one "Bylaws" section filed under no agenda item, holding this bylaw's adoption and the
+  // neighbour's, each vote under its own item in the motions. The filing says nothing about which item it is.
+  it("adds a step quoted from unfiled minutes only under the agenda item the records prove, and leaves it to a person otherwise", async () => {
+    const minutes = "10.3 Bylaw No. 3011\nThat Council adopt Bylaw No. 3011.\nCARRIED\n10.4 Bylaw No. 3027\nTHAT Council adopt Bylaw No. 3027.\nCARRIED";
+    const townhouses: ReadPage = { title: "Rockland Road townhouses", heading: "Rockland Road townhouses (Bylaw No. 3027)", description: "",
+      body: "Where it stands: one step from final approval.", entries: [{ key: "agenda-31", text: "Mar 1, 2022 · Council gave Bylaw No. 3027 third reading." }] };
+    const reading = "That Council give Bylaw No. 3027 third reading. | RESULT: CARRIED";
+    const vote = "THAT Council adopt Bylaw No. 3027.\nCARRIED";
+    const tools = (proven: Record<string, string>) => library(
+      { topic: { title: "Rockland Road townhouses", identifier: "Bylaw 3027" }, rows: [{ meeting: "meeting:2", ref: "item:31" }] },
+      { "item:31": "MOTION motion:31: " + reading, "section:18499": minutes },
+      [{ ref: "section:18499", date: "2022-04-19", meeting: "meeting:9", kind: "adoption" }], proven);
+    const t1 = { ...step, id: "t1", ref: "item:31", date: "2022-03-01", outcome: "reading", action: "Council gave Bylaw No. 3027 third reading.", conditions: "", quote: reading };
+    const t2 = { ...step, id: "t2", ref: "section:18499", date: "2022-04-19", outcome: "adopted", action: "Council adopted Bylaw No. 3027.", conditions: "", quote: vote };
+    const turns = () => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3027" }), call("decisions", { identifier: "Bylaw 3027" }),
+        call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:31" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:18499" })] },
+      { ...blank, steps: [t1, t2] },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["t1", "t2"], looked: "" }, { key: "agenda-31", verdict: "stated", steps: ["t1"], looked: "" }] },
+    ];
+    const stale = { key: "page", kind: "stale_status", detail: "The page says one step from final approval, but Council adopted Bylaw No. 3027 on April 19, 2022.", citations: ["t1", "t2"] };
+    const missing = { ...stale, kind: "missing_outcome", detail: "The timeline does not show the adoption of Bylaw No. 3027." };
+    const proposed = async (proven: Record<string, string>, findings: unknown[], gaps: string[] = []) => {
+      const library = tools(proven);
+      const { result } = await scripted(turns(), { findings }, library, townhouses);
+      expect(investigationGaps(result.unmet)).toEqual(gaps);
+      expect(result.status).toBe(gaps.length ? "incomplete" : "complete");
+      // It asks about the words it verified, never about the section as a whole.
+      expect(library.call).toHaveBeenCalledWith("cited_item", { ref: "section:18499", quote: vote });
+      return investigationToFlags(result, townhouses).map((f) => [f.finding, f.research?.ref, f.fix]);
+    };
+    const status = ["stale_status", "section:18499", "Update the current status, preserving the earlier step: 2022-04-19: Council adopted Bylaw No. 3027."];
+    // Proven to be the second vote's own item, which is not on the timeline: the step is proposed under that item.
+    expect(await proposed({ "section:18499": "item:3803" }, [stale])).toEqual([status,
+      ["missing_outcome", "section:18499", "Link item:3803 and add this timeline step: 2022-04-19: Council adopted Bylaw No. 3027."]]);
+    // Proven to be an item the page already shows: the status is out of date, and no step is missing.
+    expect(await proposed({ "section:18499": "item:31" }, [stale])).toEqual([status]);
+    // No one item proven: nothing says the timeline lacks it, so no step is made up from the status finding, and the
+    // run says what it could not check instead of calling itself finished,
+    const unplaced = ["It could not tell which agenda item records the decision of 2022-04-19 (section:18499), so it did not check whether the timeline shows it."];
+    expect(await proposed({}, [stale], unplaced)).toEqual([status]);
+    // and the judge's own missing decision names no item to link: which one is left for a person.
+    expect(await proposed({}, [stale, missing], unplaced)).toEqual([status,
+      ["missing_outcome", "section:18499", "Add this timeline step, recorded in section:18499: 2022-04-19: Council adopted Bylaw No. 3027."]]);
+  });
+
+  it("asks only for the latest value to be shown when the later record is already on the timeline", async () => {
+    const both: ReadPage = { ...rezoning, entries: [...rezoning.entries, { key: "agenda-3802", text: "Apr 19, 2022 · Bylaws for adoption." }] };
+    const tools = library(
+      { topic: { title: "Rockland Road rezoning", identifier: "Bylaw 3011" }, rows: [{ meeting: "meeting:2", ref: "item:21" }, { meeting: "meeting:2", ref: "item:3802" }] },
+      { "item:21": "MOTION motion:21: " + third, "item:3802": "MOTION motion:3802: " + adopted },
+    );
+    const turns = [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3011" }), call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:21" }), call("read", { ref: "item:3802" })] },
+      { ...blank, steps: [s1, s2] },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["s1", "s2"], looked: "" }, { key: "agenda-21", verdict: "stated", steps: ["s1"], looked: "" },
+        { key: "agenda-3802", verdict: "stated", steps: ["s2"], looked: "" }] },
+    ];
+    const judge = { findings: [staleStatus.findings[0], { key: "agenda-21", kind: "superseded_detail", detail: "Adoption followed third reading.", citations: ["s1", "s2"] }] };
+    const { result } = await scripted(turns, judge, tools, both);
+    expect(investigationToFlags(result, both).map((f) => [f.key, f.finding, f.fix])).toEqual([
+      [null, "stale_status", "Update the current status, preserving the earlier step: 2022-04-19: Council adopted Bylaw No. 3011."],
+      [null, "superseded_detail", "Keep the dated history and show the latest value: 2022-04-19: Council adopted Bylaw No. 3011."],
+    ]);
+  });
+
+  // As a real run went: two carried votes on one permit, a month apart, both entries on the page, and a summary that
+  // gives no date. The later vote has no motion row; the minutes print it under the item's heading. The judge reported
+  // the page as presenting the earlier date as the issuance, and proposed showing the later one.
+  describe("a later vote that the timeline already shows", () => {
+    const first = "That Council issue Temporary Use Permit No. TUP11-0005 for a skateboarding school at 109-937 Dunford Avenue. | RESULT: CARRIED";
+    const second = "That Council issue Temporary Use Permit No. TUP11-0005 for a skateboarding school at 109-937 Dunford Avenue for a period of twelve months.\nCARRIED.";
+    const minutes = "8. PLANNING AND ZONING\na) TUP11-0005 – 109-937 Dunford Avenue\nMOVED BY: COUNCILLOR ALDER\nSECONDED: COUNCILLOR BIRCH\n" + second;
+    const school = (summary: string): ReadPage => ({
+      title: "Temporary use permit for a skateboarding school", heading: "Temporary use permit for a skateboarding school", description: "", body: summary,
+      entries: [{ key: "agenda-12118", text: "Dec 19, 2011 · Council voted to issue Temporary Use Permit TUP11-0005." },
+        { key: "agenda-10430", text: "Jan 16, 2012 · Council issued Temporary Use Permit TUP11-0005 for twelve months." }],
+    });
+    const undated = "A twelve-month temporary use permit for a skateboarding school at 109-937 Dunford Avenue. Where it stands: the permit was issued.";
+    const tools = (proven: Record<string, string> = { "section:40451": "item:10430" }) => library(
+      { topic: { title: "Temporary use permit for a skateboarding school", identifier: "TUP11-0005" }, rows: [{ meeting: "meeting:3", ref: "item:12118" }, { meeting: "meeting:4", ref: "item:10430" }] },
+      { "item:12118": "MOTION motion:6961: " + first, "item:10430": "Agenda item 10430: TUP11-0005 – 109-937 Dunford Avenue", "section:40451": minutes },
+      [{ ref: "motion:6961", item: "item:12118", date: "2011-12-19", meeting: "meeting:3", kind: "issued" }, { ref: "section:40451", date: "2012-01-16", meeting: "meeting:4", kind: "issued" }], proven);
+    const d1 = { ...step, id: "d1", ref: "item:12118", date: "2011-12-19", outcome: "approved", action: "Council carried a motion to issue Temporary Use Permit TUP11-0005.", conditions: "", quote: first };
+    const d2 = { ...step, id: "d2", ref: "section:40451", date: "2012-01-16", outcome: "approved", action: "Council issued Temporary Use Permit TUP11-0005 for twelve months.", conditions: "", quote: second };
+    const turns = () => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "TUP11-0005" }), call("decisions", { identifier: "TUP11-0005" }),
+        call("meeting_outline", { meeting: "meeting:3" }), call("meeting_outline", { meeting: "meeting:4" }), call("read", { ref: "item:12118" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:40451" })] },
+      { ...blank, steps: [d1, d2] },
+      { ...blank, answers: [{ key: "page", verdict: "stated differently", steps: ["d1", "d2"], looked: "" }, { key: "agenda-12118", verdict: "stated", steps: ["d1"], looked: "" },
+        { key: "agenda-10430", verdict: "stated", steps: ["d2"], looked: "" }] },
+    ];
+    // The judge's words in the real run.
+    const claimed = { key: "page", kind: "superseded_detail", citations: ["d1", "d2"],
+      detail: "Page presents the 12-month permit as issued on December 19, 2011. The dated chain shows December 19, 2011 was a motion to issue the Temporary Use Permit, with issuance recorded on January 16, 2012." };
+    const consistent = { verdict: "consistent", words: "", reason: "The summary gives no date for the permit." };
+    const note = "The timeline already shows this decision (Jan 16, 2012 · Council issued Temporary Use Permit TUP11-0005 for twelve months.), and the summary and status above it say nothing that it changes.";
+
+    it("is reported as already on the page, with nothing sent to Fix, when the summary says nothing it changes", async () => {
+      const page = school(undated);
+      const library = tools();
+      const { result, requests } = await scripted(turns(), { findings: [claimed] }, library, page, {}, undefined, undefined, consistent);
+      expect(result.unmet).toEqual([]);
+      expect(result.status).toBe("complete");
+      // The item is asked of the words it verified, and the judge is told which entry shows each record.
+      expect(library.call).toHaveBeenCalledWith("cited_item", { ref: "section:40451", quote: second });
+      const judged = JSON.parse(requests.find((r) => r.jsonSchema?.name === "matter_judge")!.prompt);
+      expect(judged.steps.map((s: any) => [s.id, s.entry])).toEqual([["d1", "agenda-12118"], ["d2", "agenda-10430"]]);
+      // The check of the page's words sees the text above the timeline, that entry and the decision: not the judge's claim.
+      const asked = requests.filter((r) => r.jsonSchema?.name === "matter_page_words");
+      expect(asked).toHaveLength(1);
+      expect(JSON.parse(asked[0].prompt)).toEqual({ page: { heading: page.heading, description: "", badge: null, summary: undated },
+        entry: page.entries[1].text, decision: { date: "2012-01-16", action: d2.action, quote: second } });
+      expect(asked[0].prompt).not.toContain("presents");
+      expect(investigationToFlags(result, page)).toEqual([]);
+      const report = investigationReport(result, []);
+      expect(report).toMatchObject({ status: "complete", gaps: [], findings: [{ kind: "superseded_detail", key: null, flagged: false, shown: note, suggestion: "" }] });
+      // Both entries stand as the records state them.
+      expect(report.confirmed?.map((c) => c.key)).toEqual(["agenda-12118", "agenda-10430"]);
+    });
+
+    it("is not called missing, whatever the judge calls it, and no model is asked", async () => {
+      const page = school(undated);
+      const { result, requests } = await scripted(turns(), { findings: [{ ...claimed, kind: "missing_outcome", detail: "The issuance of January 16, 2012 is missing." }] }, tools(), page);
+      expect(requests.filter((r) => r.jsonSchema?.name === "matter_page_words")).toEqual([]);
+      expect(investigationToFlags(result, page)).toEqual([]);
+      expect(result.findings).toEqual([expect.objectContaining({ kind: "missing_outcome",
+        shown: "The timeline already shows this decision (Jan 16, 2012 · Council issued Temporary Use Permit TUP11-0005 for twelve months.)." })]);
+      expect(result.status).toBe("complete");
+    });
+
+    it("is a finding only when words that are on the page say otherwise", async () => {
+      // A summary that does give the earlier date: the words are copied, found on the page, and the finding stands.
+      const wrong = school("Council issued a twelve-month permit on December 19, 2011.");
+      const says = { verdict: "out_of_date", words: "issued a twelve-month permit on December 19, 2011", reason: "" };
+      const stands = await scripted(turns(), { findings: [claimed] }, tools(), wrong, {}, undefined, undefined, says);
+      expect(investigationToFlags(stands.result, wrong).map((f) => [f.key, f.finding, f.fix])).toEqual([
+        [null, "superseded_detail", "Keep the dated history and show the latest value: 2012-01-16: Council issued Temporary Use Permit TUP11-0005 for twelve months."]]);
+      expect(stands.result.verification).toContainEqual({ id: "page:d2", verdict: "states", reason: "The page says: issued a twelve-month permit on December 19, 2011" });
+      // The same answer about a page that does not hold those words, or an answer that cannot tell: nothing is
+      // proposed, and the run says it dropped a problem instead of calling itself finished.
+      for (const reply of [says, { verdict: "unclear", words: "", reason: "" }]) {
+        const page = school(undated);
+        const { result } = await scripted(turns(), { findings: [claimed] }, tools(), page, {}, undefined, undefined, reply);
+        expect(investigationToFlags(result, page)).toEqual([]);
+        expect(result.findings).toEqual([]);
+        expect(investigationGaps(result.unmet)).toEqual(["One possible problem was dropped because the evidence did not hold."]);
+      }
+    });
+
+    it("asks the same of the page when the records do not say which item holds the vote", async () => {
+      const page = school(undated);
+      const { result, requests } = await scripted(turns(), { findings: [claimed] }, tools({}), page, {}, undefined, undefined, consistent);
+      expect(JSON.parse(requests.find((r) => r.jsonSchema?.name === "matter_page_words")!.prompt).entry).toBeNull();
+      expect(investigationToFlags(result, page)).toEqual([]);
+      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({ shown: "The summary and status above the timeline say nothing that this decision changes." })]);
+      expect(investigationGaps(result.unmet)).toEqual(["It could not tell which agenda item records the decision of 2012-01-16 (section:40451), so it did not check whether the timeline shows it."]);
+    });
+  });
+
+  it("decides whose decision a record is from the bylaws the topic's own records name, and stays out of it otherwise", () => {
+    const adoption = { ...s2, action: "Council adopted Bylaw No. 3027.", quote: "That Council adopt Bylaw No. 3027. | RESULT: CARRIED" };
+    const outcome = { kind: "missing_outcome" as const, key: "page" };
+    expect(belongsElsewhere(outcome, [s1, adoption], ["Bylaw 3011"])).toContain("Bylaw 3027");
+    // A companion bylaw filed under this topic, and one motion on both bylaws, are this topic's.
+    expect(belongsElsewhere(outcome, [s1, adoption], ["Bylaw 3011", "Bylaw 3027"])).toBeNull();
+    expect(belongsElsewhere(outcome, [{ ...adoption, action: "Council adopted Bylaw No. 3011 and Bylaw No. 3027." }], ["Bylaw 3011"])).toBeNull();
+    // No bylaw or file on either side: nothing for the rules to read, so the other checks decide.
+    expect(belongsElsewhere(outcome, [s1, adoption], [])).toBeNull();
+    expect(belongsElsewhere(outcome, [{ ...adoption, action: "Council approved the grant.", quote: "That Council approve the grant. CARRIED." }], ["Bylaw 3011"])).toBeNull();
+    // An entry that is about another bylaw is exactly what "different subject" reports.
+    expect(belongsElsewhere({ kind: "different_subject", key: "agenda-12" }, [adoption], ["Bylaw 3011"])).toBeNull();
+    expect(belongsElsewhere({ kind: "different_subject", key: "related-7" }, [adoption], [])).toContain("related topic");
+  });
+
+  const fair: ReadPage = {
+    title: "Harvest Fair funding", heading: "Harvest Fair funding (2010)", description: "", body: "Council funded the 2010 Harvest Fair.",
+    entries: [
+      { key: "agenda-11", text: "Feb 1, 2010 · Council approved 5000 for the Harvest Fair." },
+      { key: "agenda-12", text: "Feb 1, 2010 · Council approved a grant request." },
+    ],
+  };
+  const fairQuote = "That Council approve 5000 for the Harvest Fair. CARRIED.";
+  const choirQuote = "That Council approve the request of the Lakeside Choir Society for 800 toward its spring concert. CARRIED.";
+  const fairTools = () => library(
+    // One general grants file holds both requests.
+    { topic: { title: "Harvest Fair funding", identifier: "1770-01" }, rows: [{ meeting: "meeting:2", ref: "item:11" }, { meeting: "meeting:2", ref: "item:12" }] },
+    { "item:11": fairQuote, "item:12": choirQuote },
+  );
+  const f1 = { ...step, id: "s1", ref: "item:11", date: "2010-02-01", action: "Council approved 5000 for the Harvest Fair.", conditions: "", quote: fairQuote };
+  const f2 = { ...step, id: "s2", ref: "item:12", date: "2010-02-01", action: "Council approved the Lakeside Choir Society's request for 800 toward its spring concert.", conditions: "", quote: choirQuote };
+  const fairTurns = () => [
+    { ...blank, status: "continue", calls: [call("history", { identifier: "1770-01" }), call("meeting_outline", { meeting: "meeting:2" }),
+      call("read", { ref: "item:11" }), call("read", { ref: "item:12" })] },
+    { ...blank, steps: [f1, f2] },
+    { ...blank, answers: [{ key: "page", verdict: "stated", steps: ["s1"], looked: "" }, { key: "agenda-11", verdict: "stated", steps: ["s1"], looked: "" },
+      { key: "agenda-12", verdict: "stated", steps: ["s2"], looked: "" }] },
+  ];
+  const otherSubject = (key: string, citations: string[]) => ({ findings: [{ key, kind: "different_subject", citations,
+    detail: "This entry is the Lakeside Choir Society's own grant request, filed under the same grants file. It is not about the Harvest Fair." }] });
+
+  it("flags an entry whose own record is another applicant's request on a shared file, citing that record", async () => {
+    const { result } = await scripted(fairTurns(), otherSubject("agenda-12", ["s2"]), fairTools(), fair);
+    expect(result.status).toBe("complete");
+    const flags = investigationToFlags(result, fair);
+    expect(flags).toEqual([expect.objectContaining({
+      key: "agenda-12", source: "investigation", finding: "different_subject", problem: "different_story", verdict: null,
+      excerpt: fair.entries[1].text, fix: expect.stringContaining("Take this entry off this page, or move it to its own topic."),
+      research: expect.objectContaining({ verdict: "supported", verified: false, sources: [{ date: "2010-02-01", ref: "item:12", quote: choirQuote }] }),
+    })]);
+  });
+
+  it("shows the blind check the subject and the entry's quoted words only, and stores its answer with the run", async () => {
+    const { result, requests } = await scripted(fairTurns(), otherSubject("agenda-12", ["s2"]), fairTools(), fair);
+    const asked = requests.filter((r) => r.jsonSchema?.name === "matter_subject");
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(asked[0].prompt)).toEqual({
+      subject: { heading: fair.heading, title: fair.title, description: "", identifier: "1770-01", instruments: [] },
+      record: [{ ref: "item:12", date: "2010-02-01", quote: choirQuote }],
+    });
+    expect(asked[0].prompt).not.toContain("not about the Harvest Fair");
+    expect(result.verification).toContainEqual({ id: "subject:agenda-12", verdict: "states", reason: expect.any(String) });
+    // Without that stored answer the finding is not a flag, however the result came to hold it.
+    expect(investigationToFlags({ ...result, verification: result.verification.filter((v) => v.id !== "subject:agenda-12") }, fair)).toEqual([]);
+  });
+
+  it.each([
+    ["related_context", "complete", []],
+    ["same_subject", "complete", []],
+    ["unclear", "incomplete", ["Judge lacks verified support: different_subject agenda-12"]],
+  ])("keeps the entry when the blind check finds its record %s", async (relation, status, unmet) => {
+    const { result } = await scripted(fairTurns(), otherSubject("agenda-12", ["s2"]), fairTools(), fair, {}, undefined, { relation, reason: "The choir sings at the fair." });
+    expect(result.findings).toEqual([]);
+    expect(result.status).toBe(status);
+    expect(result.unmet).toEqual(unmet);
+    expect(result.verification).toContainEqual({ id: "subject:agenda-12", verdict: "does_not_state", reason: `Blind check (${relation}): The choir sings at the fair.` });
+    expect(investigationToFlags(result, fair)).toEqual([]);
+  });
+
+  // As a real run went: a "Discussed in another item" entry about the neighbouring bylaw was proposed for removal on
+  // the strength of a hearing for this page's own bylaw, and the displayed reason contradicted its own evidence.
+  describe("an entry shown as related context", () => {
+    const townhouses: ReadPage = {
+      title: "Rockland Road townhouses", heading: "Rockland Road townhouses (Bylaw No. 3027)", description: "", body: "Adopted April 19, 2022.",
+      entries: [
+        { key: "agenda-32", text: "Apr 19, 2022 · Council adopted Bylaw No. 3027." },
+        { key: "agenda-31", text: "Feb 7, 2022 · Public hearing for Bylaw No. 3027." },
+        { key: "mention-5077", text: "Feb 7, 2022 · Discussed in another item: Bylaw No. 3011 first reading." },
+      ],
+    };
+    const hearing = "The Mayor opened the public hearing for Bylaw No. 3027 at 7:05 pm.";
+    const neighbour = "That Council give Bylaw No. 3011 first reading. | RESULT: CARRIED";
+    const own = "That Council adopt Bylaw No. 3027. | RESULT: CARRIED";
+    /** `sectionItem`: the agenda item the records prove the hearing's minutes passage belongs to. */
+    const tools = (sectionItem: string) => library(
+      { topic: { title: "Rockland Road townhouses", identifier: "Bylaw 3027" }, rows: [{ meeting: "meeting:2", ref: "item:31", title: "Bylaw No. 3027 public hearing" }, { meeting: "meeting:2", ref: "item:32" }] },
+      { "item:31": hearing, "item:32": "MOTION motion:32: " + own, "section:24397": hearing, "item:5077": "MOTION motion:5077: " + neighbour },
+      [{ ref: "section:24397", date: "2022-02-07", meeting: "meeting:2", kind: "hearing" }, { ref: "item:5077", date: "2022-02-07", meeting: "meeting:2", kind: "reading" }],
+      { "section:24397": sectionItem },
+    );
+    const h1 = { ...step, id: "h1", ref: "item:31", date: "2022-02-07", outcome: "hearing", action: "Council held a public hearing for Bylaw No. 3027.", conditions: "", quote: hearing };
+    const h2 = { ...h1, id: "h2", ref: "section:24397" };
+    const a1 = { ...step, id: "a1", ref: "item:32", date: "2022-04-19", outcome: "adopted", action: "Council adopted Bylaw No. 3027.", conditions: "", quote: own };
+    const n1 = { ...step, id: "n1", ref: "item:5077", date: "2022-02-07", outcome: "reading", action: "Council gave Bylaw No. 3011 first reading.", conditions: "", quote: neighbour };
+    const turns = (mention: string[]) => [
+      { ...blank, status: "continue", calls: [call("history", { identifier: "Bylaw 3027" }), call("decisions", { identifier: "Bylaw 3027" }),
+        call("meeting_outline", { meeting: "meeting:2" }), call("read", { ref: "item:31" }), call("read", { ref: "item:32" })] },
+      { ...blank, status: "continue", calls: [call("read", { ref: "section:24397" }), call("read", { ref: "item:5077" })] },
+      { ...blank, steps: [h1, h2, n1, a1] },
+      { ...blank, answers: [{ key: "page", verdict: "stated", steps: ["a1"], looked: "" }, { key: "agenda-32", verdict: "stated", steps: ["a1"], looked: "" },
+        { key: "agenda-31", verdict: "stated", steps: ["h1"], looked: "" },
+        { key: "mention-5077", verdict: "stated", steps: mention, looked: "" }] },
+      // Told that an entry's answer rests on another item's record, it has nothing to add.
+      blank,
+    ];
+    const remove = (citations: string[]) => ({ findings: [{ key: "mention-5077", kind: "different_subject", citations,
+      detail: "This entry is about Bylaw No. 3011, not the townhouses." }] });
+    const subjectChecks = (requests: ProviderRequest[]) => requests.filter((r) => r.jsonSchema?.name === "matter_subject");
+
+    it("is not removed on the strength of a record that is not its own", async () => {
+      const { result, requests } = await scripted(turns(["h2"]), remove(["h2"]), tools("item:31"), townhouses);
+      expect(result.findings).toEqual([]);
+      // The entry's question stays open as well: the hearing, proved to be item 31's, says nothing of item 5077.
+      expect(result.unmet).toEqual(["Answer mention-5077: cites no record of this entry's own: read item:5077 and cite what it says",
+        "Judge lacks verified support: different_subject mention-5077"]);
+      expect(investigationGaps(result.unmet)).toEqual(["One context entry (a mention in another item, or a related topic) was not checked against its own record.",
+        "One possible problem was dropped because the evidence did not hold."]);
+      expect(result.verification).toContainEqual({ id: "subject:mention-5077", verdict: "does_not_state", reason: "A cited passage is not from this entry's own record." });
+      expect(subjectChecks(requests)).toHaveLength(0);
+      expect(investigationToFlags(result, townhouses)).toEqual([]);
+      expect(investigationReport(result, []).findings).toEqual([]);
+    });
+
+    it("is not removed when the words cited from its record are about this topic's own bylaw", async () => {
+      const { result, requests } = await scripted(turns(["h2"]), remove(["h2"]), tools("item:5077"), townhouses);
+      expect(result.findings).toEqual([]);
+      // The record answers the question, so nothing is left open.
+      expect(result.status).toBe("complete");
+      expect(result.verification).toContainEqual({ id: "subject:mention-5077", verdict: "does_not_state", reason: "Rule: the cited words name Bylaw 3027, which this topic is about." });
+      expect(subjectChecks(requests)).toHaveLength(0);
+      expect(JSON.stringify(investigationReport(result, []))).not.toContain("not the townhouses");
+    });
+
+    it("is reported, not proposed for removal, when its own record is about the neighbouring bylaw", async () => {
+      const { result, requests } = await scripted(turns(["n1"]), remove(["n1"]), tools("item:31"), townhouses);
+      expect(result.status).toBe("complete");
+      expect(subjectChecks(requests)).toHaveLength(0);
+      expect(investigationToFlags(result, townhouses)).toEqual([]);
+      expect(investigationReport(result, []).findings).toEqual([expect.objectContaining({
+        kind: "different_subject", key: "mention-5077", flagged: false, suggestion: "",
+        elsewhere: expect.stringContaining("shown as related context"), sources: [{ date: "2022-02-07", ref: "item:5077", quote: neighbour }] })]);
+    });
+
+    it("refuses the same on one of the topic's own entries, by rule and without asking a model", async () => {
+      const judge = { findings: [{ key: "agenda-31", kind: "different_subject", citations: ["h1"], detail: "This entry is about a hearing, not the townhouses." }] };
+      const { result, requests } = await scripted(turns(["n1"]), judge, tools("item:31"), townhouses);
+      expect(result.findings).toEqual([]);
+      expect(result.status).toBe("complete");
+      expect(subjectChecks(requests)).toHaveLength(0);
+    });
+  });
+
+  it.each([
+    ["another entry's record", "agenda-12", ["s1"]],
+    ["the page as a whole", "page", ["s1"]],
+  ])("does not call an entry a different subject on the strength of %s", async (_why, key, citations) => {
+    const { result } = await scripted(fairTurns(), otherSubject(key, citations), fairTools(), fair);
+    expect(result.findings).toEqual([]);
+    expect(result.unmet).toEqual([`Judge lacks verified support: different_subject ${key}`]);
+    expect(investigationToFlags(result, fair)).toEqual([]);
+    expect(investigationReport(result, []).gaps).toEqual(["One possible problem was dropped because the evidence did not hold."]);
+  });
+
+  it("puts the page's statements to the investigator once discovery has used its share of the time, and still reports what it proved", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const tools = library({ topic: { title: "Penwood", identifier: null }, rows: [{ meeting: "meeting:2", ref: "section:8" }] },
+        { "section:8": "Council April 1, 2022. Penwood. Approved with conditions. Registration." });
+      const { result, turns } = await scripted(
+        [
+          { ...blank, status: "continue", calls: [call("read", { ref: "section:8" })] },  // a slow first turn: 35 of 60 seconds
+          { ...blank, status: "continue", steps: [step], answers: answer.answers },
+        ],
+        { findings: [issue] }, tools, page, { timeoutMs: 60_000 },
+        (n) => { now += n === 1 ? 35_000 : 15_000; },
+      );
+      expect(turns).toHaveLength(2);
+      expect(turns[0].prompt).not.toContain("QUESTIONS");
+      expect(turns[1].prompt).toContain("QUESTIONS");
+      expect(result.status).toBe("incomplete");
+      expect(result.unmet).toEqual(expect.arrayContaining(["Time budget reached", "Outline meeting:2"]));
+      const flags = investigationToFlags(result, page);
+      expect(flags).toEqual([expect.objectContaining({ finding: "contradicted_detail", problem: "wrong_detail", verdict: null })]);
+      expect(investigationReport(result, flags).gaps).toEqual(expect.arrayContaining(["It ran out of time before it finished."]));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does the same once discovery has used its share of the turns", async () => {
+    // The third turn is still discovering (it asks for more and does not finish); the fourth is shown the page anyway.
+    const more = { ...blank, status: "continue", steps: [step], identifiers: [{ identifier: "Bylaw 901", where: "minutes" }], calls: [call("history", { identifier: "Bylaw 901" })] };
+    const { result, requests } = await replay([discovery, read, more, { ...blank, answers: answer.answers }, states, { findings: [issue] }], { maxTurns: 5 });
+    const turns = requests.filter((q) => q.jsonSchema?.name === "matter_investigate");
+    expect(turns).toHaveLength(4);
+    expect(turns[2].prompt).not.toContain("QUESTIONS");
+    expect(turns[3].prompt).toContain("QUESTIONS");
+    expect(result.status).toBe("complete");
+    expect(investigationToFlags(result, page)).toHaveLength(1);
+  });
+
+  it("tells an editor why a run is incomplete without internal ids, and says so when it only waited", () => {
+    expect(investigationGaps([
+      "Turn budget exhausted", "History Bylaw 2011", "History 721 Station", "Outline meeting:44", "Follow or close: the 2022 amendment",
+      "Follow or close: the covenant", "Answer agenda-5", "Unverified citation: s3", "search from 2022-03-01 to 2023-03-01", "Something new",
+    ])).toEqual([
+      "It reached its step limit before it had followed every lead.",
+      "2 leads were not followed to the end, starting with: the 2022 amendment",
+      "It did not look up every record that names Bylaw 2011 (and 1 more).",
+      "It did not read the whole agenda of one filed meeting.",
+      "It did not check the year after the last recorded step for a later decision (2022-03-01 to 2023-03-01).",
+      "One cited passage did not prove what was claimed and was left out.",
+      "One statement on the page was neither matched to a record nor searched for.",
+      "One other check did not finish.",
+    ]);
+    const waited = { status: "incomplete" as const, pageDigest: "d", timing: { activeMs: 20_000, pausedMs: 1_700_000, wallMs: 1_720_000 }, findings: [],
+      notes: { steps: [], identifiers: [], conflicts: [], answers: [], leads: [] }, ledger: [], unmet: ["Investigation deadline or cancellation"], verification: [], trace: [] };
+    expect(investigationReport(waited, []).gaps).toEqual(["It was stopped after waiting about 28 minutes for other checks and fixes to finish."]);
   });
 });

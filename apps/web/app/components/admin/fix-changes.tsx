@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useRevalidator } from "react-router";
 import { ChevronLeft, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { diffParts, type AgentChange } from "../../lib/fix-changes";
 import { recordEvidenceHref } from "../../lib/page-review-types";
@@ -25,6 +26,8 @@ function findTarget(change: AgentChange): HTMLElement | null {
 }
 
 const flat = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+/** The same words, whatever the spacing: a saved change can hold "Adopted : Council" for the page's "Adopted: Council". */
+const words = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
 
 /**
  * A staff-only copy of a changed element, with an empty slot where the new wording sits (a label such as "Decision:"
@@ -79,8 +82,12 @@ export function FixChanges({ changes, path, slot, hidden = false }: { changes: A
   const scroll = useRef(false);
   const at = Math.min(index, changes.length - 1);
 
+  // The review reports a finished fix before the page under it has reloaded. Marks placed against the old text would
+  // all read "Edited again since the fix", so they are placed once the page's own content has settled, and again
+  // whenever it reloads.
+  const settled = useRevalidator().state === "idle";
   useEffect(() => {
-    if (!marks) { setPlaced([]); return; }
+    if (!marks || !settled) { setPlaced([]); return; }
     const undo: (() => void)[] = [];
     const next: Placed[] = [];
     changes.forEach((change, i) => {
@@ -100,7 +107,7 @@ export function FixChanges({ changes, path, slot, hidden = false }: { changes: A
       } else if (!target) {
         return;  // no longer on this page: the floating control says so
       } else if (change.field !== "entry" && change.kind !== "not_changed" && change.after) {
-        stale = !flat(target.textContent).includes(flat(change.after));
+        stale = !words(target.textContent).includes(words(change.after));
         const made = stale ? null : copyWithSlot(target, change.after);
         if (made) {
           const old = target.style.display;
@@ -125,7 +132,7 @@ export function FixChanges({ changes, path, slot, hidden = false }: { changes: A
     });
     setPlaced(next);
     return () => undo.forEach((fn) => fn());
-  }, [changes, marks]);
+  }, [changes, marks, settled]);
 
   // The change the control is at gets the one ring on the page; an entry left alone keeps a faint amber one so it
   // is not missed. Separate from placing, so stepping moves the ring without redrawing (and shifting) the marks.
@@ -187,7 +194,7 @@ export function FixChanges({ changes, path, slot, hidden = false }: { changes: A
 
 /** One change, as it is drawn on the page: the tracked wording inline, or a single line for what has no wording. */
 function Mark({ change, path, how, stale }: { change: AgentChange; path: string; how: Placed["how"]; stale: boolean }) {
-  const href = change.ref ? recordEvidenceHref(path, { verdict: "supported", explanation: "", quote: null, ref: change.ref }) : null;
+  const href = change.ref ? recordEvidenceHref(path, { ref: change.ref }) : null;
   const record = href && (
     <> <a href={href} target="_blank" rel="noreferrer" title={change.ref ?? undefined}
       className="whitespace-nowrap text-xs font-medium text-brand-700 underline print:hidden">Read record</a></>

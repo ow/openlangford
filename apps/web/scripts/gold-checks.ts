@@ -96,7 +96,7 @@ async function main() {
   console.log(`${paths.length} pages (${rated.length} with staff ratings in the last ${days} days, ${hand.length} hand cases); ${runs} run(s) each; origin ${origin}`);
 
   const { withReviewTrace } = await import("../app/services/review-trace.server");
-  const { investigateMatter } = await import("../app/services/matter-investigator.server");
+  const { investigateMatter, investigationToFlags, investigationReport } = await import("../app/services/matter-investigator.server");
   const { matterForPath } = await import("../app/services/page-links.server");
   const artifacts: unknown[] = [];
   const totals = { open: 0, openHit: 0, fixed: 0, fixedBack: 0, rejected: 0, rejectedBack: 0, expect: 0, expectHit: 0, reject: 0, rejectBack: 0, newFlags: 0, pairs: 0, agree: 0 };
@@ -122,10 +122,24 @@ async function main() {
           const matterId = await matterForPath(supabase, path);
           if (!matterId) throw Error("No matter");
           const page = readPage(await renderPage(origin, path));
-          return { investigation: await investigateMatter(supabase, matterId, page) };
+          const investigation = await investigateMatter(supabase, matterId, page);
+          // Exactly what the Studio worker would be handed for the review bar. Nothing here saves it.
+          const flags = investigationToFlags(investigation, page).map(({ pageDigest: _, ...flag }) => flag);
+          return { investigation, handoff: { flags, report: investigationReport(investigation, flags) } };
         }));
         if ((cassette?.gaps.length ?? 0) > gapStart) throw Error("Frozen evidence incomplete: "+cassette!.gaps.slice(gapStart).join("; "));
         artifacts.push({ path, run: i, arm, elapsedMs: Date.now() - began, calls, trace: result.trace, result: result.value });
+        if (result.value.handoff) {
+          const { flags, report } = result.value.handoff;
+          const cited = (sources: { date: string; ref: string; quote: string }[]) => sources.map((x) => `\n        ${x.date} ${x.ref} “${x.quote.slice(0, 160)}”`).join("");
+          console.log(`\n${path}  (read-only: nothing was saved)\n  investigation ${report.status}: ${report.counts?.searches} lookups, ${report.counts?.reads} records read, ${report.timeline?.length ?? 0} dated steps, ${Math.round((Date.now() - began) / 1000)} s`);
+          console.log(`  would add ${flags.length} unrated flag(s) to the review bar:`);
+          for (const f of flags) console.log(`    [${f.key ?? "page"}] ${f.finding}: ${f.reason}\n      fix: ${f.fix}${cited(f.research?.sources ?? [])}`);
+          const apart = (report.findings ?? []).filter((f) => !f.flagged);
+          if (apart.length) console.log(`  found, not proposed for this page (${apart.length}):`);
+          for (const f of apart) console.log(`    [${f.key ?? "page"}] ${f.kind}: ${f.detail}${f.elsewhere ? `\n      ${f.elsewhere}` : ""}${cited(f.sources)}`);
+          if (report.gaps?.length) console.log(`  not finished:\n${report.gaps.map((g) => `    - ${g}`).join("\n")}`);
+        }
         if (!result.value.quick) continue;
         const quick = result.value.quick;
         if (quick.model !== process.env.STAFF_GLIMMER_MODEL) throw new Error("Unexpected model");
